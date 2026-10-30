@@ -1,0 +1,15 @@
+# Executable seed for the future ESH lexer, not a self-hosted compiler yet.
+# ASCII character codes until byte/string indexing is implemented.
+func is_digit(ch: i64) -> bool {
+    return ch >= 48 && ch <= 57
+}
+
+func is_identifier_start(ch: i64) -> bool {
+    return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+}
+
+func main() {
+    print(is_digit(53))
+    print(is_digit(65))
+    print(is_identifier_start(95))
+}

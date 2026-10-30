@@ -1,0 +1,16 @@
+// Forward calls and recursion work in the bootstrap subset.
+func main() {
+    let mut n = 0
+    while n < 10 {
+        print(fibonacci(n))
+        n = n + 1
+    }
+}
+
+func fibonacci(n: i64) -> i64 {
+    if n < 2 {
+        return n
+    } else {
+        return fibonacci(n - 1) + fibonacci(n - 2)
+    }
+}

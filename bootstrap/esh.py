@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""Stage-zero ESH compiler. Python 3.10+, no third-party dependencies."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+@dataclass(frozen=True)
+class Token:
+    kind: str
+    text: str
+    line: int
+    column: int
+
+
+class CompileError(Exception):
+    def __init__(self, token: Token, message: str):
+        self.token = token
+        super().__init__(message)
+
+
+KEYWORDS = set('func let mut if else while return true false import'.split())
+PATTERN = re.compile(
+    r'(?P<space>[ \t\r]+)|(?P<newline>\n)|(?P<comment>//[^\n]*|\#[^\n]*)'
+    r'|(?P<string>"(?:[^"\\\n]|\\[^\n])*")|(?P<int>[0-9]+)'
+    r'|(?P<name>[A-Za-z_][A-Za-z_0-9]*)'
+    r'|(?P<symbol>->|==|!=|<=|>=|&&|\|\||[(){}:.,;+*/%!=<>-])'
+)
+
+
+def lex(source: str) -> list[Token]:
+    tokens = []
+    pos, line, column = 0, 1, 1
+    while pos < len(source):
+        match = PATTERN.match(source, pos)
+        if not match:
+            raise CompileError(Token('error', source[pos], line, column),
+                               'unexpected character or unterminated string')
+        kind, value = match.lastgroup, match.group()
+        if kind not in ('space', 'comment'):
+            tokens.append(Token(value if kind == 'symbol' or value in KEYWORDS else kind,
+                                value, line, column))
+        if kind == 'newline':
+            line, column = line + 1, 1
+        else:
+            column += len(value)
+        pos = match.end()
+    tokens.append(Token('eof', '', line, column))
+    return tokens
+
+
+@dataclass
+class Node:
+    kind: str
+    token: Token
+    items: tuple = ()
+
+
+class Parser:
+    PRECEDENCE = {'||': 1, '&&': 2, '==': 3, '!=': 3, '<': 4, '>': 4,
+                  '<=': 4, '>=': 4, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6}
+
+    def __init__(self, tokens):
+        self.tokens, self.pos = tokens, 0
+
+    @property
+    def current(self):
+        return self.tokens[self.pos]
+
+    def take(self, kind=None):
+        token = self.current
+        if kind is not None and token.kind != kind:
+            raise CompileError(token, f'expected {kind!r}, found {token.text!r}')
+        self.pos += 1
+        return token
+
+    def accept(self, kind):
+        if self.current.kind == kind:
+            return self.take()
+        return None
+
+    def newlines(self):
+        while self.accept('newline'):
+            pass
+
+    def end(self):
+        if self.accept(';'):
+            self.newlines()
+        elif self.current.kind in ('newline', '}', 'eof'):
+            self.newlines()
+        else:
+            raise CompileError(self.current, 'expected newline or semicolon')
+
+    def program(self):
+        functions = []
+        self.newlines()
+        while self.current.kind != 'eof':
+            if self.current.kind == 'import':
+                raise CompileError(self.current, 'packages are not implemented in stage zero')
+            start = self.take('func')
+            name = self.take('name')
+            self.take('(')
+            params = []
+            if self.current.kind != ')':
+                while True:
+                    param = self.take('name')
+                    self.take(':')
+                    params.append((param, self.take('name').text))
+                    if not self.accept(','):
+                        break
+            self.take(')')
+            result = self.take('name').text if self.accept('->') else 'void'
+            body = self.block()
+            functions.append(Node('func', start, (name, params, result, body)))
+            self.newlines()
+        return functions
+
+    def block(self):
+        self.newlines()
+        self.take('{')
+        self.newlines()
+        body = []
+        while self.current.kind != '}':
+            if self.current.kind == 'eof':
+                raise CompileError(self.current, 'expected closing brace')
+            body.append(self.statement())
+            self.newlines()
+        self.take('}')
+        return body
+
+    def statement(self):
+        token = self.current
+        if self.accept('let'):
+            mutable = bool(self.accept('mut'))
+            name = self.take('name')
+            annotation = self.take('name').text if self.accept(':') else None
+            self.take('=')
+            value = self.expression()
+            self.end()
+            return Node('let', token, (name, mutable, annotation, value))
+        if self.accept('return'):
+            value = None if self.current.kind in (';', 'newline', '}') else self.expression()
+            self.end()
+            return Node('return', token, (value,))
+        if self.accept('while'):
+            condition = self.expression()
+            return Node('while', token, (condition, self.block()))
+        if self.accept('if'):
+            condition = self.expression()
+            yes = self.block()
+            self.newlines()
+            no = []
+            if self.accept('else'):
+                no = [self.statement()] if self.current.kind == 'if' else self.block()
+            return Node('if', token, (condition, yes, no))
+        if token.kind == 'name' and self.tokens[self.pos + 1].kind == '=':
+            self.take()
+            self.take('=')
+            value = self.expression()
+            self.end()
+            return Node('assign', token, (value,))
+        value = self.expression()
+        self.end()
+        return Node('expr', token, (value,))
+
+    def expression(self, minimum=0):
+        token = self.take()
+        if token.kind in ('int', 'string', 'true', 'false'):
+            left = Node(token.kind, token)
+        elif token.kind in ('-', '!'):
+            left = Node('unary', token, (self.expression(7),))
+        elif token.kind == '(':
+            left = self.expression()
+            self.take(')')
+        elif token.kind == 'name':
+            if self.accept('('):
+                args = []
+                if self.current.kind != ')':
+                    while True:
+                        args.append(self.expression())
+                        if not self.accept(','):
+                            break
+                self.take(')')
+                left = Node('call', token, tuple(args))
+            else:
+                left = Node('name', token)
+        else:
+            raise CompileError(token, 'expected expression')
+        while self.PRECEDENCE.get(self.current.kind, -1) >= minimum:
+            operator = self.take()
+            right = self.expression(self.PRECEDENCE[operator.kind] + 1)
+            left = Node('binary', operator, (left, right))
+        return left
+
+
+C_TYPES = {'i64': 'int64_t', 'bool': 'bool', 'str': 'const char *', 'void': 'void'}
+RUNTIME = r'''
+#include <stdint.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+static void esh_fail(const char *message) { fprintf(stderr, "ESH runtime error: %s\n", message); exit(1); }
+static int64_t esh_add(int64_t a, int64_t b) {
+    if ((b > 0 && a > INT64_MAX-b) || (b < 0 && a < INT64_MIN-b)) esh_fail("integer overflow");
+    return a+b;
+}
+static int64_t esh_sub(int64_t a, int64_t b) {
+    if ((b < 0 && a > INT64_MAX+b) || (b > 0 && a < INT64_MIN+b)) esh_fail("integer overflow");
+    return a-b;
+}
+static int64_t esh_mul(int64_t a, int64_t b) {
+    if (a > 0 ? (b > 0 ? a > INT64_MAX/b : b < INT64_MIN/a) :
+        (a < 0 ? (b > 0 ? a < INT64_MIN/b : b < 0 && a < INT64_MAX/b) : false)) esh_fail("integer overflow");
+    return a*b;
+}
+static int64_t esh_div(int64_t a, int64_t b) {
+    if (!b) esh_fail("division by zero");
+    if (a == INT64_MIN && b == -1) esh_fail("integer overflow");
+    return a/b;
+}
+static int64_t esh_rem(int64_t a, int64_t b) {
+    if (!b) esh_fail("division by zero");
+    if (a == INT64_MIN && b == -1) return 0;
+    return a%b;
+}
+static int64_t esh_neg(int64_t a) {
+    if (a == INT64_MIN) esh_fail("integer overflow");
+    return -a;
+}
+'''
+
+
+class Compiler:
+    def __init__(self, functions):
+        self.functions = functions
+        self.signatures = {}
+        self.scopes = []
+        self.counter = 0
+        self.prelude = []
+
+    def require(self, token, actual, expected):
+        if actual != expected:
+            raise CompileError(token, f'expected {expected}, found {actual}')
+
+    def type_name(self, token, name, allow_void=False):
+        if name not in C_TYPES or (name == 'void' and not allow_void):
+            raise CompileError(token, f'unsupported type {name!r}')
+        return C_TYPES[name]
+
+    def variable(self, token):
+        for scope in reversed(self.scopes):
+            if token.text in scope:
+                return scope[token.text]
+        raise CompileError(token, f'unknown variable {token.text!r}')
+
+    def bind(self, token, typ, mutable):
+        if token.text in KEYWORDS or token.text in self.scopes[-1]:
+            raise CompileError(token, f'duplicate or reserved name {token.text!r}')
+        self.counter += 1
+        cname = f'esh_v{self.counter}'
+        self.scopes[-1][token.text] = (typ, mutable, cname)
+        return cname
+
+    def expression(self, node):
+        typ, code = self.expression_code(node)
+        if node.kind in ('call', 'binary', 'unary') and typ != 'void':
+            self.counter += 1
+            name = f'esh_t{self.counter}'
+            self.prelude.append(f'{C_TYPES[typ]} {name} = {code};')
+            return typ, name
+        return typ, code
+
+    def expression_code(self, node):
+        token, kind = node.token, node.kind
+        if kind == 'int':
+            if len(token.text.lstrip('0')) > 19:
+                raise CompileError(token, 'integer literal exceeds i64 range')
+            value = int(token.text.lstrip('0') or '0')
+            if value > 2**63 - 1:
+                raise CompileError(token, 'integer literal exceeds i64 range')
+            return 'i64', f'INT64_C({value})'
+        if kind == 'string':
+            try:
+                value = json.loads(token.text)
+            except ValueError:
+                raise CompileError(token, 'invalid string escape') from None
+            if '\0' in value or any(0xD800 <= ord(c) <= 0xDFFF for c in value):
+                raise CompileError(token, 'NUL and surrogate characters are unsupported in strings')
+            # Octal escapes encode exact UTF-8 bytes without C escape ambiguities.
+            return 'str', '"' + ''.join(f'\\{b:03o}' for b in value.encode('utf-8')) + '"'
+        if kind in ('true', 'false'):
+            return 'bool', kind
+        if kind == 'name':
+            typ, _, name = self.variable(token)
+            return typ, name
+        if kind == 'unary':
+            child = node.items[0]
+            if token.kind == '-' and child.kind == 'int' and child.token.text.lstrip('0') == str(2**63):
+                return 'i64', 'INT64_MIN'
+            typ, code = self.expression(child)
+            self.require(token, typ, 'bool' if token.kind == '!' else 'i64')
+            return typ, f'(!{code})' if token.kind == '!' else f'esh_neg({code})'
+        if kind == 'binary':
+            lt, lc = self.expression(node.items[0])
+            op = token.kind
+            if op in ('&&', '||'):
+                self.require(token, lt, 'bool')
+                saved = self.prelude
+                self.prelude = []
+                rt, rc = self.expression(node.items[1])
+                self.require(token, rt, 'bool')
+                right_steps = self.prelude
+                self.prelude = saved
+                self.counter += 1
+                name = f'esh_t{self.counter}'
+                self.prelude.append(f'bool {name} = {lc};')
+                guard = name if op == '&&' else f'!{name}'
+                self.prelude.append(f'if ({guard}) {{\n' + '\n'.join(right_steps) + f'\n{name} = {rc};\n}}')
+                return 'bool', name
+            rt, rc = self.expression(node.items[1])
+            self.require(token, rt, lt)
+            if op in ('==', '!='):
+                if lt == 'void':
+                    raise CompileError(token, 'cannot compare void values')
+                if lt == 'str':
+                    return 'bool', f'(strcmp({lc}, {rc}) {op} 0)'
+            else:
+                self.require(token, lt, 'i64')
+            helpers = {'+': 'add', '-': 'sub', '*': 'mul', '/': 'div', '%': 'rem'}
+            if op in helpers:
+                return 'i64', f'esh_{helpers[op]}({lc}, {rc})'
+            return 'bool', f'({lc} {op} {rc})'
+        if kind == 'call':
+            if token.text == 'print':
+                raise CompileError(token, 'print is only valid as a statement')
+            if token.text not in self.signatures:
+                raise CompileError(token, f'unknown function {token.text!r}')
+            params, result = self.signatures[token.text]
+            if len(params) != len(node.items):
+                raise CompileError(token, f'{token.text} expects {len(params)} arguments, found {len(node.items)}')
+            args = []
+            for arg, (_, expected) in zip(node.items, params):
+                actual, code = self.expression(arg)
+                self.require(arg.token, actual, expected)
+                args.append(code)
+            return result, f'esh_f_{token.text}({", ".join(args)})'
+        raise AssertionError(kind)
+
+    def block(self, nodes, result, parameters=None):
+        self.scopes.append({})
+        if parameters:
+            for token, typ in parameters:
+                self.bind(token, typ, False)
+        lines, returns = [], False
+        for node in nodes:
+            if returns:
+                raise CompileError(node.token, 'unreachable statement after return')
+            kind, token = node.kind, node.token
+            self.prelude = []
+            start = len(lines)
+            if kind == 'let':
+                name, mutable, annotation, value = node.items
+                typ, code = self.expression(value)
+                self.type_name(name, typ)
+                if annotation:
+                    self.type_name(name, annotation)
+                    self.require(name, typ, annotation)
+                cname = self.bind(name, typ, mutable)
+                lines.append(f'{C_TYPES[typ]} {cname} = {code};')
+            elif kind == 'assign':
+                typ, mutable, cname = self.variable(token)
+                if not mutable:
+                    raise CompileError(token, f'{token.text!r} is immutable; declare it with let mut')
+                actual, code = self.expression(node.items[0])
+                self.require(token, actual, typ)
+                lines.append(f'{cname} = {code};')
+            elif kind == 'return':
+                value = node.items[0]
+                actual, code = self.expression(value) if value else ('void', '')
+                if value is not None and actual == 'void':
+                    raise CompileError(token, 'void return must not have a value')
+                self.require(token, actual, result)
+                lines.append(f'return {code};')
+                returns = True
+            elif kind in ('if', 'while'):
+                typ, condition = self.expression(node.items[0])
+                self.require(token, typ, 'bool')
+                condition_steps = self.prelude
+                yes, yes_returns = self.block(node.items[1], result)
+                self.prelude = condition_steps
+                if kind == 'while':
+                    lines.append('while (true) {\n' + '\n'.join(condition_steps) + f'\nif (!{condition}) break;\n{yes}\n}}')
+                    self.prelude = []
+                else:
+                    lines.append(f'if ({condition}) {{\n{yes}\n}}')
+                if kind == 'if' and node.items[2]:
+                    saved = self.prelude
+                    no, no_returns = self.block(node.items[2], result)
+                    self.prelude = saved
+                    lines.append(f'else {{\n{no}\n}}')
+                    returns = yes_returns and no_returns
+            elif kind == 'expr':
+                expr = node.items[0]
+                if expr.kind == 'call' and expr.token.text == 'print':
+                    if len(expr.items) != 1:
+                        raise CompileError(token, 'print expects exactly one argument')
+                    typ, code = self.expression(expr.items[0])
+                    if typ == 'i64':
+                        lines.append(f'printf("%" PRId64 "\\n", {code});')
+                    elif typ == 'bool':
+                        lines.append(f'puts({code} ? "true" : "false");')
+                    elif typ == 'str':
+                        lines.append(f'puts({code});')
+                    else:
+                        raise CompileError(token, 'cannot print void')
+                else:
+                    _, code = self.expression(expr)
+                    lines.append(f'{code};')
+            lines[start:start] = self.prelude
+        self.scopes.pop()
+        return '\n'.join(lines), returns
+
+    def compile(self):
+        for function in self.functions:
+            name, params, result, _ = function.items
+            if name.text in self.signatures or name.text == 'print':
+                raise CompileError(name, f'duplicate or reserved function {name.text!r}')
+            self.type_name(name, result, allow_void=True)
+            for param, typ in params:
+                self.type_name(param, typ)
+            self.signatures[name.text] = (params, result)
+        if 'main' not in self.signatures:
+            raise CompileError(Token('eof', '', 1, 1), 'program requires func main()')
+        if self.signatures['main'] != ([], 'void'):
+            raise CompileError(Token('name', 'main', 1, 1), 'main must have no parameters and no return type')
+        declarations, definitions = [], []
+        for function in self.functions:
+            name, params, result, body = function.items
+            # Parameter names use the same monotonically allocated IDs as block bindings.
+            names = [f'{C_TYPES[typ]} esh_v{self.counter + i + 1}' for i, (_, typ) in enumerate(params)]
+            signature = f'{C_TYPES[result]} esh_f_{name.text}({", ".join(names) or "void"})'
+            declarations.append(signature + ';')
+            code, returns = self.block(body, result, params)
+            if result != 'void' and not returns:
+                raise CompileError(name, 'function must return a value on every path')
+            definitions.append(signature + ' {\n' + code + '\n}')
+        return RUNTIME + '\n'.join(declarations + definitions) + '\nint main(void) { esh_f_main(); return 0; }\n'
+
+
+def compile_source(source: str) -> str:
+    return Compiler(Parser(lex(source)).program()).compile()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='ESH stage-zero native compiler')
+    parser.add_argument('command', choices=['check', 'emit-c', 'build', 'run'])
+    parser.add_argument('source', type=Path)
+    parser.add_argument('-o', '--output', type=Path)
+    parser.add_argument('--cc', default='cc', help='C compiler executable (default: cc)')
+    args = parser.parse_args(argv)
+    try:
+        source = args.source.read_text(encoding='utf-8')
+        if args.output and args.output.resolve() == args.source.resolve():
+            raise OSError('output would overwrite the source file')
+        code = compile_source(source)
+        if args.command == 'check':
+            return 0
+        if args.command == 'emit-c':
+            if args.output:
+                args.output.write_text(code, encoding='utf-8')
+            else:
+                print(code, end='')
+            return 0
+        with tempfile.TemporaryDirectory(prefix='esh-') as temp:
+            cfile = Path(temp) / 'program.c'
+            cfile.write_text(code, encoding='utf-8')
+            output = args.output.absolute() if args.output else (
+                Path(temp) / 'program' if args.command == 'run' else Path(args.source.stem).absolute())
+            if output == args.source.resolve():
+                raise OSError('output would overwrite the source file')
+            process = subprocess.run([args.cc, '-std=c11', '-O2', str(cfile), '-o', str(output)], check=False)
+            if process.returncode:
+                return process.returncode
+            if args.command == 'run':
+                return subprocess.run([str(output)], check=False).returncode
+        return 0
+    except CompileError as error:
+        token = error.token
+        print(f'{args.source}:{token.line}:{token.column}: error: {error}', file=sys.stderr)
+        lines = source.splitlines()
+        if 0 < token.line <= len(lines):
+            print(lines[token.line - 1], file=sys.stderr)
+            print(' ' * (token.column - 1) + '^', file=sys.stderr)
+        return 1
+    except (OSError, UnicodeError) as error:
+        print(f'esh: error: {error}', file=sys.stderr)
+        return 1
+    except RecursionError:
+        print('esh: error: source nesting exceeds stage-zero limit', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
