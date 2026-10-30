@@ -64,7 +64,9 @@ func main() {
 - `#` and `//` line comments. Statements end at a newline or semicolon (or `}`).
 - Identifiers are ASCII letters/digits/underscores and cannot start with a digit.
 - Strings use JSON-style escapes; embedded NUL and surrogate code points are rejected.
-  Strings compare by byte content. Braces in strings are literal: no interpolation yet.
+  Strings compare by byte content. `text.len()` returns the UTF-8 byte length and
+  `text.byte_at(index)` returns one unsigned byte as `i64`, trapping out of bounds.
+  Braces in strings are literal: no interpolation yet.
 
 Integer overflow traps at runtime, as does division/remainder by zero. Division
 truncates toward zero; remainder follows the dividend's sign. `INT64_MIN % -1`
@@ -89,7 +91,8 @@ source or production workloads.
 ## Not implemented
 
 Imports/packages, `i32` and other numeric widths, floats, string interpolation,
-byte indexing, arrays, collections, structs, generics, methods, file/process I/O,
+UTF-8 code-point iteration, arrays, collections, structs, generics, user-defined
+methods, file/process I/O,
 FFI, ownership/borrowing/lifetimes, destructors, allocation effects, `unsafe`,
 formatter, LSP, package manager, or incremental builds.
 

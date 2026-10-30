@@ -1,5 +1,4 @@
 # Executable seed for the future ESH lexer, not a self-hosted compiler yet.
-# ASCII character codes until byte/string indexing is implemented.
 func is_digit(ch: i64) -> bool {
     return ch >= 48 && ch <= 57
 }
@@ -9,7 +8,19 @@ func is_identifier_start(ch: i64) -> bool {
 }
 
 func main() {
-    print(is_digit(53))
-    print(is_digit(65))
-    print(is_identifier_start(95))
+    let source = "let score = 500"
+    let mut index = 0
+    let mut digits = 0
+
+    while index < source.len() {
+        let ch = source.byte_at(index)
+        if is_digit(ch) {
+            digits = digits + 1
+        }
+        index = index + 1
+    }
+
+    print(source.len())
+    print(digits)
+    print(is_identifier_start(source.byte_at(0)))
 }

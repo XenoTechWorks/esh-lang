@@ -193,6 +193,17 @@ class Parser:
                 left = Node('name', token)
         else:
             raise CompileError(token, 'expected expression')
+        while self.accept('.'):
+            method = self.take('name')
+            self.take('(')
+            args = []
+            if self.current.kind != ')':
+                while True:
+                    args.append(self.expression())
+                    if not self.accept(','):
+                        break
+            self.take(')')
+            left = Node('method', method, (left, tuple(args)))
         while self.PRECEDENCE.get(self.current.kind, -1) >= minimum:
             operator = self.take()
             right = self.expression(self.PRECEDENCE[operator.kind] + 1)
@@ -237,6 +248,16 @@ static int64_t esh_neg(int64_t a) {
     if (a == INT64_MIN) esh_fail("integer overflow");
     return -a;
 }
+static int64_t esh_str_len(const char *value) {
+    size_t length = strlen(value);
+    if (length > INT64_MAX) esh_fail("string length exceeds i64 range");
+    return (int64_t)length;
+}
+static int64_t esh_str_byte_at(const char *value, int64_t index) {
+    size_t length = strlen(value);
+    if (index < 0 || (uint64_t)index >= (uint64_t)length) esh_fail("string byte index out of bounds");
+    return (int64_t)(unsigned char)value[index];
+}
 '''
 
 
@@ -273,7 +294,7 @@ class Compiler:
 
     def expression(self, node):
         typ, code = self.expression_code(node)
-        if node.kind in ('call', 'binary', 'unary') and typ != 'void':
+        if node.kind in ('call', 'method', 'binary', 'unary') and typ != 'void':
             self.counter += 1
             name = f'esh_t{self.counter}'
             self.prelude.append(f'{C_TYPES[typ]} {name} = {code};')
@@ -354,6 +375,22 @@ class Compiler:
                 self.require(arg.token, actual, expected)
                 args.append(code)
             return result, f'esh_f_{token.text}({", ".join(args)})'
+        if kind == 'method':
+            receiver, arguments = node.items
+            receiver_type, receiver_code = self.expression(receiver)
+            if receiver_type != 'str':
+                raise CompileError(token, f'type {receiver_type} has no method {token.text!r}')
+            if token.text == 'len':
+                if arguments:
+                    raise CompileError(token, f'len expects 0 arguments, found {len(arguments)}')
+                return 'i64', f'esh_str_len({receiver_code})'
+            if token.text == 'byte_at':
+                if len(arguments) != 1:
+                    raise CompileError(token, f'byte_at expects 1 argument, found {len(arguments)}')
+                index_type, index_code = self.expression(arguments[0])
+                self.require(arguments[0].token, index_type, 'i64')
+                return 'i64', f'esh_str_byte_at({receiver_code}, {index_code})'
+            raise CompileError(token, f'type str has no method {token.text!r}')
         raise AssertionError(kind)
 
     def block(self, nodes, result, parameters=None):

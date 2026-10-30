@@ -49,6 +49,11 @@ class FrontendTests(unittest.TestCase):
             ('func main() {', 'closing brace'),
             ('import std.collections\nfunc main() {}', 'packages are not implemented'),
             ('func main() { let x: i32 = 1 }', 'unsupported type'),
+            ('func main() { print(1.len()) }', 'type i64 has no method'),
+            ('func main() { print("a".missing()) }', 'type str has no method'),
+            ('func main() { print("a".len(1)) }', 'len expects 0'),
+            ('func main() { print("a".byte_at()) }', 'byte_at expects 1'),
+            ('func main() { print("a".byte_at(true)) }', 'expected i64'),
         ]
         for source, message in cases:
             with self.subTest(source=source):
@@ -75,7 +80,7 @@ class NativeTests(unittest.TestCase):
             return subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
 
     def test_examples(self):
-        expected = {'hello': 'Hello from ʃ!\n', 'fibonacci': '0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n', 'lexer_seed': 'true\nfalse\ntrue\n'}
+        expected = {'hello': 'Hello from ʃ!\n', 'fibonacci': '0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n', 'lexer_seed': '15\n3\ntrue\n'}
         for name, output in expected.items():
             with self.subTest(name=name):
                 result = self.run_source((ROOT / 'examples' / f'{name}.esh').read_text())
@@ -148,6 +153,23 @@ class NativeTests(unittest.TestCase):
                 result = self.run_source(f'func main() {{ print({expression}) }}')
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
+
+    def test_string_byte_methods(self):
+        result = self.run_source('''func main() {
+            let text = "Aéʃ"
+            print(text.len())
+            print(text.byte_at(0))
+            print(text.byte_at(1))
+            print(text.byte_at(text.len() - 1))
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '5\n65\n195\n131\n')
+
+        for expression in ('"x".byte_at(-1)', '"x".byte_at(1)'):
+            with self.subTest(expression=expression):
+                trapped = self.run_source(f'func main() {{ print({expression}) }}')
+                self.assertEqual(trapped.returncode, 1)
+                self.assertIn('string byte index out of bounds', trapped.stderr)
 
     def test_arithmetic_edges(self):
         result = self.run_source('''func main() {
