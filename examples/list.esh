@@ -1,0 +1,14 @@
+func main() {
+    let mut scores = List<i64>()
+
+    scores.add(10)
+    scores.add(25)
+    scores.add(40)
+
+    print(scores.len())
+    print(scores.get(1))
+
+    scores.set(1, 30)
+    print(scores.get(1))
+    print(scores.pop())
+}

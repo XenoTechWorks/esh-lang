@@ -61,6 +61,8 @@ func main() {
 - Parentheses and conventional operator precedence. Conditions must be boolean.
 - Expressions and call arguments evaluate left to right; booleans short-circuit.
 - `print(value)` prints one string, integer, or boolean followed by a newline.
+- `List<i64>` supports `add`, `len`, `get`, `set`, `pop`, and `clear`. Mutating
+  methods require `let mut`; storage is released automatically at scope exit.
 - `#` and `//` line comments. Statements end at a newline or semicolon (or `}`).
 - Identifiers are ASCII letters/digits/underscores and cannot start with a digit.
 - Strings use JSON-style escapes; embedded NUL and surrogate code points are rejected.
@@ -91,7 +93,7 @@ source or production workloads.
 ## Not implemented
 
 Imports/packages, `i32` and other numeric widths, floats, string interpolation,
-UTF-8 code-point iteration, arrays, collections, structs, generics, user-defined
+UTF-8 code-point iteration, arrays, general generic collections, structs, user-defined
 methods, file/process I/O,
 FFI, ownership/borrowing/lifetimes, destructors, allocation effects, `unsafe`,
 formatter, LSP, package manager, or incremental builds.

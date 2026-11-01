@@ -54,6 +54,13 @@ class FrontendTests(unittest.TestCase):
             ('func main() { print("a".len(1)) }', 'len expects 0'),
             ('func main() { print("a".byte_at()) }', 'byte_at expects 1'),
             ('func main() { print("a".byte_at(true)) }', 'expected i64'),
+            ('func main() { let values = List<bool>() }', 'not implemented yet'),
+            ('func main() { let values = List<i64>(); print(values.add(1)) }', 'requires a mutable list'),
+            ('func main() { let mut values = List<i64>(); values.missing() }', 'has no method'),
+            ('func main() { let mut values = List<i64>(); values.add() }', 'add expects 1'),
+            ('func main() { let mut values = List<i64>(); values.add(true) }', 'expected i64'),
+            ('func main() { let first = List<i64>(); let second = first }', 'owned values cannot be copied'),
+            ('func take(values: List<i64>) {} func main() {}', 'require borrowing support'),
         ]
         for source, message in cases:
             with self.subTest(source=source):
@@ -80,7 +87,12 @@ class NativeTests(unittest.TestCase):
             return subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
 
     def test_examples(self):
-        expected = {'hello': 'Hello from ʃ!\n', 'fibonacci': '0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n', 'lexer_seed': '15\n3\ntrue\n'}
+        expected = {
+            'hello': 'Hello from ʃ!\n',
+            'fibonacci': '0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n',
+            'lexer_seed': '15\n3\ntrue\n',
+            'list': '3\n25\n30\n40\n',
+        }
         for name, output in expected.items():
             with self.subTest(name=name):
                 result = self.run_source((ROOT / 'examples' / f'{name}.esh').read_text())
@@ -170,6 +182,35 @@ class NativeTests(unittest.TestCase):
                 trapped = self.run_source(f'func main() {{ print({expression}) }}')
                 self.assertEqual(trapped.returncode, 1)
                 self.assertIn('string byte index out of bounds', trapped.stderr)
+
+    def test_i64_list(self):
+        result = self.run_source('''func main() {
+            let mut scores = List<i64>()
+            scores.add(10)
+            scores.add(20)
+            scores.add(30)
+            print(scores.len())
+            print(scores.get(1))
+            scores.set(1, 25)
+            print(scores.get(1))
+            print(scores.pop())
+            print(scores.len())
+            scores.clear()
+            print(scores.len())
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '3\n20\n25\n30\n2\n0\n')
+
+    def test_list_runtime_traps(self):
+        cases = [
+            'let values = List<i64>(); print(values.get(0))',
+            'let mut values = List<i64>(); values.add(1); print(values.get(-1))',
+            'let mut values = List<i64>(); print(values.pop())',
+        ]
+        for statement in cases:
+            with self.subTest(statement=statement):
+                result = self.run_source(f'func main() {{ {statement} }}')
+                self.assertEqual(result.returncode, 1)
 
     def test_arithmetic_edges(self):
         result = self.run_source('''func main() {

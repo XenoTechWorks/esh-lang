@@ -98,6 +98,15 @@ class Parser:
         else:
             raise CompileError(self.current, 'expected newline or semicolon')
 
+    def type_ref(self):
+        name = self.take('name')
+        result = name.text
+        if self.accept('<'):
+            inner = self.type_ref()
+            self.take('>')
+            result = f'{result}<{inner}>'
+        return result
+
     def program(self):
         functions = []
         self.newlines()
@@ -112,11 +121,11 @@ class Parser:
                 while True:
                     param = self.take('name')
                     self.take(':')
-                    params.append((param, self.take('name').text))
+                    params.append((param, self.type_ref()))
                     if not self.accept(','):
                         break
             self.take(')')
-            result = self.take('name').text if self.accept('->') else 'void'
+            result = self.type_ref() if self.accept('->') else 'void'
             body = self.block()
             functions.append(Node('func', start, (name, params, result, body)))
             self.newlines()
@@ -140,7 +149,7 @@ class Parser:
         if self.accept('let'):
             mutable = bool(self.accept('mut'))
             name = self.take('name')
-            annotation = self.take('name').text if self.accept(':') else None
+            annotation = self.type_ref() if self.accept(':') else None
             self.take('=')
             value = self.expression()
             self.end()
@@ -180,7 +189,13 @@ class Parser:
             left = self.expression()
             self.take(')')
         elif token.kind == 'name':
-            if self.accept('('):
+            if token.text == 'List' and self.accept('<'):
+                element_type = self.type_ref()
+                self.take('>')
+                self.take('(')
+                self.take(')')
+                left = Node('list_new', token, (element_type,))
+            elif self.accept('('):
                 args = []
                 if self.current.kind != ')':
                     while True:
@@ -211,7 +226,14 @@ class Parser:
         return left
 
 
-C_TYPES = {'i64': 'int64_t', 'bool': 'bool', 'str': 'const char *', 'void': 'void'}
+C_TYPES = {
+    'i64': 'int64_t',
+    'bool': 'bool',
+    'str': 'const char *',
+    'void': 'void',
+    'List<i64>': 'EshList_i64',
+}
+OWNED_TYPES = {'List<i64>'}
 RUNTIME = r'''
 #include <stdint.h>
 #include <inttypes.h>
@@ -257,6 +279,47 @@ static int64_t esh_str_byte_at(const char *value, int64_t index) {
     size_t length = strlen(value);
     if (index < 0 || (uint64_t)index >= (uint64_t)length) esh_fail("string byte index out of bounds");
     return (int64_t)(unsigned char)value[index];
+}
+typedef struct {
+    int64_t *data;
+    int64_t length;
+    int64_t capacity;
+} EshList_i64;
+static EshList_i64 esh_list_i64_new(void) {
+    return (EshList_i64){ .data = NULL, .length = 0, .capacity = 0 };
+}
+static void esh_list_i64_drop(EshList_i64 *list) {
+    free(list->data);
+    list->data = NULL;
+    list->length = 0;
+    list->capacity = 0;
+}
+static void esh_list_i64_grow(EshList_i64 *list) {
+    int64_t capacity = list->capacity == 0 ? 4 : esh_mul(list->capacity, 2);
+    if ((uint64_t)capacity > SIZE_MAX / sizeof(int64_t)) esh_fail("list capacity overflow");
+    int64_t *data = realloc(list->data, (size_t)capacity * sizeof(int64_t));
+    if (!data) esh_fail("list allocation failed");
+    list->data = data;
+    list->capacity = capacity;
+}
+static void esh_list_i64_add(EshList_i64 *list, int64_t value) {
+    if (list->length == list->capacity) esh_list_i64_grow(list);
+    list->data[list->length++] = value;
+}
+static int64_t esh_list_i64_get(const EshList_i64 *list, int64_t index) {
+    if (index < 0 || index >= list->length) esh_fail("list index out of bounds");
+    return list->data[index];
+}
+static void esh_list_i64_set(EshList_i64 *list, int64_t index, int64_t value) {
+    if (index < 0 || index >= list->length) esh_fail("list index out of bounds");
+    list->data[index] = value;
+}
+static int64_t esh_list_i64_pop(EshList_i64 *list) {
+    if (list->length == 0) esh_fail("cannot pop an empty list");
+    return list->data[--list->length];
+}
+static void esh_list_i64_clear(EshList_i64 *list) {
+    list->length = 0;
 }
 '''
 
@@ -323,7 +386,14 @@ class Compiler:
             return 'bool', kind
         if kind == 'name':
             typ, _, name = self.variable(token)
+            if typ in OWNED_TYPES:
+                raise CompileError(token, 'owned values cannot be copied; use a method or borrow')
             return typ, name
+        if kind == 'list_new':
+            element_type = node.items[0]
+            if element_type != 'i64':
+                raise CompileError(token, f'List<{element_type}> is not implemented yet')
+            return 'List<i64>', 'esh_list_i64_new()'
         if kind == 'unary':
             child = node.items[0]
             if token.kind == '-' and child.kind == 'int' and child.token.text.lstrip('0') == str(2**63):
@@ -377,7 +447,36 @@ class Compiler:
             return result, f'esh_f_{token.text}({", ".join(args)})'
         if kind == 'method':
             receiver, arguments = node.items
-            receiver_type, receiver_code = self.expression(receiver)
+            if receiver.kind == 'name':
+                receiver_type, receiver_mutable, receiver_code = self.variable(receiver.token)
+            else:
+                receiver_type, receiver_code = self.expression(receiver)
+                receiver_mutable = False
+            if receiver_type == 'List<i64>':
+                method = token.text
+                arity = {'len': 0, 'add': 1, 'get': 1, 'set': 2, 'pop': 0, 'clear': 0}
+                if method not in arity:
+                    raise CompileError(token, f'type List<i64> has no method {method!r}')
+                if len(arguments) != arity[method]:
+                    raise CompileError(token, f'{method} expects {arity[method]} arguments, found {len(arguments)}')
+                if method in ('add', 'set', 'pop', 'clear') and not receiver_mutable:
+                    raise CompileError(token, f'{method} requires a mutable list')
+                compiled = []
+                for argument in arguments:
+                    argument_type, argument_code = self.expression(argument)
+                    self.require(argument.token, argument_type, 'i64')
+                    compiled.append(argument_code)
+                if method == 'len':
+                    return 'i64', f'({receiver_code}.length)'
+                if method == 'add':
+                    return 'void', f'esh_list_i64_add(&{receiver_code}, {compiled[0]})'
+                if method == 'get':
+                    return 'i64', f'esh_list_i64_get(&{receiver_code}, {compiled[0]})'
+                if method == 'set':
+                    return 'void', f'esh_list_i64_set(&{receiver_code}, {compiled[0]}, {compiled[1]})'
+                if method == 'pop':
+                    return 'i64', f'esh_list_i64_pop(&{receiver_code})'
+                return 'void', f'esh_list_i64_clear(&{receiver_code})'
             if receiver_type != 'str':
                 raise CompileError(token, f'type {receiver_type} has no method {token.text!r}')
             if token.text == 'len':
@@ -427,6 +526,10 @@ class Compiler:
                 if value is not None and actual == 'void':
                     raise CompileError(token, 'void return must not have a value')
                 self.require(token, actual, result)
+                for scope in reversed(self.scopes):
+                    for typ, _, cname in reversed(list(scope.values())):
+                        if typ == 'List<i64>':
+                            lines.append(f'esh_list_i64_drop(&{cname});')
                 lines.append(f'return {code};')
                 returns = True
             elif kind in ('if', 'while'):
@@ -461,9 +564,15 @@ class Compiler:
                     else:
                         raise CompileError(token, 'cannot print void')
                 else:
+                    if expr.kind == 'list_new':
+                        raise CompileError(token, 'a new list must be stored in a variable')
                     _, code = self.expression(expr)
                     lines.append(f'{code};')
             lines[start:start] = self.prelude
+        if not returns:
+            for typ, _, cname in reversed(list(self.scopes[-1].values())):
+                if typ == 'List<i64>':
+                    lines.append(f'esh_list_i64_drop(&{cname});')
         self.scopes.pop()
         return '\n'.join(lines), returns
 
@@ -475,6 +584,8 @@ class Compiler:
             self.type_name(name, result, allow_void=True)
             for param, typ in params:
                 self.type_name(param, typ)
+            if result in OWNED_TYPES or any(typ in OWNED_TYPES for _, typ in params):
+                raise CompileError(name, 'owned function parameters and returns require borrowing support')
             self.signatures[name.text] = (params, result)
         if 'main' not in self.signatures:
             raise CompileError(Token('eof', '', 1, 1), 'program requires func main()')
