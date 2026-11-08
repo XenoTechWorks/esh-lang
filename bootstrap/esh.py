@@ -26,12 +26,12 @@ class CompileError(Exception):
         super().__init__(message)
 
 
-KEYWORDS = set('func struct enum let mut if else while return true false import'.split())
+KEYWORDS = set('func struct enum let mut move if else while match return true false import'.split())
 PATTERN = re.compile(
     r'(?P<space>[ \t\r]+)|(?P<newline>\n)|(?P<comment>//[^\n]*|\#[^\n]*)'
     r'|(?P<string>"(?:[^"\\\n]|\\[^\n])*")|(?P<int>[0-9]+)'
     r'|(?P<name>[A-Za-z_][A-Za-z_0-9]*)'
-    r'|(?P<symbol>->|==|!=|<=|>=|&&|\|\||[(){}:.,;+*/%!=<>-])'
+    r'|(?P<symbol>->|=>|==|!=|<=|>=|&&|\|\||[(){}:.,;+*/%!=<>&-])'
 )
 
 
@@ -109,13 +109,14 @@ class Parser:
             raise CompileError(self.current, 'expected newline or semicolon')
 
     def type_ref(self):
+        borrowed = bool(self.accept('&'))
         name = self.take('name')
         result = name.text
         if self.accept('<'):
             inner = self.type_ref()
             self.take('>')
             result = f'{result}<{inner}>'
-        return result
+        return f'&{result}' if borrowed else result
 
     def program(self):
         structs = []
@@ -215,6 +216,24 @@ class Parser:
             if self.accept('else'):
                 no = [self.statement()] if self.current.kind == 'if' else self.block()
             return Node('if', token, (condition, yes, no))
+        if self.accept('match'):
+            value = self.expression()
+            self.newlines()
+            self.take('{')
+            self.newlines()
+            arms = []
+            while self.current.kind != '}':
+                enum_name = self.take('name')
+                self.take('.')
+                variant = self.take('name')
+                self.take('=>')
+                body = self.block()
+                arms.append((enum_name, variant, body))
+                self.newlines()
+                if self.accept(',') or self.accept(';'):
+                    self.newlines()
+            self.take('}')
+            return Node('match', token, (value, tuple(arms)))
         if token.kind == 'name' and self.tokens[self.pos + 1].kind == '=':
             self.take()
             self.take('=')
@@ -231,6 +250,10 @@ class Parser:
             left = Node(token.kind, token)
         elif token.kind in ('-', '!'):
             left = Node('unary', token, (self.expression(7),))
+        elif token.kind == 'move':
+            left = Node('move', token, (self.expression(7),))
+        elif token.kind == '&':
+            left = Node('borrow', token, (self.expression(7),))
         elif token.kind == '(':
             left = self.expression()
             self.take(')')
@@ -394,12 +417,17 @@ class Compiler:
         self.scopes = []
         self.counter = 0
         self.prelude = []
+        self.moved = set()
+        self.moves_allowed = True
 
     def require(self, token, actual, expected):
         if actual != expected:
             raise CompileError(token, f'expected {expected}, found {actual}')
 
     def type_name(self, token, name, allow_void=False):
+        if self.is_borrowed_list(name):
+            self.type_name(token, name[1:])
+            return self.c_type(name)
         if self.is_list(name):
             element = self.list_element(name)
             if element == 'void' or self.is_list(element):
@@ -415,6 +443,8 @@ class Compiler:
         return self.c_type(name)
 
     def c_type(self, name):
+        if self.is_borrowed_list(name):
+            return f'const {self.c_type(name[1:])} *'
         if self.is_list(name):
             return f'EshList_{self.list_suffix(self.list_element(name))}'
         if name in self.enum_variants:
@@ -435,6 +465,9 @@ class Compiler:
 
     def is_owned(self, name):
         return self.is_list(name)
+
+    def is_borrowed_list(self, name):
+        return name.startswith('&') and self.is_list(name[1:])
 
     def list_function(self, element, method):
         return f'esh_list_{self.list_suffix(element)}_{method}'
@@ -489,7 +522,10 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
     def variable(self, token):
         for scope in reversed(self.scopes):
             if token.text in scope:
-                return scope[token.text]
+                value = scope[token.text]
+                if value[2] in self.moved:
+                    raise CompileError(token, f'owned value {token.text!r} was already moved')
+                return value
         raise CompileError(token, f'unknown variable {token.text!r}')
 
     def bind(self, token, typ, mutable):
@@ -532,8 +568,27 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
         if kind == 'name':
             typ, _, name = self.variable(token)
             if self.is_owned(typ):
-                raise CompileError(token, 'owned values cannot be copied; use a method or borrow')
+                raise CompileError(token, 'owned values cannot be copied; use move to transfer ownership')
             return typ, name
+        if kind == 'move':
+            if not self.moves_allowed:
+                raise CompileError(token, 'moves inside control flow are not implemented yet')
+            child = node.items[0]
+            if child.kind != 'name':
+                raise CompileError(token, 'move requires a named owned value')
+            typ, _, name = self.variable(child.token)
+            if not self.is_owned(typ):
+                raise CompileError(token, f'type {typ} does not own resources and does not need move')
+            self.moved.add(name)
+            return typ, name
+        if kind == 'borrow':
+            child = node.items[0]
+            if child.kind != 'name':
+                raise CompileError(token, 'borrow requires a named owned list')
+            typ, _, name = self.variable(child.token)
+            if not self.is_list(typ):
+                raise CompileError(token, f'type {typ} cannot be borrowed as a list')
+            return f'&{typ}', f'&{name}'
         if kind == 'enum_variant':
             if token.text not in self.enum_variants:
                 raise CompileError(token, f'unknown enum {token.text!r}')
@@ -619,6 +674,17 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             params, result = self.signatures[token.text]
             if len(params) != len(node.items):
                 raise CompileError(token, f'{token.text} expects {len(params)} arguments, found {len(node.items)}')
+            borrowed_names = {
+                arg.items[0].token.text for arg in node.items
+                if arg.kind == 'borrow' and arg.items[0].kind == 'name'
+            }
+            moved_names = {
+                arg.items[0].token.text for arg in node.items
+                if arg.kind == 'move' and arg.items[0].kind == 'name'
+            }
+            shared = borrowed_names & moved_names
+            if shared:
+                raise CompileError(token, f'cannot borrow and move {sorted(shared)[0]!r} in the same call')
             args = []
             for arg, (_, expected) in zip(node.items, params):
                 actual, code = self.expression(arg)
@@ -632,15 +698,19 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             else:
                 receiver_type, receiver_code = self.expression(receiver)
                 receiver_mutable = False
-            if self.is_list(receiver_type):
-                element_type = self.list_element(receiver_type)
+            if self.is_list(receiver_type) or self.is_borrowed_list(receiver_type):
+                borrowed = self.is_borrowed_list(receiver_type)
+                list_type = receiver_type[1:] if borrowed else receiver_type
+                if not borrowed and receiver.kind != 'name':
+                    raise CompileError(token, 'an owned list must be stored before calling methods')
+                element_type = self.list_element(list_type)
                 method = token.text
                 arity = {'len': 0, 'add': 1, 'get': 1, 'set': 2, 'pop': 0, 'clear': 0}
                 if method not in arity:
                     raise CompileError(token, f'type {receiver_type} has no method {method!r}')
                 if len(arguments) != arity[method]:
                     raise CompileError(token, f'{method} expects {arity[method]} arguments, found {len(arguments)}')
-                if method in ('add', 'set', 'pop', 'clear') and not receiver_mutable:
+                if method in ('add', 'set', 'pop', 'clear') and (borrowed or not receiver_mutable):
                     raise CompileError(token, f'{method} requires a mutable list')
                 compiled = []
                 expected = {'add': [element_type], 'get': ['i64'],
@@ -651,16 +721,18 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                     self.require(argument.token, argument_type, argument_expected)
                     compiled.append(argument_code)
                 if method == 'len':
-                    return 'i64', f'({receiver_code}.length)'
+                    access = '->' if borrowed else '.'
+                    return 'i64', f'({receiver_code}{access}length)'
+                pointer = receiver_code if borrowed else f'&{receiver_code}'
                 if method == 'add':
-                    return 'void', f'{self.list_function(element_type, "add")}(&{receiver_code}, {compiled[0]})'
+                    return 'void', f'{self.list_function(element_type, "add")}({pointer}, {compiled[0]})'
                 if method == 'get':
-                    return element_type, f'{self.list_function(element_type, "get")}(&{receiver_code}, {compiled[0]})'
+                    return element_type, f'{self.list_function(element_type, "get")}({pointer}, {compiled[0]})'
                 if method == 'set':
-                    return 'void', f'{self.list_function(element_type, "set")}(&{receiver_code}, {compiled[0]}, {compiled[1]})'
+                    return 'void', f'{self.list_function(element_type, "set")}({pointer}, {compiled[0]}, {compiled[1]})'
                 if method == 'pop':
-                    return element_type, f'{self.list_function(element_type, "pop")}(&{receiver_code})'
-                return 'void', f'{self.list_function(element_type, "clear")}(&{receiver_code})'
+                    return element_type, f'{self.list_function(element_type, "pop")}({pointer})'
+                return 'void', f'{self.list_function(element_type, "clear")}({pointer})'
             if receiver_type != 'str':
                 raise CompileError(token, f'type {receiver_type} has no method {token.text!r}')
             if token.text == 'len':
@@ -691,6 +763,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             if kind == 'let':
                 name, mutable, annotation, value = node.items
                 typ, code = self.expression(value)
+                if self.is_borrowed_list(typ):
+                    raise CompileError(name, 'borrowed lists cannot be stored yet')
                 self.type_name(name, typ)
                 if annotation:
                     self.type_name(name, annotation)
@@ -714,7 +788,7 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 self.require(token, actual, result)
                 for scope in reversed(self.scopes):
                     for typ, _, cname in reversed(list(scope.values())):
-                        if self.is_list(typ):
+                        if self.is_list(typ) and cname not in self.moved:
                             element = self.list_element(typ)
                             lines.append(f'{self.list_function(element, "drop")}(&{cname});')
                 lines.append(f'return {code};')
@@ -723,7 +797,10 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 typ, condition = self.expression(node.items[0])
                 self.require(token, typ, 'bool')
                 condition_steps = self.prelude
+                moves_allowed = self.moves_allowed
+                self.moves_allowed = False
                 yes, yes_returns = self.block(node.items[1], result)
+                self.moves_allowed = moves_allowed
                 self.prelude = condition_steps
                 if kind == 'while':
                     lines.append('while (true) {\n' + '\n'.join(condition_steps) + f'\nif (!{condition}) break;\n{yes}\n}}')
@@ -732,10 +809,49 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                     lines.append(f'if ({condition}) {{\n{yes}\n}}')
                 if kind == 'if' and node.items[2]:
                     saved = self.prelude
+                    self.moves_allowed = False
                     no, no_returns = self.block(node.items[2], result)
+                    self.moves_allowed = moves_allowed
                     self.prelude = saved
                     lines.append(f'else {{\n{no}\n}}')
                     returns = yes_returns and no_returns
+            elif kind == 'match':
+                value, arms = node.items
+                value_type, value_code = self.expression(value)
+                if value_type not in self.enum_variants:
+                    raise CompileError(token, f'match requires an enum value, found {value_type}')
+                condition_steps = self.prelude
+                seen = set()
+                compiled_arms = []
+                arm_returns = []
+                for enum_name, variant, body in arms:
+                    if enum_name.text != value_type:
+                        raise CompileError(enum_name, f'expected enum {value_type}, found {enum_name.text}')
+                    if variant.text not in self.enum_variants[value_type]:
+                        raise CompileError(variant, f'enum {value_type} has no variant {variant.text!r}')
+                    if variant.text in seen:
+                        raise CompileError(variant, f'duplicate match arm {value_type}.{variant.text}')
+                    seen.add(variant.text)
+                    self.prelude = condition_steps
+                    moves_allowed = self.moves_allowed
+                    self.moves_allowed = False
+                    arm_code, arm_does_return = self.block(body, result)
+                    self.moves_allowed = moves_allowed
+                    compiled_arms.append((variant.text, arm_code))
+                    arm_returns.append(arm_does_return)
+                missing = [variant for variant in self.enum_variants[value_type] if variant not in seen]
+                if missing:
+                    raise CompileError(token, f'non-exhaustive match; missing {value_type}.{missing[0]}')
+                self.prelude = condition_steps
+                branches = []
+                for index, (variant, arm_code) in enumerate(compiled_arms):
+                    prefix = 'if' if index == 0 else 'else if'
+                    branches.append(
+                        f'{prefix} ({value_code} == esh_enum_{value_type}_{variant}) {{\n{arm_code}\n}}'
+                    )
+                branches.append('else { esh_fail("invalid enum value"); }')
+                lines.append('\n'.join(branches))
+                returns = all(arm_returns)
             elif kind == 'expr':
                 expr = node.items[0]
                 if expr.kind == 'call' and expr.token.text == 'print':
@@ -753,12 +869,16 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 else:
                     if expr.kind == 'list_new':
                         raise CompileError(token, 'a new list must be stored in a variable')
-                    _, code = self.expression(expr)
+                    expr_type, code = self.expression(expr)
+                    if self.is_borrowed_list(expr_type):
+                        raise CompileError(token, 'a borrow must be passed directly to a function')
+                    if self.is_owned(expr_type):
+                        raise CompileError(token, 'an owned result must be stored, returned, or moved')
                     lines.append(f'{code};')
             lines[start:start] = self.prelude
         if not returns:
             for typ, _, cname in reversed(list(self.scopes[-1].values())):
-                if self.is_list(typ):
+                if self.is_list(typ) and cname not in self.moved:
                     element = self.list_element(typ)
                     lines.append(f'{self.list_function(element, "drop")}(&{cname});')
         self.scopes.pop()
@@ -809,10 +929,10 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             if name.text in self.signatures or name.text == 'print':
                 raise CompileError(name, f'duplicate or reserved function {name.text!r}')
             self.type_name(name, result, allow_void=True)
+            if self.is_borrowed_list(result):
+                raise CompileError(name, 'functions cannot return borrowed lists yet')
             for param, typ in params:
                 self.type_name(param, typ)
-            if self.is_owned(result) or any(self.is_owned(typ) for _, typ in params):
-                raise CompileError(name, 'owned function parameters and returns require borrowing support')
             self.signatures[name.text] = (params, result)
         if 'main' not in self.signatures:
             raise CompileError(Token('eof', '', 1, 1), 'program requires func main()')

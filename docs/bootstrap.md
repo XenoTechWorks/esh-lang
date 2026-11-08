@@ -64,10 +64,19 @@ func main() {
 - `List<T>` supports `add`, `len`, `get`, `set`, `pop`, and `clear` for copyable
   scalar, enum, and struct values. Mutating methods require `let mut`; storage
   is released automatically at scope exit.
+- Owned lists can cross function boundaries by value. `move value` explicitly
+  transfers ownership; using the old binding afterward is a compile error, and
+  the final owner releases the allocation. Moves inside control flow remain
+  blocked until path-sensitive ownership checking is implemented.
+- Functions can inspect lists without taking ownership through `&List<T>`
+  parameters. Callers pass `&values`; these borrows allow `len` and `get`, but
+  cannot mutate, escape through a return, or outlive the call yet.
 - Copyable `struct` values support named construction and field access. Fields
   currently use `i64`, `bool`, `str`, or enum types so they never hide heap ownership.
 - Typed `enum` values use `Type.Variant` syntax, can be copied, stored in structs,
   passed to functions, returned, and compared with values of the same enum type.
+- `match` handles enum values with checked `Type.Variant => { ... }` arms. Every
+  variant must appear exactly once, so missing and duplicate cases are compile errors.
 - `#` and `//` line comments. Statements end at a newline or semicolon (or `}`).
 - Identifiers are ASCII letters/digits/underscores and cannot start with a digit.
 - Strings use JSON-style escapes; embedded NUL and surrogate code points are rejected.
@@ -100,7 +109,7 @@ source or production workloads.
 Imports/packages, `i32` and other numeric widths, floats, string interpolation,
 UTF-8 code-point iteration, arrays, owned collection elements, owned struct
 fields, user-defined methods, file/process I/O,
-FFI, ownership/borrowing/lifetimes, destructors, allocation effects, `unsafe`,
+FFI, borrowing/lifetimes, general destructors, allocation effects, `unsafe`,
 formatter, LSP, package manager, or incremental builds.
 
 In particular, **the README's planned Rust-level guarantees are not implemented**.

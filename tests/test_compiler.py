@@ -63,7 +63,16 @@ class FrontendTests(unittest.TestCase):
             ('func main() { let mut values = List<i64>(); values.add(true) }', 'expected i64'),
             ('func main() { let first = List<i64>(); let second = first }', 'owned values cannot be copied'),
             ('func main() { let mut values = List<i64>(); values = List<i64>() }', 'cannot be reassigned'),
-            ('func take(values: List<i64>) {} func main() {}', 'require borrowing support'),
+            ('func take(values: List<i64>) {} func main() { let values = List<i64>(); take(values) }', 'use move'),
+            ('func main() { let values = List<i64>(); let moved = move values; print(values.len()) }', 'already moved'),
+            ('func main() { let value = 1; let other = move value }', 'does not own resources'),
+            ('func main() { let values = List<i64>(); if true { let moved = move values } }', 'moves inside control flow'),
+            ('func make() -> List<i64> { return List<i64>() } func main() { print(make().len()) }', 'must be stored'),
+            ('func size(values: &List<i64>) -> i64 { return values.len() } func main() { let values = List<i64>(); size(values) }', 'cannot be copied'),
+            ('func main() { let values = List<i64>(); let view = &values }', 'cannot be stored'),
+            ('func bad(values: &List<i64>) -> &List<i64> { return values } func main() {}', 'cannot return borrowed'),
+            ('func bad(values: &List<i64>) { values.add(1) } func main() {}', 'requires a mutable list'),
+            ('func use(view: &List<i64>, values: List<i64>) {} func main() { let values = List<i64>(); use(&values, move values) }', 'borrow and move'),
             ('struct Bad { value: List<i64> } func main() {}', 'support only'),
             ('struct Empty {} func main() {}', 'at least one field'),
             ('struct List { value: i64 } func main() {}', 'reserved struct'),
@@ -79,6 +88,11 @@ class FrontendTests(unittest.TestCase):
             ('enum Kind { One } func main() { let value = Kind.Missing }', 'has no variant'),
             ('enum Kind { One } func main() { let value: i64 = Kind.One }', 'expected i64'),
             ('enum First { Value } enum Second { Value } func main() { print(First.Value == Second.Value) }', 'expected First'),
+            ('func main() { match 1 { } }', 'requires an enum'),
+            ('enum Kind { One; Two } func main() { match Kind.One { Kind.One => {} } }', 'non-exhaustive match'),
+            ('enum Kind { One } func main() { match Kind.One { Kind.One => {}; Kind.One => {} } }', 'duplicate match arm'),
+            ('enum Kind { One } func main() { match Kind.One { Kind.Missing => {} } }', 'has no variant'),
+            ('enum First { Value } enum Second { Value } func main() { match First.Value { Second.Value => {} } }', 'expected enum First'),
         ]
         for source, message in cases:
             with self.subTest(source=source):
@@ -303,6 +317,77 @@ class NativeTests(unittest.TestCase):
         }''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '2\n2\ntrue\n3\n5\ntrue\nesh\n')
+
+    def test_exhaustive_enum_match(self):
+        result = self.run_source('''enum TokenKind { Identifier; Number; Eof }
+
+        func code(kind: TokenKind) -> i64 {
+            match kind {
+                TokenKind.Identifier => { return 10 }
+                TokenKind.Number => { return 20 }
+                TokenKind.Eof => { return 30 }
+            }
+        }
+
+        func main() {
+            let kind = TokenKind.Number
+            match kind {
+                TokenKind.Identifier => { print("identifier") }
+                TokenKind.Number => { print("number") }
+                TokenKind.Eof => { print("eof") }
+            }
+            print(code(TokenKind.Eof))
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'number\n30\n')
+
+    def test_owned_list_moves(self):
+        result = self.run_source('''func make_values() -> List<i64> {
+            let mut values = List<i64>()
+            values.add(7)
+            values.add(9)
+            return move values
+        }
+
+        func consume(values: List<i64>) -> i64 {
+            return values.len()
+        }
+
+        func main() {
+            let values = make_values()
+            print(values.get(0))
+            print(consume(move values))
+
+            let first = List<str>()
+            let second = move first
+            print(second.len())
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '7\n2\n0\n')
+
+    def test_read_only_list_borrows(self):
+        result = self.run_source('''func first(values: &List<i64>) -> i64 {
+            return values.get(0)
+        }
+
+        func size(values: &List<i64>) -> i64 {
+            return values.len()
+        }
+
+        func size_again(values: &List<i64>) -> i64 {
+            return size(values)
+        }
+
+        func main() {
+            let mut values = List<i64>()
+            values.add(41)
+            values.add(42)
+            print(first(&values))
+            print(size_again(&values))
+            print(values.len())
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '41\n2\n2\n')
 
     def test_arithmetic_edges(self):
         result = self.run_source('''func main() {
