@@ -71,6 +71,11 @@ class FrontendTests(unittest.TestCase):
             ('struct Pair { x: i64 } func main() { let p = Pair(x: true) }', 'expected i64'),
             ('struct Pair { x: i64 } func main() { let p = Pair(x: 1); print(p.y) }', 'has no field'),
             ('struct Pair { x: i64 } func main() { let p = Pair(x: 1); print(p == p) }', 'cannot be compared'),
+            ('enum Empty {} func main() {}', 'at least one variant'),
+            ('enum Kind { One; One } func main() {}', 'duplicate enum variant'),
+            ('enum Kind { One } func main() { let value = Kind.Missing }', 'has no variant'),
+            ('enum Kind { One } func main() { let value: i64 = Kind.One }', 'expected i64'),
+            ('enum First { Value } enum Second { Value } func main() { print(First.Value == Second.Value) }', 'expected First'),
         ]
         for source, message in cases:
             with self.subTest(source=source):
@@ -102,7 +107,7 @@ class NativeTests(unittest.TestCase):
             'fibonacci': '0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n',
             'lexer_seed': '15\n3\ntrue\n',
             'list': '3\n25\n30\n40\n',
-            'token': '1\n3\n1\n',
+            'token': 'true\n3\n1\n',
         }
         for name, output in expected.items():
             with self.subTest(name=name):
@@ -244,6 +249,31 @@ class NativeTests(unittest.TestCase):
         }''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '3\n9\ntrue\n')
+
+    def test_enum_values(self):
+        result = self.run_source('''enum TokenKind {
+            Number
+            Plus
+            Eof
+        }
+
+        struct Token {
+            kind: TokenKind
+            start: i64
+        }
+
+        func is_number(kind: TokenKind) -> bool {
+            return kind == TokenKind.Number
+        }
+
+        func main() {
+            let token = Token(kind: TokenKind.Number, start: 4)
+            print(is_number(token.kind))
+            print(token.kind != TokenKind.Eof)
+            print(token.start)
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'true\ntrue\n4\n')
 
     def test_arithmetic_edges(self):
         result = self.run_source('''func main() {

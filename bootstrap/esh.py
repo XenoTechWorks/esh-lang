@@ -26,7 +26,7 @@ class CompileError(Exception):
         super().__init__(message)
 
 
-KEYWORDS = set('func struct let mut if else while return true false import'.split())
+KEYWORDS = set('func struct enum let mut if else while return true false import'.split())
 PATTERN = re.compile(
     r'(?P<space>[ \t\r]+)|(?P<newline>\n)|(?P<comment>//[^\n]*|\#[^\n]*)'
     r'|(?P<string>"(?:[^"\\\n]|\\[^\n])*")|(?P<int>[0-9]+)'
@@ -74,6 +74,11 @@ class Parser:
             for index, token in enumerate(tokens[:-1])
             if token.kind == 'struct' and tokens[index + 1].kind == 'name'
         }
+        self.enum_names = {
+            tokens[index + 1].text
+            for index, token in enumerate(tokens[:-1])
+            if token.kind == 'enum' and tokens[index + 1].kind == 'name'
+        }
 
     @property
     def current(self):
@@ -114,6 +119,7 @@ class Parser:
 
     def program(self):
         structs = []
+        enums = []
         functions = []
         self.newlines()
         while self.current.kind != 'eof':
@@ -137,6 +143,22 @@ class Parser:
                 structs.append(Node('struct', name, tuple(fields)))
                 self.newlines()
                 continue
+            if self.accept('enum'):
+                name = self.take('name')
+                self.newlines()
+                self.take('{')
+                self.newlines()
+                variants = []
+                while self.current.kind != '}':
+                    variants.append(self.take('name'))
+                    if self.accept(','):
+                        self.newlines()
+                    else:
+                        self.end()
+                self.take('}')
+                enums.append(Node('enum', name, tuple(variants)))
+                self.newlines()
+                continue
             start = self.take('func')
             name = self.take('name')
             self.take('(')
@@ -153,7 +175,7 @@ class Parser:
             body = self.block()
             functions.append(Node('func', start, (name, params, result, body)))
             self.newlines()
-        return structs, functions
+        return structs, enums, functions
 
     def block(self):
         self.newlines()
@@ -213,7 +235,9 @@ class Parser:
             left = self.expression()
             self.take(')')
         elif token.kind == 'name':
-            if token.text == 'List' and self.accept('<'):
+            if token.text in self.enum_names and self.accept('.'):
+                left = Node('enum_variant', token, (self.take('name'),))
+            elif token.text == 'List' and self.accept('<'):
                 element_type = self.type_ref()
                 self.take('>')
                 self.take('(')
@@ -363,8 +387,9 @@ static void esh_list_i64_clear(EshList_i64 *list) {
 
 class Compiler:
     def __init__(self, program):
-        self.structs, self.functions = program
+        self.structs, self.enums, self.functions = program
         self.struct_fields = {}
+        self.enum_variants = {}
         self.signatures = {}
         self.scopes = []
         self.counter = 0
@@ -375,13 +400,15 @@ class Compiler:
             raise CompileError(token, f'expected {expected}, found {actual}')
 
     def type_name(self, token, name, allow_void=False):
-        if name not in C_TYPES and name not in self.struct_fields:
+        if name not in C_TYPES and name not in self.struct_fields and name not in self.enum_variants:
             raise CompileError(token, f'unsupported type {name!r}')
         if name == 'void' and not allow_void:
             raise CompileError(token, f'unsupported type {name!r}')
         return self.c_type(name)
 
     def c_type(self, name):
+        if name in self.enum_variants:
+            return f'esh_e_{name}'
         return C_TYPES.get(name, f'esh_s_{name}')
 
     def variable(self, token):
@@ -432,6 +459,13 @@ class Compiler:
             if typ in OWNED_TYPES:
                 raise CompileError(token, 'owned values cannot be copied; use a method or borrow')
             return typ, name
+        if kind == 'enum_variant':
+            if token.text not in self.enum_variants:
+                raise CompileError(token, f'unknown enum {token.text!r}')
+            variant = node.items[0]
+            if variant.text not in self.enum_variants[token.text]:
+                raise CompileError(variant, f'enum {token.text} has no variant {variant.text!r}')
+            return token.text, f'esh_enum_{token.text}_{variant.text}'
         if kind == 'list_new':
             element_type = node.items[0]
             if element_type != 'i64':
@@ -494,7 +528,7 @@ class Compiler:
                     raise CompileError(token, 'cannot compare void values')
                 if lt == 'str':
                     return 'bool', f'(strcmp({lc}, {rc}) {op} 0)'
-                if lt not in ('i64', 'bool'):
+                if lt not in ('i64', 'bool') and lt not in self.enum_variants:
                     raise CompileError(token, f'type {lt} cannot be compared directly')
             else:
                 self.require(token, lt, 'i64')
@@ -648,17 +682,36 @@ class Compiler:
         return '\n'.join(lines), returns
 
     def compile(self):
+        enum_definitions = []
+        for enum in self.enums:
+            name = enum.token
+            if name.text in C_TYPES or name.text == 'List' or name.text in self.enum_variants:
+                raise CompileError(name, f'duplicate or reserved enum {name.text!r}')
+            variants = []
+            for variant in enum.items:
+                if variant.text in variants:
+                    raise CompileError(variant, f'duplicate enum variant {variant.text!r}')
+                variants.append(variant.text)
+            if not variants:
+                raise CompileError(name, 'enum requires at least one variant')
+            self.enum_variants[name.text] = tuple(variants)
+            members = ',\n'.join(
+                f'    esh_enum_{name.text}_{variant} = {index}'
+                for index, variant in enumerate(variants)
+            )
+            enum_definitions.append(f'typedef enum {{\n{members}\n}} {self.c_type(name.text)};')
         struct_definitions = []
         for struct in self.structs:
             name = struct.token
-            if name.text in C_TYPES or name.text == 'List' or name.text in self.struct_fields:
+            if (name.text in C_TYPES or name.text == 'List' or
+                    name.text in self.struct_fields or name.text in self.enum_variants):
                 raise CompileError(name, f'duplicate or reserved struct {name.text!r}')
             fields = {}
             for field, typ in struct.items:
                 if field.text in fields:
                     raise CompileError(field, f'duplicate field {field.text!r}')
-                if typ not in ('i64', 'bool', 'str'):
-                    raise CompileError(field, 'struct fields currently support only i64, bool, and str')
+                if typ not in ('i64', 'bool', 'str') and typ not in self.enum_variants:
+                    raise CompileError(field, 'struct fields currently support only i64, bool, str, and enums')
                 fields[field.text] = typ
             if not fields:
                 raise CompileError(name, 'struct requires at least one field')
@@ -693,7 +746,7 @@ class Compiler:
             if result != 'void' and not returns:
                 raise CompileError(name, 'function must return a value on every path')
             definitions.append(signature + ' {\n' + code + '\n}')
-        return RUNTIME + '\n'.join(struct_definitions + declarations + definitions) + '\nint main(void) { esh_f_main(); return 0; }\n'
+        return RUNTIME + '\n'.join(enum_definitions + struct_definitions + declarations + definitions) + '\nint main(void) { esh_f_main(); return 0; }\n'
 
 
 def compile_source(source: str) -> str:

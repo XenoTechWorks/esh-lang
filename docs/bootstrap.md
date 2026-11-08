@@ -64,7 +64,9 @@ func main() {
 - `List<i64>` supports `add`, `len`, `get`, `set`, `pop`, and `clear`. Mutating
   methods require `let mut`; storage is released automatically at scope exit.
 - Copyable `struct` values support named construction and field access. Fields
-  currently use `i64`, `bool`, or `str` so they never hide heap ownership.
+  currently use `i64`, `bool`, `str`, or enum types so they never hide heap ownership.
+- Typed `enum` values use `Type.Variant` syntax, can be copied, stored in structs,
+  passed to functions, returned, and compared with values of the same enum type.
 - `#` and `//` line comments. Statements end at a newline or semicolon (or `}`).
 - Identifiers are ASCII letters/digits/underscores and cannot start with a digit.
 - Strings use JSON-style escapes; embedded NUL and surrogate code points are rejected.

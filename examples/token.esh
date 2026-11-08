@@ -1,5 +1,11 @@
+enum TokenKind {
+    Identifier
+    Number
+    Eof
+}
+
 struct Token {
-    kind: i64
+    kind: TokenKind
     start: i64
     length: i64
     line: i64
@@ -7,9 +13,9 @@ struct Token {
 }
 
 func main() {
-    let token = Token(kind: 1, start: 0, length: 3, line: 1, column: 1)
+    let token = Token(kind: TokenKind.Identifier, start: 0, length: 3, line: 1, column: 1)
 
-    print(token.kind)
+    print(token.kind == TokenKind.Identifier)
     print(token.length)
     print(token.line)
 }
