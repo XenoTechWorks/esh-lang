@@ -294,7 +294,6 @@ C_TYPES = {
     'void': 'void',
     'List<i64>': 'EshList_i64',
 }
-OWNED_TYPES = {'List<i64>'}
 RUNTIME = r'''
 #include <stdint.h>
 #include <inttypes.h>
@@ -390,6 +389,7 @@ class Compiler:
         self.structs, self.enums, self.functions = program
         self.struct_fields = {}
         self.enum_variants = {}
+        self.list_elements = {'i64'}
         self.signatures = {}
         self.scopes = []
         self.counter = 0
@@ -400,6 +400,14 @@ class Compiler:
             raise CompileError(token, f'expected {expected}, found {actual}')
 
     def type_name(self, token, name, allow_void=False):
+        if self.is_list(name):
+            element = self.list_element(name)
+            if element == 'void' or self.is_list(element):
+                raise CompileError(token, f'unsupported list element type {element!r}')
+            if element not in C_TYPES and element not in self.struct_fields and element not in self.enum_variants:
+                raise CompileError(token, f'unsupported list element type {element!r}')
+            self.list_elements.add(element)
+            return self.c_type(name)
         if name not in C_TYPES and name not in self.struct_fields and name not in self.enum_variants:
             raise CompileError(token, f'unsupported type {name!r}')
         if name == 'void' and not allow_void:
@@ -407,9 +415,76 @@ class Compiler:
         return self.c_type(name)
 
     def c_type(self, name):
+        if self.is_list(name):
+            return f'EshList_{self.list_suffix(self.list_element(name))}'
         if name in self.enum_variants:
             return f'esh_e_{name}'
         return C_TYPES.get(name, f'esh_s_{name}')
+
+    @staticmethod
+    def is_list(name):
+        return name.startswith('List<') and name.endswith('>')
+
+    @staticmethod
+    def list_element(name):
+        return name[5:-1]
+
+    @staticmethod
+    def list_suffix(element):
+        return element
+
+    def is_owned(self, name):
+        return self.is_list(name)
+
+    def list_function(self, element, method):
+        return f'esh_list_{self.list_suffix(element)}_{method}'
+
+    def list_runtime(self, element):
+        if element == 'i64':
+            return ''
+        suffix = self.list_suffix(element)
+        ctype = self.c_type(element)
+        list_type = self.c_type(f'List<{element}>')
+        return f'''typedef struct {{
+    {ctype} *data;
+    int64_t length;
+    int64_t capacity;
+}} {list_type};
+static {list_type} esh_list_{suffix}_new(void) {{
+    return ({list_type}){{ .data = NULL, .length = 0, .capacity = 0 }};
+}}
+static void esh_list_{suffix}_drop({list_type} *list) {{
+    free(list->data);
+    list->data = NULL;
+    list->length = 0;
+    list->capacity = 0;
+}}
+static void esh_list_{suffix}_grow({list_type} *list) {{
+    int64_t capacity = list->capacity == 0 ? 4 : esh_mul(list->capacity, 2);
+    if ((uint64_t)capacity > SIZE_MAX / sizeof({ctype})) esh_fail("list capacity overflow");
+    {ctype} *data = realloc(list->data, (size_t)capacity * sizeof({ctype}));
+    if (!data) esh_fail("list allocation failed");
+    list->data = data;
+    list->capacity = capacity;
+}}
+static void esh_list_{suffix}_add({list_type} *list, {ctype} value) {{
+    if (list->length == list->capacity) esh_list_{suffix}_grow(list);
+    list->data[list->length++] = value;
+}}
+static {ctype} esh_list_{suffix}_get(const {list_type} *list, int64_t index) {{
+    if (index < 0 || index >= list->length) esh_fail("list index out of bounds");
+    return list->data[index];
+}}
+static void esh_list_{suffix}_set({list_type} *list, int64_t index, {ctype} value) {{
+    if (index < 0 || index >= list->length) esh_fail("list index out of bounds");
+    list->data[index] = value;
+}}
+static {ctype} esh_list_{suffix}_pop({list_type} *list) {{
+    if (list->length == 0) esh_fail("cannot pop an empty list");
+    return list->data[--list->length];
+}}
+static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
+'''
 
     def variable(self, token):
         for scope in reversed(self.scopes):
@@ -456,7 +531,7 @@ class Compiler:
             return 'bool', kind
         if kind == 'name':
             typ, _, name = self.variable(token)
-            if typ in OWNED_TYPES:
+            if self.is_owned(typ):
                 raise CompileError(token, 'owned values cannot be copied; use a method or borrow')
             return typ, name
         if kind == 'enum_variant':
@@ -468,9 +543,9 @@ class Compiler:
             return token.text, f'esh_enum_{token.text}_{variant.text}'
         if kind == 'list_new':
             element_type = node.items[0]
-            if element_type != 'i64':
-                raise CompileError(token, f'List<{element_type}> is not implemented yet')
-            return 'List<i64>', 'esh_list_i64_new()'
+            list_type = f'List<{element_type}>'
+            self.type_name(token, list_type)
+            return list_type, f'{self.list_function(element_type, "new")}()'
         if kind == 'construct':
             if token.text not in self.struct_fields:
                 raise CompileError(token, f'unknown struct {token.text!r}')
@@ -557,31 +632,35 @@ class Compiler:
             else:
                 receiver_type, receiver_code = self.expression(receiver)
                 receiver_mutable = False
-            if receiver_type == 'List<i64>':
+            if self.is_list(receiver_type):
+                element_type = self.list_element(receiver_type)
                 method = token.text
                 arity = {'len': 0, 'add': 1, 'get': 1, 'set': 2, 'pop': 0, 'clear': 0}
                 if method not in arity:
-                    raise CompileError(token, f'type List<i64> has no method {method!r}')
+                    raise CompileError(token, f'type {receiver_type} has no method {method!r}')
                 if len(arguments) != arity[method]:
                     raise CompileError(token, f'{method} expects {arity[method]} arguments, found {len(arguments)}')
                 if method in ('add', 'set', 'pop', 'clear') and not receiver_mutable:
                     raise CompileError(token, f'{method} requires a mutable list')
                 compiled = []
-                for argument in arguments:
+                expected = {'add': [element_type], 'get': ['i64'],
+                            'set': ['i64', element_type], 'len': [],
+                            'pop': [], 'clear': []}[method]
+                for argument, argument_expected in zip(arguments, expected):
                     argument_type, argument_code = self.expression(argument)
-                    self.require(argument.token, argument_type, 'i64')
+                    self.require(argument.token, argument_type, argument_expected)
                     compiled.append(argument_code)
                 if method == 'len':
                     return 'i64', f'({receiver_code}.length)'
                 if method == 'add':
-                    return 'void', f'esh_list_i64_add(&{receiver_code}, {compiled[0]})'
+                    return 'void', f'{self.list_function(element_type, "add")}(&{receiver_code}, {compiled[0]})'
                 if method == 'get':
-                    return 'i64', f'esh_list_i64_get(&{receiver_code}, {compiled[0]})'
+                    return element_type, f'{self.list_function(element_type, "get")}(&{receiver_code}, {compiled[0]})'
                 if method == 'set':
-                    return 'void', f'esh_list_i64_set(&{receiver_code}, {compiled[0]}, {compiled[1]})'
+                    return 'void', f'{self.list_function(element_type, "set")}(&{receiver_code}, {compiled[0]}, {compiled[1]})'
                 if method == 'pop':
-                    return 'i64', f'esh_list_i64_pop(&{receiver_code})'
-                return 'void', f'esh_list_i64_clear(&{receiver_code})'
+                    return element_type, f'{self.list_function(element_type, "pop")}(&{receiver_code})'
+                return 'void', f'{self.list_function(element_type, "clear")}(&{receiver_code})'
             if receiver_type != 'str':
                 raise CompileError(token, f'type {receiver_type} has no method {token.text!r}')
             if token.text == 'len':
@@ -622,6 +701,8 @@ class Compiler:
                 typ, mutable, cname = self.variable(token)
                 if not mutable:
                     raise CompileError(token, f'{token.text!r} is immutable; declare it with let mut')
+                if self.is_owned(typ):
+                    raise CompileError(token, 'owned values cannot be reassigned yet; use list methods')
                 actual, code = self.expression(node.items[0])
                 self.require(token, actual, typ)
                 lines.append(f'{cname} = {code};')
@@ -633,8 +714,9 @@ class Compiler:
                 self.require(token, actual, result)
                 for scope in reversed(self.scopes):
                     for typ, _, cname in reversed(list(scope.values())):
-                        if typ == 'List<i64>':
-                            lines.append(f'esh_list_i64_drop(&{cname});')
+                        if self.is_list(typ):
+                            element = self.list_element(typ)
+                            lines.append(f'{self.list_function(element, "drop")}(&{cname});')
                 lines.append(f'return {code};')
                 returns = True
             elif kind in ('if', 'while'):
@@ -676,8 +758,9 @@ class Compiler:
             lines[start:start] = self.prelude
         if not returns:
             for typ, _, cname in reversed(list(self.scopes[-1].values())):
-                if typ == 'List<i64>':
-                    lines.append(f'esh_list_i64_drop(&{cname});')
+                if self.is_list(typ):
+                    element = self.list_element(typ)
+                    lines.append(f'{self.list_function(element, "drop")}(&{cname});')
         self.scopes.pop()
         return '\n'.join(lines), returns
 
@@ -728,7 +811,7 @@ class Compiler:
             self.type_name(name, result, allow_void=True)
             for param, typ in params:
                 self.type_name(param, typ)
-            if result in OWNED_TYPES or any(typ in OWNED_TYPES for _, typ in params):
+            if self.is_owned(result) or any(self.is_owned(typ) for _, typ in params):
                 raise CompileError(name, 'owned function parameters and returns require borrowing support')
             self.signatures[name.text] = (params, result)
         if 'main' not in self.signatures:
@@ -746,7 +829,8 @@ class Compiler:
             if result != 'void' and not returns:
                 raise CompileError(name, 'function must return a value on every path')
             definitions.append(signature + ' {\n' + code + '\n}')
-        return RUNTIME + '\n'.join(enum_definitions + struct_definitions + declarations + definitions) + '\nint main(void) { esh_f_main(); return 0; }\n'
+        list_definitions = [self.list_runtime(element) for element in sorted(self.list_elements)]
+        return RUNTIME + '\n'.join(enum_definitions + struct_definitions + list_definitions + declarations + definitions) + '\nint main(void) { esh_f_main(); return 0; }\n'
 
 
 def compile_source(source: str) -> str:

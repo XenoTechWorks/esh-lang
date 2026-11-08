@@ -61,8 +61,9 @@ func main() {
 - Parentheses and conventional operator precedence. Conditions must be boolean.
 - Expressions and call arguments evaluate left to right; booleans short-circuit.
 - `print(value)` prints one string, integer, or boolean followed by a newline.
-- `List<i64>` supports `add`, `len`, `get`, `set`, `pop`, and `clear`. Mutating
-  methods require `let mut`; storage is released automatically at scope exit.
+- `List<T>` supports `add`, `len`, `get`, `set`, `pop`, and `clear` for copyable
+  scalar, enum, and struct values. Mutating methods require `let mut`; storage
+  is released automatically at scope exit.
 - Copyable `struct` values support named construction and field access. Fields
   currently use `i64`, `bool`, `str`, or enum types so they never hide heap ownership.
 - Typed `enum` values use `Type.Variant` syntax, can be copied, stored in structs,
@@ -97,7 +98,7 @@ source or production workloads.
 ## Not implemented
 
 Imports/packages, `i32` and other numeric widths, floats, string interpolation,
-UTF-8 code-point iteration, arrays, general generic collections, owned struct
+UTF-8 code-point iteration, arrays, owned collection elements, owned struct
 fields, user-defined methods, file/process I/O,
 FFI, ownership/borrowing/lifetimes, destructors, allocation effects, `unsafe`,
 formatter, LSP, package manager, or incremental builds.

@@ -54,12 +54,15 @@ class FrontendTests(unittest.TestCase):
             ('func main() { print("a".len(1)) }', 'len expects 0'),
             ('func main() { print("a".byte_at()) }', 'byte_at expects 1'),
             ('func main() { print("a".byte_at(true)) }', 'expected i64'),
-            ('func main() { let values = List<bool>() }', 'not implemented yet'),
+            ('func main() { let values = List<List<i64>>() }', 'unsupported list element'),
+            ('func main() { let values = List<void>() }', 'unsupported list element'),
+            ('func main() { let values = List<Missing>() }', 'unsupported list element'),
             ('func main() { let values = List<i64>(); print(values.add(1)) }', 'requires a mutable list'),
             ('func main() { let mut values = List<i64>(); values.missing() }', 'has no method'),
             ('func main() { let mut values = List<i64>(); values.add() }', 'add expects 1'),
             ('func main() { let mut values = List<i64>(); values.add(true) }', 'expected i64'),
             ('func main() { let first = List<i64>(); let second = first }', 'owned values cannot be copied'),
+            ('func main() { let mut values = List<i64>(); values = List<i64>() }', 'cannot be reassigned'),
             ('func take(values: List<i64>) {} func main() {}', 'require borrowing support'),
             ('struct Bad { value: List<i64> } func main() {}', 'support only'),
             ('struct Empty {} func main() {}', 'at least one field'),
@@ -274,6 +277,32 @@ class NativeTests(unittest.TestCase):
         }''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'true\ntrue\n4\n')
+
+    def test_lists_of_copyable_values(self):
+        result = self.run_source('''enum TokenKind { Number; Eof }
+        struct Token { kind: TokenKind; start: i64 }
+
+        func main() {
+            let mut tokens = List<Token>()
+            tokens.add(Token(kind: TokenKind.Number, start: 2))
+            tokens.add(Token(kind: TokenKind.Eof, start: 5))
+            print(tokens.len())
+            print(tokens.get(0).start)
+            print(tokens.get(1).kind == TokenKind.Eof)
+            tokens.set(0, Token(kind: TokenKind.Number, start: 3))
+            print(tokens.get(0).start)
+            print(tokens.pop().start)
+
+            let mut flags = List<bool>()
+            flags.add(true)
+            print(flags.get(0))
+
+            let mut names = List<str>()
+            names.add("esh")
+            print(names.get(0))
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '2\n2\ntrue\n3\n5\ntrue\nesh\n')
 
     def test_arithmetic_edges(self):
         result = self.run_source('''func main() {
