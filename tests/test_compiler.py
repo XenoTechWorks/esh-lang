@@ -61,6 +61,16 @@ class FrontendTests(unittest.TestCase):
             ('func main() { let mut values = List<i64>(); values.add(true) }', 'expected i64'),
             ('func main() { let first = List<i64>(); let second = first }', 'owned values cannot be copied'),
             ('func take(values: List<i64>) {} func main() {}', 'require borrowing support'),
+            ('struct Bad { value: List<i64> } func main() {}', 'support only'),
+            ('struct Empty {} func main() {}', 'at least one field'),
+            ('struct List { value: i64 } func main() {}', 'reserved struct'),
+            ('struct Pair { x: i64; x: i64 } func main() {}', 'duplicate field'),
+            ('struct Pair { x: i64 } func main() { let p = Pair() }', 'missing field'),
+            ('struct Pair { x: i64 } func main() { let p = Pair(x: 1, x: 2) }', 'duplicate field'),
+            ('struct Pair { x: i64 } func main() { let p = Pair(y: 1) }', 'has no field'),
+            ('struct Pair { x: i64 } func main() { let p = Pair(x: true) }', 'expected i64'),
+            ('struct Pair { x: i64 } func main() { let p = Pair(x: 1); print(p.y) }', 'has no field'),
+            ('struct Pair { x: i64 } func main() { let p = Pair(x: 1); print(p == p) }', 'cannot be compared'),
         ]
         for source, message in cases:
             with self.subTest(source=source):
@@ -92,6 +102,7 @@ class NativeTests(unittest.TestCase):
             'fibonacci': '0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n',
             'lexer_seed': '15\n3\ntrue\n',
             'list': '3\n25\n30\n40\n',
+            'token': '1\n3\n1\n',
         }
         for name, output in expected.items():
             with self.subTest(name=name):
@@ -211,6 +222,28 @@ class NativeTests(unittest.TestCase):
             with self.subTest(statement=statement):
                 result = self.run_source(f'func main() {{ {statement} }}')
                 self.assertEqual(result.returncode, 1)
+
+    def test_struct_values(self):
+        result = self.run_source('''struct Token {
+            kind: i64
+            start: i64
+            length: i64
+            valid: bool
+        }
+
+        func token_end(token: Token) -> i64 {
+            return token.start + token.length
+        }
+
+        func main() {
+            let token = Token(kind: 3, start: 5, length: 4, valid: true)
+            let copy = token
+            print(copy.kind)
+            print(token_end(copy))
+            print(copy.valid)
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '3\n9\ntrue\n')
 
     def test_arithmetic_edges(self):
         result = self.run_source('''func main() {

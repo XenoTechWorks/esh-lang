@@ -26,7 +26,7 @@ class CompileError(Exception):
         super().__init__(message)
 
 
-KEYWORDS = set('func let mut if else while return true false import'.split())
+KEYWORDS = set('func struct let mut if else while return true false import'.split())
 PATTERN = re.compile(
     r'(?P<space>[ \t\r]+)|(?P<newline>\n)|(?P<comment>//[^\n]*|\#[^\n]*)'
     r'|(?P<string>"(?:[^"\\\n]|\\[^\n])*")|(?P<int>[0-9]+)'
@@ -69,6 +69,11 @@ class Parser:
 
     def __init__(self, tokens):
         self.tokens, self.pos = tokens, 0
+        self.struct_names = {
+            tokens[index + 1].text
+            for index, token in enumerate(tokens[:-1])
+            if token.kind == 'struct' and tokens[index + 1].kind == 'name'
+        }
 
     @property
     def current(self):
@@ -108,11 +113,30 @@ class Parser:
         return result
 
     def program(self):
+        structs = []
         functions = []
         self.newlines()
         while self.current.kind != 'eof':
             if self.current.kind == 'import':
                 raise CompileError(self.current, 'packages are not implemented in stage zero')
+            if self.accept('struct'):
+                name = self.take('name')
+                self.newlines()
+                self.take('{')
+                self.newlines()
+                fields = []
+                while self.current.kind != '}':
+                    field = self.take('name')
+                    self.take(':')
+                    fields.append((field, self.type_ref()))
+                    if self.accept(','):
+                        self.newlines()
+                    else:
+                        self.end()
+                self.take('}')
+                structs.append(Node('struct', name, tuple(fields)))
+                self.newlines()
+                continue
             start = self.take('func')
             name = self.take('name')
             self.take('(')
@@ -129,7 +153,7 @@ class Parser:
             body = self.block()
             functions.append(Node('func', start, (name, params, result, body)))
             self.newlines()
-        return functions
+        return structs, functions
 
     def block(self):
         self.newlines()
@@ -195,6 +219,17 @@ class Parser:
                 self.take('(')
                 self.take(')')
                 left = Node('list_new', token, (element_type,))
+            elif token.text in self.struct_names and self.accept('('):
+                fields = []
+                if self.current.kind != ')':
+                    while True:
+                        field = self.take('name')
+                        self.take(':')
+                        fields.append((field, self.expression()))
+                        if not self.accept(','):
+                            break
+                self.take(')')
+                left = Node('construct', token, tuple(fields))
             elif self.accept('('):
                 args = []
                 if self.current.kind != ')':
@@ -210,15 +245,17 @@ class Parser:
             raise CompileError(token, 'expected expression')
         while self.accept('.'):
             method = self.take('name')
-            self.take('(')
-            args = []
-            if self.current.kind != ')':
-                while True:
-                    args.append(self.expression())
-                    if not self.accept(','):
-                        break
-            self.take(')')
-            left = Node('method', method, (left, tuple(args)))
+            if self.accept('('):
+                args = []
+                if self.current.kind != ')':
+                    while True:
+                        args.append(self.expression())
+                        if not self.accept(','):
+                            break
+                self.take(')')
+                left = Node('method', method, (left, tuple(args)))
+            else:
+                left = Node('field', method, (left,))
         while self.PRECEDENCE.get(self.current.kind, -1) >= minimum:
             operator = self.take()
             right = self.expression(self.PRECEDENCE[operator.kind] + 1)
@@ -325,8 +362,9 @@ static void esh_list_i64_clear(EshList_i64 *list) {
 
 
 class Compiler:
-    def __init__(self, functions):
-        self.functions = functions
+    def __init__(self, program):
+        self.structs, self.functions = program
+        self.struct_fields = {}
         self.signatures = {}
         self.scopes = []
         self.counter = 0
@@ -337,9 +375,14 @@ class Compiler:
             raise CompileError(token, f'expected {expected}, found {actual}')
 
     def type_name(self, token, name, allow_void=False):
-        if name not in C_TYPES or (name == 'void' and not allow_void):
+        if name not in C_TYPES and name not in self.struct_fields:
             raise CompileError(token, f'unsupported type {name!r}')
-        return C_TYPES[name]
+        if name == 'void' and not allow_void:
+            raise CompileError(token, f'unsupported type {name!r}')
+        return self.c_type(name)
+
+    def c_type(self, name):
+        return C_TYPES.get(name, f'esh_s_{name}')
 
     def variable(self, token):
         for scope in reversed(self.scopes):
@@ -357,10 +400,10 @@ class Compiler:
 
     def expression(self, node):
         typ, code = self.expression_code(node)
-        if node.kind in ('call', 'method', 'binary', 'unary') and typ != 'void':
+        if node.kind in ('call', 'method', 'field', 'construct', 'binary', 'unary') and typ != 'void':
             self.counter += 1
             name = f'esh_t{self.counter}'
-            self.prelude.append(f'{C_TYPES[typ]} {name} = {code};')
+            self.prelude.append(f'{self.c_type(typ)} {name} = {code};')
             return typ, name
         return typ, code
 
@@ -394,6 +437,32 @@ class Compiler:
             if element_type != 'i64':
                 raise CompileError(token, f'List<{element_type}> is not implemented yet')
             return 'List<i64>', 'esh_list_i64_new()'
+        if kind == 'construct':
+            if token.text not in self.struct_fields:
+                raise CompileError(token, f'unknown struct {token.text!r}')
+            declared = self.struct_fields[token.text]
+            supplied = {}
+            for field, value in node.items:
+                if field.text in supplied:
+                    raise CompileError(field, f'duplicate field {field.text!r}')
+                if field.text not in declared:
+                    raise CompileError(field, f'struct {token.text} has no field {field.text!r}')
+                actual, code = self.expression(value)
+                self.require(value.token, actual, declared[field.text])
+                supplied[field.text] = code
+            missing = [name for name in declared if name not in supplied]
+            if missing:
+                raise CompileError(token, f'missing field {missing[0]!r} for struct {token.text}')
+            values = ', '.join(f'.esh_field_{name} = {supplied[name]}' for name in declared)
+            return token.text, f'({self.c_type(token.text)}){{ {values} }}'
+        if kind == 'field':
+            receiver_type, receiver_code = self.expression(node.items[0])
+            if receiver_type not in self.struct_fields:
+                raise CompileError(token, f'type {receiver_type} has no field {token.text!r}')
+            fields = self.struct_fields[receiver_type]
+            if token.text not in fields:
+                raise CompileError(token, f'struct {receiver_type} has no field {token.text!r}')
+            return fields[token.text], f'({receiver_code}.esh_field_{token.text})'
         if kind == 'unary':
             child = node.items[0]
             if token.kind == '-' and child.kind == 'int' and child.token.text.lstrip('0') == str(2**63):
@@ -425,6 +494,8 @@ class Compiler:
                     raise CompileError(token, 'cannot compare void values')
                 if lt == 'str':
                     return 'bool', f'(strcmp({lc}, {rc}) {op} 0)'
+                if lt not in ('i64', 'bool'):
+                    raise CompileError(token, f'type {lt} cannot be compared directly')
             else:
                 self.require(token, lt, 'i64')
             helpers = {'+': 'add', '-': 'sub', '*': 'mul', '/': 'div', '%': 'rem'}
@@ -512,7 +583,7 @@ class Compiler:
                     self.type_name(name, annotation)
                     self.require(name, typ, annotation)
                 cname = self.bind(name, typ, mutable)
-                lines.append(f'{C_TYPES[typ]} {cname} = {code};')
+                lines.append(f'{self.c_type(typ)} {cname} = {code};')
             elif kind == 'assign':
                 typ, mutable, cname = self.variable(token)
                 if not mutable:
@@ -577,6 +648,26 @@ class Compiler:
         return '\n'.join(lines), returns
 
     def compile(self):
+        struct_definitions = []
+        for struct in self.structs:
+            name = struct.token
+            if name.text in C_TYPES or name.text == 'List' or name.text in self.struct_fields:
+                raise CompileError(name, f'duplicate or reserved struct {name.text!r}')
+            fields = {}
+            for field, typ in struct.items:
+                if field.text in fields:
+                    raise CompileError(field, f'duplicate field {field.text!r}')
+                if typ not in ('i64', 'bool', 'str'):
+                    raise CompileError(field, 'struct fields currently support only i64, bool, and str')
+                fields[field.text] = typ
+            if not fields:
+                raise CompileError(name, 'struct requires at least one field')
+            self.struct_fields[name.text] = fields
+            members = '\n'.join(
+                f'    {self.c_type(typ)} esh_field_{field};'
+                for field, typ in fields.items()
+            )
+            struct_definitions.append(f'typedef struct {{\n{members}\n}} {self.c_type(name.text)};')
         for function in self.functions:
             name, params, result, _ = function.items
             if name.text in self.signatures or name.text == 'print':
@@ -595,14 +686,14 @@ class Compiler:
         for function in self.functions:
             name, params, result, body = function.items
             # Parameter names use the same monotonically allocated IDs as block bindings.
-            names = [f'{C_TYPES[typ]} esh_v{self.counter + i + 1}' for i, (_, typ) in enumerate(params)]
-            signature = f'{C_TYPES[result]} esh_f_{name.text}({", ".join(names) or "void"})'
+            names = [f'{self.c_type(typ)} esh_v{self.counter + i + 1}' for i, (_, typ) in enumerate(params)]
+            signature = f'{self.c_type(result)} esh_f_{name.text}({", ".join(names) or "void"})'
             declarations.append(signature + ';')
             code, returns = self.block(body, result, params)
             if result != 'void' and not returns:
                 raise CompileError(name, 'function must return a value on every path')
             definitions.append(signature + ' {\n' + code + '\n}')
-        return RUNTIME + '\n'.join(declarations + definitions) + '\nint main(void) { esh_f_main(); return 0; }\n'
+        return RUNTIME + '\n'.join(struct_definitions + declarations + definitions) + '\nint main(void) { esh_f_main(); return 0; }\n'
 
 
 def compile_source(source: str) -> str:

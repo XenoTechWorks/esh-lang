@@ -1,0 +1,15 @@
+struct Token {
+    kind: i64
+    start: i64
+    length: i64
+    line: i64
+    column: i64
+}
+
+func main() {
+    let token = Token(kind: 1, start: 0, length: 3, line: 1, column: 1)
+
+    print(token.kind)
+    print(token.length)
+    print(token.line)
+}

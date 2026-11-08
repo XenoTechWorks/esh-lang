@@ -63,6 +63,8 @@ func main() {
 - `print(value)` prints one string, integer, or boolean followed by a newline.
 - `List<i64>` supports `add`, `len`, `get`, `set`, `pop`, and `clear`. Mutating
   methods require `let mut`; storage is released automatically at scope exit.
+- Copyable `struct` values support named construction and field access. Fields
+  currently use `i64`, `bool`, or `str` so they never hide heap ownership.
 - `#` and `//` line comments. Statements end at a newline or semicolon (or `}`).
 - Identifiers are ASCII letters/digits/underscores and cannot start with a digit.
 - Strings use JSON-style escapes; embedded NUL and surrogate code points are rejected.
@@ -93,8 +95,8 @@ source or production workloads.
 ## Not implemented
 
 Imports/packages, `i32` and other numeric widths, floats, string interpolation,
-UTF-8 code-point iteration, arrays, general generic collections, structs, user-defined
-methods, file/process I/O,
+UTF-8 code-point iteration, arrays, general generic collections, owned struct
+fields, user-defined methods, file/process I/O,
 FFI, ownership/borrowing/lifetimes, destructors, allocation effects, `unsafe`,
 formatter, LSP, package manager, or incremental builds.
 
