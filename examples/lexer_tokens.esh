@@ -1,0 +1,115 @@
+enum TokenKind {
+    Identifier
+    Number
+    Plus
+    Minus
+    Star
+    Slash
+    LeftParen
+    RightParen
+    Eof
+    Unknown
+}
+
+struct Token {
+    kind: TokenKind
+    start: i64
+    length: i64
+    line: i64
+    column: i64
+}
+
+func is_digit(byte: i64) -> bool {
+    return byte >= 48 && byte <= 57
+}
+
+func is_name_start(byte: i64) -> bool {
+    return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+}
+
+func is_name_continue(byte: i64) -> bool {
+    return is_name_start(byte) || is_digit(byte)
+}
+
+func tokenize(source: str) -> List<Token> {
+    let mut tokens = List<Token>()
+    let mut index = 0
+    let mut line = 1
+    let mut column = 1
+
+    while index < source.len() {
+        let byte = source.byte_at(index)
+
+        if byte == 32 || byte == 9 || byte == 13 {
+            index = index + 1
+            column = column + 1
+        } else if byte == 10 {
+            index = index + 1
+            line = line + 1
+            column = 1
+        } else if is_name_start(byte) {
+            let start = index
+            let start_column = column
+            index = index + 1
+            column = column + 1
+            while index < source.len() && is_name_continue(source.byte_at(index)) {
+                index = index + 1
+                column = column + 1
+            }
+            tokens.add(Token(kind: TokenKind.Identifier, start: start, length: index - start, line: line, column: start_column))
+        } else if is_digit(byte) {
+            let start = index
+            let start_column = column
+            index = index + 1
+            column = column + 1
+            while index < source.len() && is_digit(source.byte_at(index)) {
+                index = index + 1
+                column = column + 1
+            }
+            tokens.add(Token(kind: TokenKind.Number, start: start, length: index - start, line: line, column: start_column))
+        } else {
+            let mut kind = TokenKind.Unknown
+            if byte == 43 {
+                kind = TokenKind.Plus
+            } else if byte == 45 {
+                kind = TokenKind.Minus
+            } else if byte == 42 {
+                kind = TokenKind.Star
+            } else if byte == 47 {
+                kind = TokenKind.Slash
+            } else if byte == 40 {
+                kind = TokenKind.LeftParen
+            } else if byte == 41 {
+                kind = TokenKind.RightParen
+            }
+            tokens.add(Token(kind: kind, start: index, length: 1, line: line, column: column))
+            index = index + 1
+            column = column + 1
+        }
+    }
+
+    tokens.add(Token(kind: TokenKind.Eof, start: index, length: 0, line: line, column: column))
+    return move tokens
+}
+
+func count_kind(tokens: &List<Token>, wanted: TokenKind) -> i64 {
+    let mut count = 0
+    let mut index = 0
+    while index < tokens.len() {
+        if tokens.get(index).kind == wanted {
+            count = count + 1
+        }
+        index = index + 1
+    }
+    return count
+}
+
+func main() {
+    let tokens = tokenize("let answer = 40 + 2\nprint(answer)")
+    print(tokens.len())
+    print(count_kind(&tokens, TokenKind.Identifier))
+    print(count_kind(&tokens, TokenKind.Number))
+    print(count_kind(&tokens, TokenKind.Plus))
+    print(count_kind(&tokens, TokenKind.Unknown))
+    print(tokens.get(tokens.len() - 1).kind == TokenKind.Eof)
+}

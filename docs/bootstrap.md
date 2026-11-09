@@ -121,6 +121,8 @@ a borrow checker. Unsupported packages fail rather than silently doing nothing.
 1. **Stage zero (this change):** Python → checked C11 → native executable.
    Establish executable syntax and regression tests. `examples/lexer_seed.esh`
    is a working ESH character-classification seed, not a full lexer.
+   `examples/lexer_tokens.esh` is the first stage-one foundation: it scans
+   source bytes into typed, positioned `Token` structs and returns `List<Token>`.
 2. **Bootstrap runtime:** add byte buffers/indexing, growable collections, structs,
    file input/output, process invocation, and a small, explicit allocation model.
    Implement the necessary ownership rules before exposing owning heap values.

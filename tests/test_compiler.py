@@ -123,6 +123,7 @@ class NativeTests(unittest.TestCase):
             'hello': 'Hello from ʃ!\n',
             'fibonacci': '0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n',
             'lexer_seed': '15\n3\ntrue\n',
+            'lexer_tokens': '11\n4\n2\n1\n1\ntrue\n',
             'list': '3\n25\n30\n40\n',
             'token': 'true\n3\n1\n',
         }
