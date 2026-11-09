@@ -1,5 +1,18 @@
 enum TokenKind {
     Identifier
+    Func
+    Struct
+    Enum
+    Let
+    Mut
+    Move
+    If
+    Else
+    While
+    Match
+    Return
+    True
+    False
     Number
     Plus
     Minus
@@ -31,6 +44,23 @@ func is_name_continue(byte: i64) -> bool {
     return is_name_start(byte) || is_digit(byte)
 }
 
+func keyword_kind(source: str, start: i64, length: i64) -> TokenKind {
+    if source.slice_eq(start, length, "func") { return TokenKind.Func }
+    if source.slice_eq(start, length, "struct") { return TokenKind.Struct }
+    if source.slice_eq(start, length, "enum") { return TokenKind.Enum }
+    if source.slice_eq(start, length, "let") { return TokenKind.Let }
+    if source.slice_eq(start, length, "mut") { return TokenKind.Mut }
+    if source.slice_eq(start, length, "move") { return TokenKind.Move }
+    if source.slice_eq(start, length, "if") { return TokenKind.If }
+    if source.slice_eq(start, length, "else") { return TokenKind.Else }
+    if source.slice_eq(start, length, "while") { return TokenKind.While }
+    if source.slice_eq(start, length, "match") { return TokenKind.Match }
+    if source.slice_eq(start, length, "return") { return TokenKind.Return }
+    if source.slice_eq(start, length, "true") { return TokenKind.True }
+    if source.slice_eq(start, length, "false") { return TokenKind.False }
+    return TokenKind.Identifier
+}
+
 func tokenize(source: str) -> List<Token> {
     let mut tokens = List<Token>()
     let mut index = 0
@@ -56,7 +86,7 @@ func tokenize(source: str) -> List<Token> {
                 index = index + 1
                 column = column + 1
             }
-            tokens.add(Token(kind: TokenKind.Identifier, start: start, length: index - start, line: line, column: start_column))
+            tokens.add(Token(kind: keyword_kind(source, start, index - start), start: start, length: index - start, line: line, column: start_column))
         } else if is_digit(byte) {
             let start = index
             let start_column = column
@@ -108,6 +138,7 @@ func main() {
     let tokens = tokenize("let answer = 40 + 2\nprint(answer)")
     print(tokens.len())
     print(count_kind(&tokens, TokenKind.Identifier))
+    print(count_kind(&tokens, TokenKind.Let))
     print(count_kind(&tokens, TokenKind.Number))
     print(count_kind(&tokens, TokenKind.Plus))
     print(count_kind(&tokens, TokenKind.Unknown))

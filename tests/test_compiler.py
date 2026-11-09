@@ -54,6 +54,8 @@ class FrontendTests(unittest.TestCase):
             ('func main() { print("a".len(1)) }', 'len expects 0'),
             ('func main() { print("a".byte_at()) }', 'byte_at expects 1'),
             ('func main() { print("a".byte_at(true)) }', 'expected i64'),
+            ('func main() { print("abc".slice_eq(0, 1)) }', 'slice_eq expects 3'),
+            ('func main() { print("abc".slice_eq(true, 1, "a")) }', 'expected i64'),
             ('func main() { let values = List<List<i64>>() }', 'unsupported list element'),
             ('func main() { let values = List<void>() }', 'unsupported list element'),
             ('func main() { let values = List<Missing>() }', 'unsupported list element'),
@@ -123,7 +125,7 @@ class NativeTests(unittest.TestCase):
             'hello': 'Hello from ʃ!\n',
             'fibonacci': '0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n',
             'lexer_seed': '15\n3\ntrue\n',
-            'lexer_tokens': '11\n4\n2\n1\n1\ntrue\n',
+            'lexer_tokens': '11\n3\n1\n2\n1\n1\ntrue\n',
             'list': '3\n25\n30\n40\n',
             'token': 'true\n3\n1\n',
         }
@@ -216,6 +218,24 @@ class NativeTests(unittest.TestCase):
                 trapped = self.run_source(f'func main() {{ print({expression}) }}')
                 self.assertEqual(trapped.returncode, 1)
                 self.assertIn('string byte index out of bounds', trapped.stderr)
+
+    def test_string_slice_comparison(self):
+        result = self.run_source('''func main() {
+            let source = "let answer"
+            print(source.slice_eq(0, 3, "let"))
+            print(source.slice_eq(4, 6, "answer"))
+            print(source.slice_eq(4, 5, "answer"))
+            print(source.slice_eq(0, 3, "func"))
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'true\ntrue\nfalse\nfalse\n')
+
+        for expression in ('"abc".slice_eq(-1, 1, "a")',
+                           '"abc".slice_eq(1, 4, "bc")'):
+            with self.subTest(expression=expression):
+                trapped = self.run_source(f'func main() {{ print({expression}) }}')
+                self.assertEqual(trapped.returncode, 1)
+                self.assertIn('string slice out of bounds', trapped.stderr)
 
     def test_i64_list(self):
         result = self.run_source('''func main() {

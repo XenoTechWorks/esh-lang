@@ -82,6 +82,8 @@ func main() {
 - Strings use JSON-style escapes; embedded NUL and surrogate code points are rejected.
   Strings compare by byte content. `text.len()` returns the UTF-8 byte length and
   `text.byte_at(index)` returns one unsigned byte as `i64`, trapping out of bounds.
+  `text.slice_eq(start, length, expected)` compares a checked byte range without
+  allocating a new string, which is useful for lexers and protocol parsers.
   Braces in strings are literal: no interpolation yet.
 
 Integer overflow traps at runtime, as does division/remainder by zero. Division
@@ -122,7 +124,8 @@ a borrow checker. Unsupported packages fail rather than silently doing nothing.
    Establish executable syntax and regression tests. `examples/lexer_seed.esh`
    is a working ESH character-classification seed, not a full lexer.
    `examples/lexer_tokens.esh` is the first stage-one foundation: it scans
-   source bytes into typed, positioned `Token` structs and returns `List<Token>`.
+   source bytes into typed, positioned `Token` structs, recognizes language
+   keywords without allocating substrings, and returns `List<Token>`.
 2. **Bootstrap runtime:** add byte buffers/indexing, growable collections, structs,
    file input/output, process invocation, and a small, explicit allocation model.
    Implement the necessary ownership rules before exposing owning heap values.

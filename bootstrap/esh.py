@@ -363,6 +363,16 @@ static int64_t esh_str_byte_at(const char *value, int64_t index) {
     if (index < 0 || (uint64_t)index >= (uint64_t)length) esh_fail("string byte index out of bounds");
     return (int64_t)(unsigned char)value[index];
 }
+static bool esh_str_slice_eq(const char *value, int64_t start, int64_t length,
+                             const char *expected) {
+    size_t value_length = strlen(value);
+    size_t expected_length = strlen(expected);
+    if (start < 0 || length < 0 || (uint64_t)start > (uint64_t)value_length ||
+        (uint64_t)length > (uint64_t)value_length - (uint64_t)start)
+        esh_fail("string slice out of bounds");
+    if ((uint64_t)length != (uint64_t)expected_length) return false;
+    return memcmp(value + start, expected, (size_t)length) == 0;
+}
 typedef struct {
     int64_t *data;
     int64_t length;
@@ -745,6 +755,16 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 index_type, index_code = self.expression(arguments[0])
                 self.require(arguments[0].token, index_type, 'i64')
                 return 'i64', f'esh_str_byte_at({receiver_code}, {index_code})'
+            if token.text == 'slice_eq':
+                if len(arguments) != 3:
+                    raise CompileError(token, f'slice_eq expects 3 arguments, found {len(arguments)}')
+                start_type, start_code = self.expression(arguments[0])
+                length_type, length_code = self.expression(arguments[1])
+                expected_type, expected_code = self.expression(arguments[2])
+                self.require(arguments[0].token, start_type, 'i64')
+                self.require(arguments[1].token, length_type, 'i64')
+                self.require(arguments[2].token, expected_type, 'str')
+                return 'bool', f'esh_str_slice_eq({receiver_code}, {start_code}, {length_code}, {expected_code})'
             raise CompileError(token, f'type str has no method {token.text!r}')
         raise AssertionError(kind)
 
