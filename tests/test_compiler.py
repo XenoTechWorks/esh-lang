@@ -68,6 +68,8 @@ class FrontendTests(unittest.TestCase):
             ('func main() { let mut values = List<i64>(); values.missing() }', 'has no method'),
             ('func main() { let mut values = List<i64>(); values.add() }', 'add expects 1'),
             ('func main() { let mut values = List<i64>(); values.add(true) }', 'expected i64'),
+            ('func main() { let values = List<i64>(); print(values.slice_eq(0, 1)) }', 'slice_eq expects 3'),
+            ('func main() { let values = List<bool>(); print(values.slice_eq(0, 1, "x")) }', 'has no method'),
             ('func main() { let first = List<i64>(); let second = first }', 'owned values cannot be copied'),
             ('func main() { let mut values = List<i64>(); values = List<i64>() }', 'cannot be reassigned'),
             ('func take(values: List<i64>) {} func main() { let values = List<i64>(); take(values) }', 'use move'),
@@ -260,6 +262,22 @@ class NativeTests(unittest.TestCase):
             missing = self.run_source(f'func main() {{ let bytes = File.read_bytes({missing_path}) }}')
             self.assertEqual(missing.returncode, 1)
             self.assertIn('could not open file', missing.stderr)
+
+    def test_byte_list_slice_comparison(self):
+        result = self.run_source('''func main() {
+            let mut bytes = List<i64>()
+            bytes.add(108)
+            bytes.add(101)
+            bytes.add(116)
+            print(bytes.slice_eq(0, 3, "let"))
+            print(bytes.slice_eq(0, 2, "let"))
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'true\nfalse\n')
+
+        trapped = self.run_source('func main() { let bytes = List<i64>(); print(bytes.slice_eq(1, 0, "")) }')
+        self.assertEqual(trapped.returncode, 1)
+        self.assertIn('byte-list slice out of bounds', trapped.stderr)
 
     def test_i64_list(self):
         result = self.run_source('''func main() {

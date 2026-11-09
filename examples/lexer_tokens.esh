@@ -44,7 +44,7 @@ func is_name_continue(byte: i64) -> bool {
     return is_name_start(byte) || is_digit(byte)
 }
 
-func keyword_kind(source: str, start: i64, length: i64) -> TokenKind {
+func keyword_kind(source: &List<i64>, start: i64, length: i64) -> TokenKind {
     if source.slice_eq(start, length, "func") { return TokenKind.Func }
     if source.slice_eq(start, length, "struct") { return TokenKind.Struct }
     if source.slice_eq(start, length, "enum") { return TokenKind.Enum }
@@ -61,14 +61,14 @@ func keyword_kind(source: str, start: i64, length: i64) -> TokenKind {
     return TokenKind.Identifier
 }
 
-func tokenize(source: str) -> List<Token> {
+func tokenize(source: &List<i64>) -> List<Token> {
     let mut tokens = List<Token>()
     let mut index = 0
     let mut line = 1
     let mut column = 1
 
     while index < source.len() {
-        let byte = source.byte_at(index)
+        let byte = source.get(index)
 
         if byte == 32 || byte == 9 || byte == 13 {
             index = index + 1
@@ -82,7 +82,7 @@ func tokenize(source: str) -> List<Token> {
             let start_column = column
             index = index + 1
             column = column + 1
-            while index < source.len() && is_name_continue(source.byte_at(index)) {
+            while index < source.len() && is_name_continue(source.get(index)) {
                 index = index + 1
                 column = column + 1
             }
@@ -92,7 +92,7 @@ func tokenize(source: str) -> List<Token> {
             let start_column = column
             index = index + 1
             column = column + 1
-            while index < source.len() && is_digit(source.byte_at(index)) {
+            while index < source.len() && is_digit(source.get(index)) {
                 index = index + 1
                 column = column + 1
             }
@@ -135,7 +135,8 @@ func count_kind(tokens: &List<Token>, wanted: TokenKind) -> i64 {
 }
 
 func main() {
-    let tokens = tokenize("let answer = 40 + 2\nprint(answer)")
+    let source = File.read_bytes("examples/lexer_input.txt")
+    let tokens = tokenize(&source)
     print(tokens.len())
     print(count_kind(&tokens, TokenKind.Identifier))
     print(count_kind(&tokens, TokenKind.Let))

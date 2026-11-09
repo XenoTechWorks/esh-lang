@@ -74,6 +74,8 @@ func main() {
 - `File.read_bytes(path)` reads a file in binary mode into an owned `List<i64>`
   and reports open, read, or close failures. This is a bootstrap representation;
   a compact byte-buffer type is planned.
+- `List<i64>.slice_eq(start, length, expected)` performs the same checked,
+  allocation-free comparison on byte lists, allowing file-backed lexing.
 - Copyable `struct` values support named construction and field access. Fields
   currently use `i64`, `bool`, `str`, or enum types so they never hide heap ownership.
 - Typed `enum` values use `Type.Variant` syntax, can be copied, stored in structs,
@@ -127,8 +129,9 @@ a borrow checker. Unsupported packages fail rather than silently doing nothing.
    Establish executable syntax and regression tests. `examples/lexer_seed.esh`
    is a working ESH character-classification seed, not a full lexer.
    `examples/lexer_tokens.esh` is the first stage-one foundation: it scans
-   source bytes into typed, positioned `Token` structs, recognizes language
-   keywords without allocating substrings, and returns `List<Token>`.
+   bytes loaded from a real file into typed, positioned `Token` structs,
+   recognizes language keywords without allocating substrings, and returns
+   `List<Token>`.
 2. **Bootstrap runtime:** add byte buffers/indexing, growable collections, structs,
    file input/output, process invocation, and a small, explicit allocation model.
    Implement the necessary ownership rules before exposing owning heap values.

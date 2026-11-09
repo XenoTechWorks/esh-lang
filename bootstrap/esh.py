@@ -414,6 +414,18 @@ static int64_t esh_list_i64_pop(EshList_i64 *list) {
 static void esh_list_i64_clear(EshList_i64 *list) {
     list->length = 0;
 }
+static bool esh_list_i64_slice_eq(const EshList_i64 *list, int64_t start,
+                                  int64_t length, const char *expected) {
+    size_t expected_length = strlen(expected);
+    if (start < 0 || length < 0 || start > list->length || length > list->length - start)
+        esh_fail("byte-list slice out of bounds");
+    if ((uint64_t)length != (uint64_t)expected_length) return false;
+    for (int64_t index = 0; index < length; index++) {
+        int64_t byte = list->data[start + index];
+        if (byte < 0 || byte > 255 || byte != (int64_t)(unsigned char)expected[index]) return false;
+    }
+    return true;
+}
 static EshList_i64 esh_file_read_bytes(const char *path) {
     FILE *file = fopen(path, "rb");
     if (!file) esh_fail("could not open file");
@@ -741,6 +753,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 element_type = self.list_element(list_type)
                 method = token.text
                 arity = {'len': 0, 'add': 1, 'get': 1, 'set': 2, 'pop': 0, 'clear': 0}
+                if element_type == 'i64':
+                    arity['slice_eq'] = 3
                 if method not in arity:
                     raise CompileError(token, f'type {receiver_type} has no method {method!r}')
                 if len(arguments) != arity[method]:
@@ -750,7 +764,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 compiled = []
                 expected = {'add': [element_type], 'get': ['i64'],
                             'set': ['i64', element_type], 'len': [],
-                            'pop': [], 'clear': []}[method]
+                            'pop': [], 'clear': [],
+                            'slice_eq': ['i64', 'i64', 'str']}[method]
                 for argument, argument_expected in zip(arguments, expected):
                     argument_type, argument_code = self.expression(argument)
                     self.require(argument.token, argument_type, argument_expected)
@@ -759,6 +774,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                     access = '->' if borrowed else '.'
                     return 'i64', f'({receiver_code}{access}length)'
                 pointer = receiver_code if borrowed else f'&{receiver_code}'
+                if method == 'slice_eq':
+                    return 'bool', f'esh_list_i64_slice_eq({pointer}, {compiled[0]}, {compiled[1]}, {compiled[2]})'
                 if method == 'add':
                     return 'void', f'{self.list_function(element_type, "add")}({pointer}, {compiled[0]})'
                 if method == 'get':
