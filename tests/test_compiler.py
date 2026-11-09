@@ -1,5 +1,6 @@
 """Front-end rejection tests and native executable integration tests."""
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import sys
@@ -56,6 +57,10 @@ class FrontendTests(unittest.TestCase):
             ('func main() { print("a".byte_at(true)) }', 'expected i64'),
             ('func main() { print("abc".slice_eq(0, 1)) }', 'slice_eq expects 3'),
             ('func main() { print("abc".slice_eq(true, 1, "a")) }', 'expected i64'),
+            ('func main() { let bytes = File.read_bytes() }', 'read_bytes expects 1'),
+            ('func main() { let bytes = File.read_bytes(1) }', 'expected str'),
+            ('func main() { let bytes = File.missing("x") }', 'File has no method'),
+            ('func main() { let File = 1 }', 'reserved name'),
             ('func main() { let values = List<List<i64>>() }', 'unsupported list element'),
             ('func main() { let values = List<void>() }', 'unsupported list element'),
             ('func main() { let values = List<Missing>() }', 'unsupported list element'),
@@ -236,6 +241,25 @@ class NativeTests(unittest.TestCase):
                 trapped = self.run_source(f'func main() {{ print({expression}) }}')
                 self.assertEqual(trapped.returncode, 1)
                 self.assertIn('string slice out of bounds', trapped.stderr)
+
+    def test_file_read_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.esh'
+            path.write_bytes(b'ESH\n\x00')
+            result = self.run_source(f'''func main() {{
+                let bytes = File.read_bytes({json.dumps(str(path))})
+                print(bytes.len())
+                print(bytes.get(0))
+                print(bytes.get(3))
+                print(bytes.get(4))
+            }}''')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, '5\n69\n10\n0\n')
+
+            missing_path = json.dumps(str(path) + '.missing')
+            missing = self.run_source(f'func main() {{ let bytes = File.read_bytes({missing_path}) }}')
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn('could not open file', missing.stderr)
 
     def test_i64_list(self):
         result = self.run_source('''func main() {

@@ -414,6 +414,23 @@ static int64_t esh_list_i64_pop(EshList_i64 *list) {
 static void esh_list_i64_clear(EshList_i64 *list) {
     list->length = 0;
 }
+static EshList_i64 esh_file_read_bytes(const char *path) {
+    FILE *file = fopen(path, "rb");
+    if (!file) esh_fail("could not open file");
+    EshList_i64 bytes = esh_list_i64_new();
+    int byte;
+    while ((byte = fgetc(file)) != EOF) esh_list_i64_add(&bytes, (int64_t)(unsigned char)byte);
+    if (ferror(file)) {
+        fclose(file);
+        esh_list_i64_drop(&bytes);
+        esh_fail("could not read file");
+    }
+    if (fclose(file) != 0) {
+        esh_list_i64_drop(&bytes);
+        esh_fail("could not close file");
+    }
+    return bytes;
+}
 '''
 
 
@@ -539,7 +556,7 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
         raise CompileError(token, f'unknown variable {token.text!r}')
 
     def bind(self, token, typ, mutable):
-        if token.text in KEYWORDS or token.text in self.scopes[-1]:
+        if token.text in KEYWORDS or token.text == 'File' or token.text in self.scopes[-1]:
             raise CompileError(token, f'duplicate or reserved name {token.text!r}')
         self.counter += 1
         cname = f'esh_v{self.counter}'
@@ -703,6 +720,14 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             return result, f'esh_f_{token.text}({", ".join(args)})'
         if kind == 'method':
             receiver, arguments = node.items
+            if receiver.kind == 'name' and receiver.token.text == 'File':
+                if token.text != 'read_bytes':
+                    raise CompileError(token, f'File has no method {token.text!r}')
+                if len(arguments) != 1:
+                    raise CompileError(token, f'read_bytes expects 1 argument, found {len(arguments)}')
+                path_type, path_code = self.expression(arguments[0])
+                self.require(arguments[0].token, path_type, 'str')
+                return 'List<i64>', f'esh_file_read_bytes({path_code})'
             if receiver.kind == 'name':
                 receiver_type, receiver_mutable, receiver_code = self.variable(receiver.token)
             else:

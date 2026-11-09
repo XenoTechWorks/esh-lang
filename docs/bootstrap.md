@@ -71,6 +71,9 @@ func main() {
 - Functions can inspect lists without taking ownership through `&List<T>`
   parameters. Callers pass `&values`; these borrows allow `len` and `get`, but
   cannot mutate, escape through a return, or outlive the call yet.
+- `File.read_bytes(path)` reads a file in binary mode into an owned `List<i64>`
+  and reports open, read, or close failures. This is a bootstrap representation;
+  a compact byte-buffer type is planned.
 - Copyable `struct` values support named construction and field access. Fields
   currently use `i64`, `bool`, `str`, or enum types so they never hide heap ownership.
 - Typed `enum` values use `Type.Variant` syntax, can be copied, stored in structs,
@@ -110,7 +113,7 @@ source or production workloads.
 
 Imports/packages, `i32` and other numeric widths, floats, string interpolation,
 UTF-8 code-point iteration, arrays, owned collection elements, owned struct
-fields, user-defined methods, file/process I/O,
+fields, user-defined methods, file writing and process I/O,
 FFI, borrowing/lifetimes, general destructors, allocation effects, `unsafe`,
 formatter, LSP, package manager, or incremental builds.
 
