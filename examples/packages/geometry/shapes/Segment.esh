@@ -1,0 +1,9 @@
+package geometry.shapes
+
+# Same package as Point, so Point needs no import here.
+struct Segment {
+    start: Point
+    end: Point
+
+    func length() -> i64 { return self.start.manhattan(self.end) }
+}

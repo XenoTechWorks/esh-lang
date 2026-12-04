@@ -1,0 +1,18 @@
+package std.io
+
+# Output beyond `print`. Hosted builds only (POSIX write).
+
+extern "write" func c_write(descriptor: i32, data: str, count: usize) -> isize
+
+func write_out(text: str) {
+    unsafe { c_write(1, text, text.len().to_usize()) }
+}
+
+func write_err(text: str) {
+    unsafe { c_write(2, text, text.len().to_usize()) }
+}
+
+func eprint(text: str) {
+    write_err(text)
+    write_err("\n")
+}

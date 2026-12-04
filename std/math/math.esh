@@ -1,0 +1,40 @@
+package std.math
+
+# Floating-point math. Integer helpers (abs, min, max, clamp) are built-in
+# methods on every numeric type: `x.abs()`, `a.min(b)`, `v.clamp(0, 10)`.
+
+const PI: f64 = 3.141592653589793
+const TAU: f64 = 6.283185307179586
+const E: f64 = 2.718281828459045
+
+extern "sqrt" func c_sqrt(x: f64) -> f64
+extern "pow" func c_pow(x: f64, y: f64) -> f64
+extern "floor" func c_floor(x: f64) -> f64
+extern "ceil" func c_ceil(x: f64) -> f64
+extern "round" func c_round(x: f64) -> f64
+extern "sin" func c_sin(x: f64) -> f64
+extern "cos" func c_cos(x: f64) -> f64
+extern "tan" func c_tan(x: f64) -> f64
+extern "atan2" func c_atan2(y: f64, x: f64) -> f64
+extern "exp" func c_exp(x: f64) -> f64
+extern "log" func c_log(x: f64) -> f64
+
+func sqrt(x: f64) -> f64 { unsafe { return c_sqrt(x) } }
+func pow(x: f64, y: f64) -> f64 { unsafe { return c_pow(x, y) } }
+func floor(x: f64) -> f64 { unsafe { return c_floor(x) } }
+func ceil(x: f64) -> f64 { unsafe { return c_ceil(x) } }
+func round(x: f64) -> f64 { unsafe { return c_round(x) } }
+func sin(x: f64) -> f64 { unsafe { return c_sin(x) } }
+func cos(x: f64) -> f64 { unsafe { return c_cos(x) } }
+func tan(x: f64) -> f64 { unsafe { return c_tan(x) } }
+func atan2(y: f64, x: f64) -> f64 { unsafe { return c_atan2(y, x) } }
+func exp(x: f64) -> f64 { unsafe { return c_exp(x) } }
+func log(x: f64) -> f64 { unsafe { return c_log(x) } }
+
+func lerp(from: f64, to: f64, t: f64) -> f64 {
+    return from + (to - from) * t
+}
+
+func radians(degrees: f64) -> f64 {
+    return degrees * PI / 180.0
+}

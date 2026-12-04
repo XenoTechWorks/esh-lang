@@ -1,0 +1,36 @@
+# A freestanding kernel entry point: no libc, no main, no garbage collector.
+# Build:  python3 bootstrap/esh.py build examples/kernel/kernel.esh --freestanding
+# Link the resulting kernel.o with your boot code and linker script.
+
+const VGA_TEXT: usize = 0xB8000
+const WIDTH: i64 = 80
+
+packed struct Cell {
+    character: u8
+    color: u8
+}
+
+func write_line(row: i64, text: str, color: u8) {
+    unsafe {
+        let screen = from_address<Cell>(VGA_TEXT)
+        for column in 0..text.len() {
+            let cell = Cell(character: text[column].to_u8(), color: color)
+            screen.write_volatile(row * WIDTH + column, cell)
+        }
+    }
+}
+
+# Called by esh runtime checks (bounds, overflow) in freestanding builds.
+export func esh_panic(message: str) {
+    write_line(24, message, 0x4F)
+    while true {
+        unsafe { asm("hlt") }
+    }
+}
+
+export func kernel_main() {
+    write_line(0, "hello from esh", 0x0F)
+    while true {
+        unsafe { asm("hlt") }
+    }
+}

@@ -1,0 +1,46 @@
+# Automatic memory is the default; manual memory lives inside `unsafe`.
+
+struct Node {
+    value: i64
+    next: Ptr<Node>
+}
+
+func make_counter(start: i64) -> Box<i64> {
+    return Box(start)
+}
+
+func main() {
+    # Automatic: Box and List free themselves when their owner leaves scope.
+    let mut counter = make_counter(10)
+    counter.set(counter.get() + 5)
+    print(counter.get())
+
+    # Manual: build a linked list by hand, then free every node.
+    unsafe {
+        let mut head = null<Node>()
+        let mut index = 0
+        while index < 3 {
+            let node = alloc<Node>(1)
+            node.set(0, Node(value: index, next: head))
+            head = node
+            index = index + 1
+        }
+
+        let mut current = head
+        while !current.is_null() {
+            let node = current.get(0)
+            print(node.value)
+            free(current)
+            current = node.next
+        }
+
+        # Raw buffers can grow with realloc.
+        let mut buffer = alloc<i64>(2)
+        buffer.set(0, 7)
+        buffer.set(1, 8)
+        buffer = realloc(buffer, 3)
+        buffer.set(2, 9)
+        print(buffer.get(0) + buffer.get(1) + buffer.get(2))
+        free(buffer)
+    }
+}

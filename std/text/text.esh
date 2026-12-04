@@ -1,0 +1,34 @@
+package std.text
+
+# ASCII byte classification for lexers, parsers, and protocol code.
+# Works in hosted and freestanding builds; no allocation.
+
+func is_digit(byte: i64) -> bool { return byte >= 48 && byte <= 57 }
+func is_upper(byte: i64) -> bool { return byte >= 65 && byte <= 90 }
+func is_lower(byte: i64) -> bool { return byte >= 97 && byte <= 122 }
+func is_alpha(byte: i64) -> bool { return is_upper(byte) || is_lower(byte) }
+func is_alnum(byte: i64) -> bool { return is_alpha(byte) || is_digit(byte) }
+func is_space(byte: i64) -> bool { return byte == 32 || (byte >= 9 && byte <= 13) }
+func is_hex_digit(byte: i64) -> bool {
+    return is_digit(byte) || (byte >= 65 && byte <= 70) || (byte >= 97 && byte <= 102)
+}
+func is_identifier_start(byte: i64) -> bool { return is_alpha(byte) || byte == 95 }
+func is_identifier_continue(byte: i64) -> bool { return is_alnum(byte) || byte == 95 }
+
+func to_upper(byte: i64) -> i64 {
+    if is_lower(byte) { return byte - 32 }
+    return byte
+}
+
+func to_lower(byte: i64) -> i64 {
+    if is_upper(byte) { return byte + 32 }
+    return byte
+}
+
+# Value of a decimal or hex digit, or -1 when `byte` is not a digit.
+func digit_value(byte: i64) -> i64 {
+    if is_digit(byte) { return byte - 48 }
+    if byte >= 97 && byte <= 102 { return byte - 87 }
+    if byte >= 65 && byte <= 70 { return byte - 55 }
+    return -1
+}

@@ -11,35 +11,51 @@ It aims for Rust-level guarantees with significantly better ergonomics.
 
 ## Design Goals
 
-- Memory safety **without** a tracing garbage collector
-- Deterministic destruction (RAII)
+- **No garbage collector, ever.** Deterministic destruction (RAII): memory is
+  freed at scope exit, or manually inside `unsafe`
+- General purpose, not tied to one niche: kernels, tools, apps, games
+- Object-oriented *and* data-oriented styles in one language
 - Ownership + borrowing + lifetimes (mostly inferred)
 - Explicit allocation visibility (`!alloc` effect)
-- Controlled `unsafe` for low-level work
+- Controlled `unsafe` for low-level work, plus a freestanding (no libc) mode
 - Clean, modern syntax (inspired by the better parts of C# and others)
-- Minimal boilerplate — no giant walls of imports
+- Java-style packages: `package a.b`, `import a.b.Name`, `import a.b.*`
 - Both `#` and `//` comments supported
 
 ## Current Status
 
-An early **stage-zero compiler** now builds a small ESH subset into native
-executables through C11. It includes functions, typed/inferred variables,
-mutability checks, conditions, loops, recursion, static strings, and printing.
+An early **stage-zero compiler** builds ESH into native executables (or
+freestanding object files) through C11. Today it supports:
+
+- **Core:** functions, inference, `if`/`while`/`for`/`match`, `break`/`continue`,
+  constants, string interpolation
+- **Data-oriented:** `i8`…`u64`, `isize`/`usize`, `f32`/`f64`, fixed arrays
+  `[T; N]`, structs nested by value (struct-of-arrays), bit operations,
+  checked and wrapping arithmetic, `packed struct`, `size_of<T>()`
+- **Object-oriented:** methods, `static` and `mut` methods, `priv` members,
+  interfaces with dynamic dispatch through `&Interface`
+- **Memory:** automatic `List<T>` / `Box<T>` with `move` and read-only borrows;
+  manual `Ptr<T>`, `alloc`, `free` inside `unsafe`
+- **Systems:** `extern` C functions, `export` symbols, `asm`, volatile access,
+  `--freestanding` kernel builds
+- **Packages and std:** Java-style packages; `std.math`, `std.text`, `std.mem`,
+  `std.bits`, `std.io`, `std.process`
 
 ```sh
-python3 bootstrap/esh.py run examples/hello.esh
-python3 bootstrap/esh.py run examples/fibonacci.esh
+python3 bootstrap/esh.py run examples/oop.esh
+python3 bootstrap/esh.py run examples/dod.esh
+python3 bootstrap/esh.py run examples/packages/app/Main.esh
+python3 bootstrap/esh.py build examples/kernel/kernel.esh --freestanding
 python3 -m unittest discover -s tests -v
 ```
 
-Requires Python 3.10+ and a C11 compiler (`cc`) for native builds. No third-party
-Python dependencies. See [bootstrap documentation](docs/bootstrap.md) for
-commands, supported syntax, limitations, and the self-hosting plan.
+Requires Python 3.10+ and a C11 compiler (GCC or Clang) for native builds. No
+third-party Python dependencies. See [bootstrap documentation](docs/bootstrap.md)
+for the full language reference, limitations, and the self-hosting plan.
 
-The full language and standard library are still being designed. Ownership,
-borrowing, lifetimes, and allocation effects are **design goals, not implemented
-compiler guarantees**. The initial compiler is written in Python to bootstrap
-an implementation written primarily in ESH.
+Not yet implemented: user generics, closures, `Box<Interface>`, a full
+lifetime-checking borrow checker, and allocation effects. The compiler is
+written in Python only to bootstrap an implementation written in ESH.
 
 ## Inspiration
 

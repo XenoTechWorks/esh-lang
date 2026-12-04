@@ -1,0 +1,54 @@
+# Object-oriented ESH: methods, encapsulation, interfaces, dynamic dispatch.
+# No inheritance and no garbage collector: objects are plain values.
+import std.math.*
+
+interface Shape {
+    func area() -> f64
+    func name() -> str
+}
+
+struct Circle : Shape {
+    radius: f64
+
+    func area() -> f64 { return PI * self.radius * self.radius }
+    func name() -> str { return "circle" }
+}
+
+struct Rect : Shape {
+    width: f64
+    height: f64
+
+    func area() -> f64 { return self.width * self.height }
+    func name() -> str { return "rect" }
+}
+
+struct Account {
+    priv balance: i64
+    owner: str
+
+    static func open(owner: str) -> Account {
+        return Account(balance: 0, owner: owner)
+    }
+
+    mut func deposit(amount: i64) {
+        self.balance = self.balance + amount
+    }
+
+    func balance() -> i64 { return self.balance }
+}
+
+func describe(shape: &Shape) {
+    print(f"{shape.name()} area={round(shape.area()).to_i64()}")
+}
+
+func main() {
+    let circle = Circle(radius: 2.0)
+    let rect = Rect(width: 3.0, height: 4.0)
+    describe(&circle)
+    describe(&rect)
+
+    let mut account = Account.open("ana")
+    account.deposit(50)
+    account.deposit(25)
+    print(f"{account.owner} has {account.balance()}")
+}

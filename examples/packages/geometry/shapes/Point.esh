@@ -1,0 +1,12 @@
+package geometry.shapes
+
+struct Point {
+    x: i64
+    y: i64
+
+    static func origin() -> Point { return Point(x: 0, y: 0) }
+
+    func manhattan(other: Point) -> i64 {
+        return (self.x - other.x).abs() + (self.y - other.y).abs()
+    }
+}

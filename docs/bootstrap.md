@@ -1,34 +1,86 @@
 # ESH stage zero
 
 This is an executable starting point, not the complete language specification.
-The repository's existing name **ʃ#** (esh-sharp) is retained in the README;
-the bootstrap CLI uses ASCII `esh` and source files use `.esh`.
-Syntax below is provisional and deliberately small.
+The language is **ʃ#** (esh-sharp); the CLI uses ASCII `esh` and source files
+use `.esh`. Syntax is provisional.
+
+ESH is a general-purpose systems language: the same compiler targets ordinary
+programs, tools, games, and freestanding kernels. **It never uses a garbage
+collector.** Memory is freed deterministically, either automatically at scope
+exit or manually inside `unsafe`.
 
 ## Requirements and commands
 
 Python 3.10+ runs the bootstrap compiler. Building/running also needs a C11
-compiler (`cc`, GCC, or Clang) on a POSIX system. No Python packages or network
-access are required. Run from the repository root:
+compiler (`cc`, GCC, or Clang). No Python packages or network access are
+required. Run from the repository root:
 
 ```sh
 python3 bootstrap/esh.py check examples/hello.esh
 python3 bootstrap/esh.py emit-c examples/hello.esh -o /tmp/hello.c
-mkdir -p build
 python3 bootstrap/esh.py build examples/hello.esh -o build/hello
-./build/hello
-python3 bootstrap/esh.py run examples/fibonacci.esh
-python3 bootstrap/esh.py run examples/hello.esh --cc clang
+python3 bootstrap/esh.py run examples/oop.esh
+python3 bootstrap/esh.py run examples/packages/app/Main.esh
+python3 bootstrap/esh.py build examples/kernel/kernel.esh --freestanding
 python3 -m unittest discover -s tests -v
 ```
 
-`check` lexes, parses, and type-checks without invoking a C compiler. `emit-c`
-writes C to stdout unless `-o` is supplied. `build` defaults to an executable
-named after the source stem in the current directory. `run` builds in a temporary
-directory and propagates the program's exit code. Diagnostics include file,
-line, column, and a source caret. `--cc` accepts an executable, not shell flags.
+| Option | Meaning |
+|---|---|
+| `-o PATH` | output file |
+| `--cc EXE` | C compiler executable (default `cc`) |
+| `-I DIR` / `--path DIR` | extra package root, repeatable |
+| `--freestanding` | no libc; `build` produces an object file (`.o`) |
+| `--cflag FLAG` | pass a flag to the C compiler, e.g. `--cflag=-mno-red-zone` |
 
-## Implemented syntax
+`check` type-checks without a C compiler. `emit-c` writes C. `build` makes an
+executable (or an object file when freestanding). `run` builds into a
+temporary directory and propagates the exit code. Diagnostics include file,
+line, column, and a caret.
+
+## Packages and imports (Java style)
+
+```esh
+package geometry.shapes          # optional; must be the first line
+
+import std.math.*                # every declaration in a package
+import std.text.to_upper         # one declaration
+import "local/helpers.esh"       # a single file, relative to this one
+```
+
+- Package `a.b` is the directory `a/b/` under a package root. Every `.esh` file
+  in that directory must declare `package a.b`, and they all share one package.
+- Package roots are searched in order: the program's source root, each `-I`
+  directory, then the bundled library (for `std.*` only).
+- If the root file declares `package app` and lives in `src/app/Main.esh`, the
+  source root is `src/`, and the rest of package `app` is loaded too.
+- Files in the same package see each other's declarations without imports.
+- Name lookup order: explicit imports, then the current package, then
+  wildcard imports. A name supplied by two wildcard imports is an
+  **ambiguous** error when used; fix it with an explicit import.
+- Files without `package` are in the default package (like Java).
+
+See `examples/packages/` for a two-package program.
+
+## Standard library (`std`)
+
+The standard library is ordinary ESH source in `std/`. It is small today:
+
+| Package | Contents | Builds |
+|---|---|---|
+| `std.math` | `PI`, `TAU`, `E`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `lerp`, `radians` | hosted |
+| `std.text` | ASCII byte classification: `is_digit`, `is_alpha`, `is_space`, `is_hex_digit`, `to_upper`, `digit_value`, ... | all |
+| `std.mem` | `copy`, `fill`, `zero`, `equal` over `Ptr<u8>` | all |
+| `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
+| `std.io` | `write_out`, `write_err`, `eprint` | hosted |
+| `std.process` | `exit`, `abort` | hosted |
+
+Built into the compiler rather than `std`: `print`, `List<T>`, `Box<T>`,
+`Ptr<T>`, `File.read_bytes`, and the numeric methods listed below.
+Generic containers in `std` need user-defined generics, which are not
+implemented yet.
+
+## Core syntax
 
 ```esh
 func add(a: i64, b: i64) -> i64 {
@@ -40,110 +92,206 @@ func main() {
     print(greeting)
     let mut count = 0
     while count < 3 {
-        if count == 1 {
-            print(true)
-        } else {
-            print(add(count, 10))
-        }
+        print(add(count, 10))
         count = count + 1
+    }
+    for i in 0..3 {
+        if i == 1 { continue }
+        print(f"i={i}")
     }
 }
 ```
 
-- `func`, typed parameters, optional `->` result (otherwise `void`).
-- Required `func main()` with no parameters or return type.
-- `let` is immutable; `let mut` permits reassignment. Initializers are required.
-- Types: signed `i64`, `bool`, immutable UTF-8 string literals (`str`).
-- Type inference for locals, optional `: type` annotation.
-- Braced blocks, lexical scopes, `if` / `else if` / `else`, `while`, `return`.
-- Direct function calls, forward references, and recursion. Parameters are immutable.
-- Arithmetic `+ - * / %`, comparisons `== != < <= > >=`, boolean `! && ||`.
-- Parentheses and conventional operator precedence. Conditions must be boolean.
-- Expressions and call arguments evaluate left to right; booleans short-circuit.
-- `print(value)` prints one string, integer, or boolean followed by a newline.
-- `List<T>` supports `add`, `len`, `get`, `set`, `pop`, and `clear` for copyable
-  scalar, enum, and struct values. Mutating methods require `let mut`; storage
-  is released automatically at scope exit.
-- Owned lists can cross function boundaries by value. `move value` explicitly
-  transfers ownership; using the old binding afterward is a compile error, and
-  the final owner releases the allocation. Moves inside control flow remain
-  blocked until path-sensitive ownership checking is implemented.
-- Functions can inspect lists without taking ownership through `&List<T>`
-  parameters. Callers pass `&values`; these borrows allow `len` and `get`, but
-  cannot mutate, escape through a return, or outlive the call yet.
-- `File.read_bytes(path)` reads a file in binary mode into an owned `List<i64>`
-  and reports open, read, or close failures. This is a bootstrap representation;
-  a compact byte-buffer type is planned.
-- `List<i64>.slice_eq(start, length, expected)` performs the same checked,
-  allocation-free comparison on byte lists, allowing file-backed lexing.
-- Copyable `struct` values support named construction and field access. Fields
-  currently use `i64`, `bool`, `str`, or enum types so they never hide heap ownership.
-- Typed `enum` values use `Type.Variant` syntax, can be copied, stored in structs,
-  passed to functions, returned, and compared with values of the same enum type.
-- `match` handles enum values with checked `Type.Variant => { ... }` arms. Every
-  variant must appear exactly once, so missing and duplicate cases are compile errors.
-- `#` and `//` line comments. Statements end at a newline or semicolon (or `}`).
-- Identifiers are ASCII letters/digits/underscores and cannot start with a digit.
-- Strings use JSON-style escapes; embedded NUL and surrogate code points are rejected.
-  Strings compare by byte content. `text.len()` returns the UTF-8 byte length and
-  `text.byte_at(index)` returns one unsigned byte as `i64`, trapping out of bounds.
-  `text.slice_eq(start, length, expected)` compares a checked byte range without
-  allocating a new string, which is useful for lexers and protocol parsers.
-  Braces in strings are literal: no interpolation yet.
+- `func`, typed parameters, optional `-> result`. Hosted programs need `func main()`.
+- `let` is immutable; `let mut` permits reassignment. Locals infer their type.
+- `if` / `else if` / `else`, `while`, `for name in start..end` (end exclusive),
+  `break`, `continue`, `return`, `match` over enums (must be exhaustive).
+- `const NAME: Type = literal` at top level.
+- `#` and `//` comments. Statements end at a newline or `;`. Arguments and
+  array literals may span lines inside `(...)` and `[...]`.
+- `print(value)` prints numbers, bools, and strings. `print(f"x={x + 1}")`
+  interpolates expressions; `{{`/`}}` are literal braces.
 
-Integer overflow traps at runtime, as does division/remainder by zero. Division
-truncates toward zero; remainder follows the dividend's sign. `INT64_MIN % -1`
-is zero. Generated C uses checked helpers rather than signed-overflow undefined
-behavior. String storage is static, with no dynamic allocation exposed to ESH.
+## Numbers and data-oriented features
+
+| Types | Notes |
+|---|---|
+| `i8 i16 i32 i64 isize` | signed |
+| `u8 u16 u32 u64 usize` | unsigned (`usize` = pointer-sized) |
+| `f32 f64` | IEEE-754 |
+
+- Integer literals: `255`, `0xFF`, `0b1010`, `1_000_000`. A literal takes the
+  type it is used as (`let x: u8 = 200`); out-of-range literals are errors.
+  Otherwise literals are `i64` / `f64`.
+- No implicit conversions between numeric types. Use `x.to_u8()`,
+  `n.to_f64()`, etc. (checked: trap if the value does not fit), or
+  `x.as_u8()` (integer-to-integer truncation, no check).
+- Arithmetic traps on overflow, division by zero, and out-of-range shifts.
+  Use `a.wrapping_add(b)`, `wrapping_sub`, `wrapping_mul` for modular math.
+- Bit operators: `& | ^ ~ << >>` (integers only). Bitwise operators bind
+  tighter than comparisons, so `x & MASK == 0` means `(x & MASK) == 0`.
+- Numeric methods: `abs()` (signed and float), `min(x)`, `max(x)`, `clamp(lo, hi)`.
+- Fixed arrays `[T; N]` live inline (stack or inside structs): literals
+  `[1, 2, 3]` and `[0.0; 1024]`, checked indexing `a[i]`, `a.len()`.
+- Structs can nest other structs and arrays by value, so struct-of-arrays
+  layouts are natural:
+
+```esh
+struct Particles {
+    x: [f32; 1024]
+    y: [f32; 1024]
+    alive: [bool; 1024]
+}
+```
+
+- `size_of<T>()` and `align_of<T>()` return `usize`.
+- `packed struct` removes padding (hardware descriptors, file formats).
+
+See `examples/dod.esh`.
+
+## Object-oriented features
+
+```esh
+interface Shape {
+    func area() -> f64
+}
+
+struct Circle : Shape {
+    radius: f64
+    func area() -> f64 { return 3.14159 * self.radius * self.radius }
+}
+
+struct Account {
+    priv balance: i64                         # private to Account's methods
+    static func open() -> Account { return Account(balance: 0) }
+    mut func deposit(amount: i64) { self.balance = self.balance + amount }
+    func balance() -> i64 { return self.balance }
+}
+
+func describe(shape: &Shape) { print(shape.area()) }   # dynamic dispatch
+
+func main() {
+    let circle = Circle(radius: 2.0)
+    describe(&circle)
+    let mut account = Account.open()
+    account.deposit(10)
+}
+```
+
+- Methods are declared inside the struct and use `self`.
+  - plain `func` methods get read-only `self`;
+  - `mut func` methods may modify `self` and require a `let mut` receiver;
+  - `static func` methods are called as `Type.name(...)`.
+- `priv` fields and methods are visible only inside that struct's methods.
+  A struct with private fields can only be constructed by its own methods.
+- `interface` lists method signatures. A struct opts in with `: Interface`;
+  the compiler checks every method matches. `&Interface` is a borrowed
+  "fat pointer" (data + vtable); calls through it dispatch dynamically.
+- **No class inheritance** — use interfaces and composition. This keeps
+  memory layout plain and predictable.
+- Objects are plain values: no hidden headers, no GC, no reference counting.
+
+See `examples/oop.esh`.
+
+## Memory
+
+Memory is **automatic by default** and **manual on request**. There is no
+garbage collector and none is planned.
+
+**Automatic.** `List<T>` and `Box<T>` free their storage when their owner
+leaves scope, on every path including `return`, `break`, and `continue`.
+They cannot be copied: `move value` transfers ownership, and the old binding
+is unusable afterwards. Passing an owned value to a function moves it.
+
+```esh
+let mut count = Box(10)        # one heap value, freed automatically
+count.set(count.get() + 5)
+let other = move count         # count can no longer be used
+```
+
+**Borrows.** `&value` lends a list, struct, or array to a function without
+copying or moving it. Borrows are read-only, can only be passed as arguments,
+and cannot be stored or returned, so they can never outlive the value.
+
+**Manual (`unsafe`).** `Ptr<T>` is a raw pointer that ESH never frees for you:
+
+```esh
+struct Node { value: i64; next: Ptr<Node> }
+
+unsafe {
+    let node = alloc<Node>(1)                  # zeroed, count >= 1
+    node[0] = Node(value: 1, next: null<Node>())
+    print(node[0].value)
+    free(node)
+}
+```
+
+| Operation | Needs `unsafe` | Meaning |
+|---|---|---|
+| `alloc<T>(count)` / `realloc(p, count)` / `free(p)` | yes | heap memory |
+| `p[i]`, `p[i] = v`, `p.get(i)`, `p.set(i, v)` | yes | element access (traps on null) |
+| `p.read_volatile(i)` / `p.write_volatile(i, v)` | yes | MMIO-safe access |
+| `p.offset(n)` | yes | pointer arithmetic |
+| `from_address<T>(addr)` | yes | pointer from an integer address |
+| calling an `extern func`, `asm("...")` | yes | FFI and inline assembly |
+| `null<T>()`, `p.is_null()`, `p.address()`, `p == q` | no | inspection |
+
+Inside `unsafe`, indexes are not bounds-checked and use-after-free, double
+free, and leaks are not detected.
+
+## Systems and kernel programming
+
+- `extern func sqrt(x: f64) -> f64` declares a C function; `extern "sqrt" func
+  c_sqrt(...)` binds a different ESH name to the C symbol. Parameters and
+  results are numbers, bool, `str`, or `Ptr<T>`.
+- `export func name()` gives a function an unmangled C symbol so C, assembly,
+  or a linker script can call it. Other functions are private to the object.
+- `--freestanding` emits C that uses only `<stdint.h>`, `<stdbool.h>`, and
+  `<stddef.h>`, has no `main`, and builds with `-ffreestanding -nostdlib -c`.
+  `print` and `File` are unavailable. Runtime checks call
+  `esh_panic(message: str)`, which you can `export` from ESH. Heap features
+  (`List`, `Box`, `alloc`) call `esh_alloc_bytes(size: usize) -> Ptr<u8>`,
+  `esh_realloc_bytes(p: Ptr<u8>, size: usize) -> Ptr<u8>`, and
+  `esh_free_bytes(p: Ptr<u8>)`, which you provide (in ESH or C).
+- The C compiler may still emit calls to `memcpy`/`memset` for large struct
+  copies; kernels normally provide these.
+
+See `examples/kernel/kernel.esh` (VGA text output, `hlt` loop).
+
+## Strings
+
+String literals are immutable UTF-8 (`str`) with JSON-style escapes; NUL and
+surrogates are rejected. `len()` is the byte length; `text[i]` / `byte_at(i)`
+return a byte as `i64` (checked); `slice_eq`, `starts_with`, `ends_with`, and
+`contains` never allocate.
 
 ## Compiler structure
 
-`bootstrap/esh.py` has distinct lexer, parser/AST, semantic checks, and C emission
-components. Function signatures are collected before bodies, enabling forward
-calls. Semantic checks validate scopes, mutability, types, call arity, and return
-paths before an executable is built. C identifiers are prefixed/generated so ESH
-names cannot collide with C keywords or the runtime. Temporaries preserve ESH
-evaluation order, including short-circuit expressions and loop conditions.
+`bootstrap/esh.py` contains the lexer, parser, package loader, semantic
+checks, and C emission. Declarations are collected across all packages
+before bodies are checked, so declaration order never matters. Generated C
+uses mangled names (`esh_f_3std4math4sqrt`) so packages cannot collide, and
+checked helpers instead of C undefined behaviour.
 
-The return analysis is conservative: non-void functions must have an explicit
-return on every statically recognized path. An infinite loop is not treated as
-proof of return. Expressions cannot span newlines yet, and the parser stops at
-the first error. This is intended for small bootstrap programs, not untrusted
-source or production workloads.
+Limits: expressions cannot span lines outside brackets, the parser stops at
+the first error, and `isize`/`usize` literal ranges assume a 64-bit target.
 
-## Not implemented
+## Not implemented yet
 
-Imports/packages, `i32` and other numeric widths, floats, string interpolation,
-UTF-8 code-point iteration, arrays, owned collection elements, owned struct
-fields, user-defined methods, file writing and process I/O,
-FFI, borrowing/lifetimes, general destructors, allocation effects, `unsafe`,
-formatter, LSP, package manager, or incremental builds.
-
-In particular, **the README's planned Rust-level guarantees are not implemented**.
-Stage zero only exposes scalar values and static strings; it does not implement
-a borrow checker. Unsupported packages fail rather than silently doing nothing.
+User-defined generics, closures, owned dynamic objects (`Box<Interface>`),
+`mut` interface methods, `defer`, `unsafe func`, slices, owned struct fields
+(lists inside structs), destructors for user types, a full borrow checker with
+lifetimes, allocation effects (`!alloc`), threads/atomics, file writing and
+process I/O beyond `std.io`, formatter, LSP, and a package manager.
 
 ## Path to writing the compiler in ESH
 
-1. **Stage zero (this change):** Python → checked C11 → native executable.
-   Establish executable syntax and regression tests. `examples/lexer_seed.esh`
-   is a working ESH character-classification seed, not a full lexer.
-   `examples/lexer_tokens.esh` is the first stage-one foundation: it scans
-   bytes loaded from a real file into typed, positioned `Token` structs,
-   recognizes language keywords without allocating substrings, and returns
-   `List<Token>`.
-2. **Bootstrap runtime:** add byte buffers/indexing, growable collections, structs,
-   file input/output, process invocation, and a small, explicit allocation model.
-   Implement the necessary ownership rules before exposing owning heap values.
-3. **Stage one:** port source locations, tokens, lexer, parser, and diagnostics to
-   ESH one component at a time. Run the same acceptance/rejection corpus through
-   both implementations. Keep Python as the trusted seed until parity.
-4. **Self-hosting:** compile the ESH compiler with stage zero, then use that binary
-   to rebuild itself. Require stage-one/stage-two generated-C equivalence and
-   executable tests; do not claim self-hosting merely because ESH files exist.
-5. **Beyond bootstrapping:** expand safety checks, standard libraries, modules,
-   tooling, and backend optimizations. A later native backend can replace C
-   without replacing the front end.
-
-The aim is to make ESH the primary implementation language. Python is a small
-bootstrap dependency, not the planned permanent compiler implementation.
+1. **Stage zero (this):** Python → checked C11 → native executable.
+   `examples/lexer_tokens.esh` already lexes a real file into typed tokens.
+2. **Bootstrap runtime:** byte buffers, growable collections of owned values,
+   file output, process invocation.
+3. **Stage one:** port lexer, parser, and diagnostics to ESH component by
+   component, checking both implementations against the same test corpus.
+4. **Self-hosting:** compile the ESH compiler with stage zero, then with
+   itself; require identical generated C.
+5. **Beyond:** a native backend can replace C without replacing the front end.

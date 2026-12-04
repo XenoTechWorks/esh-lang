@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'bootstrap'))
-from esh import CompileError, compile_source
+from esh import CompileError, compile_source, compile_path
 
 
 class FrontendTests(unittest.TestCase):
@@ -43,17 +43,69 @@ class FrontendTests(unittest.TestCase):
             ('func main() { if true { let x = 1 } print(x) }', 'unknown variable'),
             ('func main() { return; print(1) }', 'unreachable'),
             ('func main() { print(9223372036854775808) }', 'exceeds i64'),
+            ('func main() { let p = alloc<i64>(1) }', 'requires an unsafe block'),
+            ('func main() { let p = null<i64>(); free(p) }', 'requires an unsafe block'),
+            ('func main() { let p = null<i64>(); print(p.get(0)) }', 'requires an unsafe block'),
+            ('func main() { let p = null<i64>(); p.set(0, 1) }', 'requires an unsafe block'),
+            ('func main() { let b = Box(1); unsafe { free(b) } }', 'freed automatically'),
+            ('func main() { let b = Box(1); b.set(2) }', 'mutable Box'),
+            ('func main() { let b = Box(1); let c = move b; print(b.get()) }', 'already moved'),
+            ('func main() { let b = Box(1); let c = b }', 'cannot be copied'),
+            ('func main() { Box(1) }', 'must be stored'),
+            ('func main() { let b = Box(List<i64>()) }', 'unsupported Box element'),
+            ('func main() { unsafe { let p = alloc<Box<i64>>(1) } }', 'unsupported Ptr element'),
+            ('func main() { unsafe { let p = alloc<i64>(true) } }', 'expected i64'),
+            ('func free() {} func main() {}', 'reserved function'),
+            ('struct Ptr { x: i64 } func main() {}', 'reserved struct'),
             ('func main() { print("bad\\q") }', 'invalid string escape'),
+            # Object-oriented rules.
+            ('struct A { priv x: i64 } func main() { let a = A(x: 1) }', 'private fields'),
+            ('struct A { x: i64; priv func f() -> i64 { return 1 } } func main() { let a = A(x: 1); print(a.f()) }', 'is private'),
+            ('struct A { x: i64; mut func bump() { self.x = self.x + 1 } } func main() { let a = A(x: 1); a.bump() }', 'mutable receiver'),
+            ('struct A { x: i64; func bump() { self.x = 2 } } func main() {}', 'self is read-only'),
+            ('struct A { x: i64; static func make() -> A { return A(x: 1) } } func main() { let a = A(x: 1); let b = a.make() }', 'static method'),
+            ('struct A { x: i64; func get() -> i64 { return self.x } } func main() { let n = A.get() }', 'instance method'),
+            ('interface I { func f() -> i64 } struct A : I { x: i64 } func main() {}', 'does not implement'),
+            ('interface I { func f() -> i64 } struct A : I { x: i64; func f() -> bool { return true } } func main() {}', 'does not match'),
+            ('interface I { func f() -> i64 } struct A { x: i64 } func use(i: &I) {} func main() { let a = A(x: 1); use(&a) }', 'does not implement'),
+            ('interface I { func f() -> i64 } func main() { let x: I = 1 }', 'through a borrow'),
+            ('struct A { b: B } struct B { a: A } func main() {}', 'contains itself by value'),
+            # Data-oriented rules.
+            ('func main() { let x: u8 = 256 }', 'exceeds u8 range'),
+            ('func main() { let x: u8 = -1 }', 'exceeds u8 range'),
+            ('func main() { let a: u8 = 1; let b: i32 = 2; print(a + b) }', 'expected u8'),
+            ('func main() { let x: u32 = 1; print(-x) }', 'cannot negate unsigned'),
+            ('func main() { print(1.5 & 2.5) }', 'bitwise operators require integers'),
+            ('func main() { let a = [1, 2, 3]; a[0] = 5 }', 'immutable'),
+            ('func main() { let a = [1, true] }', 'expected i64'),
+            ('func main() { let a: [i64; 0] = [1] }', 'array length must be positive'),
+            ('func main() { for i in 0..true {} }', 'expected i64'),
+            ('func main() { break }', 'outside of a loop'),
+            ('func main() { let n = 5; print(n.to_i64()) }', 'has no method'),
+            # Kernel / FFI rules.
+            ('extern func c_abs(x: i32) -> i32\nfunc main() { print(c_abs(1)) }', 'requires an unsafe block'),
+            ('func main() { asm("hlt") }', 'requires an unsafe block'),
+            ('func main() { let p = from_address<u8>(4096) }', 'requires an unsafe block'),
+            ('export func main() {}', 'cannot be exported'),
+            ('const X: i64 = 1 + 2\nfunc main() {}', 'must be literals'),
+            # Packages.
+            ('import std.math.missing\nfunc main() {}', 'has no declaration'),
+            ('package app\nimport std.math.*\nfunc main() { print(sqrt(4)) }', 'expected f64'),
             ('func main() { print("\\u0000") }', 'NUL'),
             ('func main() { print("\\ud800") }', 'surrogate'),
             ('func main() { print("unterminated) }', 'unterminated string'),
+            ('func main() { print(f"hello {missing}") }', 'unknown variable'),
+            ('func main() { print(f"hello {}") }', 'cannot be empty'),
             ('func main() {', 'closing brace'),
-            ('import std.collections\nfunc main() {}', 'packages are not implemented'),
-            ('func main() { let x: i32 = 1 }', 'unsupported type'),
+            ('import std.nothing.*\nfunc main() {}', 'unknown package'),
+            ('func main() { let x: i128 = 1 }', 'unsupported type'),
             ('func main() { print(1.len()) }', 'type i64 has no method'),
             ('func main() { print("a".missing()) }', 'type str has no method'),
             ('func main() { print("a".len(1)) }', 'len expects 0'),
             ('func main() { print("a".byte_at()) }', 'byte_at expects 1'),
+            ('func main() { print("a".contains()) }', 'contains expects 1'),
+            ('func main() { print("a".starts_with(1)) }', 'expected str'),
+            ('func main() { print(1.to_i64()) }', 'type i64 has no method'),
             ('func main() { print("a".byte_at(true)) }', 'expected i64'),
             ('func main() { print("abc".slice_eq(0, 1)) }', 'slice_eq expects 3'),
             ('func main() { print("abc".slice_eq(true, 1, "a")) }', 'expected i64'),
@@ -464,6 +516,214 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '0\n-9223372036854775808\n0\n12\n-12\n-12\n')
 
+    def test_f64_values(self):
+        result = self.run_source('''struct Point { x: f64; y: f64 }
+        func average(a: f64, b: f64) -> f64 { return (a + b) / 2.0 }
+        func main() {
+            let point = Point(x: 1.5, y: 2.5)
+            print(average(point.x, point.y))
+            print(-1.25 * 4.0)
+            print(1.5 < 2.0)
+            let mut values = List<f64>()
+            values.add(3.25)
+            print(values.get(0))
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '2\n-5\ntrue\n3.25\n')
+
+    def test_print_string_interpolation(self):
+        result = self.run_source('''func twice(value: i64) -> i64 { return value * 2 }
+        func main() {
+            let name = "ESH"
+            let version = 1.5
+            let ready = true
+            print(f"{name} v{version}: ready={ready}; braces={{ok}}")
+            print(f"math={twice(4) + 1}, query={name.starts_with(\\\"E\\\")}")
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'ESH v1.5: ready=true; braces={ok}\nmath=9, query=true\n')
+
+    def test_string_queries_and_numeric_conversions(self):
+        result = self.run_source('''func main() {
+            let text = "esh language"
+            print(text.starts_with("esh"))
+            print(text.ends_with("language"))
+            print(text.contains("lang"))
+            print(text.contains("rust"))
+            print(5.to_f64() / 2.0)
+            print(3.9.to_i64())
+            print((-3.9).to_i64())
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'true\ntrue\ntrue\nfalse\n2.5\n3\n-3\n')
+
+        trapped = self.run_source('func main() { print(1e300.to_i64()) }')
+        self.assertEqual(trapped.returncode, 1)
+        self.assertIn('cannot be represented as i64', trapped.stderr)
+
+    def test_automatic_box_memory(self):
+        result = self.run_source('''struct Point { x: i64; y: i64 }
+        func make(value: i64) -> Box<i64> { return Box(value) }
+        func consume(value: Box<Point>) -> i64 { return value.get().x + value.get().y }
+        func main() {
+            let mut count = make(4)
+            count.set(count.get() * 10)
+            print(count.get())
+            let point = Box(Point(x: 2, y: 3))
+            print(consume(move point))
+            let moved = move count
+            print(moved.get())
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '40\n5\n40\n')
+
+    def test_manual_pointer_memory(self):
+        result = self.run_source('''struct Node { value: i64; next: Ptr<Node> }
+        func sum(head: Ptr<Node>) -> i64 {
+            let mut total = 0
+            let mut current = head
+            unsafe {
+                while !current.is_null() {
+                    total = total + current.get(0).value
+                    current = current.get(0).next
+                }
+            }
+            return total
+        }
+        func main() {
+            unsafe {
+                let first = alloc<Node>(2)
+                let second = first.offset(1)
+                second.set(0, Node(value: 5, next: null<Node>()))
+                first.set(0, Node(value: 7, next: second))
+                print(sum(first))
+                print(first.get(0).next == second)
+                let mut grown = alloc<i64>(1)
+                grown.set(0, 3)
+                grown = realloc(grown, 2)
+                grown.set(1, 4)
+                print(grown.get(0) * grown.get(1))
+                free(grown)
+                free(first)
+            }
+            print(null<i64>().is_null())
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '12\ntrue\n12\ntrue\n')
+
+        trapped = self.run_source('func main() { unsafe { print(null<i64>().get(0)) } }')
+        self.assertEqual(trapped.returncode, 1)
+        self.assertIn('null pointer dereference', trapped.stderr)
+        trapped = self.run_source('func main() { unsafe { let p = alloc<i64>(0) } }')
+        self.assertEqual(trapped.returncode, 1)
+        self.assertIn('allocation count must be positive', trapped.stderr)
+
+    def test_object_oriented(self):
+        result = self.run_source('''interface Shape { func area() -> i64 }
+        struct Square : Shape {
+            side: i64
+            func area() -> i64 { return self.side * self.side }
+        }
+        struct Counter {
+            priv count: i64
+            static func new() -> Counter { return Counter(count: 0) }
+            mut func bump(by: i64) { self.count = self.count + by }
+            func value() -> i64 { return self.count }
+        }
+        func total(first: &Shape, second: &Shape) -> i64 { return first.area() + second.area() }
+        func main() {
+            let a = Square(side: 3)
+            let b = Square(side: 4)
+            print(total(&a, &b))
+            let mut counter = Counter.new()
+            counter.bump(2)
+            counter.bump(5)
+            print(counter.value())
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '25\n7\n')
+
+    def test_data_oriented(self):
+        result = self.run_source('''struct Vec2 { x: i32; y: i32 }
+        struct World { positions: [Vec2; 4]; flags: [u8; 4] }
+        func sum_x(world: &World) -> i32 {
+            let mut total: i32 = 0
+            for i in 0..4 { total = total + world.positions[i].x }
+            return total
+        }
+        func main() {
+            let mut world = World(positions: [Vec2(x: 0, y: 0); 4], flags: [0; 4])
+            for i in 0..4 {
+                world.positions[i].x = i.to_i32() * 10
+                world.flags[i] = 1 << i.to_u8()
+            }
+            print(sum_x(&world))
+            print(world.flags[3])
+            print(0xFF)
+            let big: u64 = 18446744073709551615
+            print(big)
+            print(big.wrapping_add(2))
+            let small: i8 = -128
+            print(small.to_i64())
+            print(255.to_u8())
+            print(3.75.to_i32())
+            let mut found = -1
+            for i in 0..10 {
+                if i == 2 { continue }
+                if i * i > 20 { found = i; break }
+            }
+            print(found)
+            print(size_of<Vec2>())
+            print(7.min(3).max(5))
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '60\n8\n255\n18446744073709551615\n1\n-128\n255\n3\n5\n8\n5\n')
+
+        traps = {
+            'func main() { let x: u8 = 200; print(x + 100) }': 'integer overflow',
+            'func main() { let x: u32 = 0; print(x - 1) }': 'integer overflow',
+            'func main() { print(300.to_u8()) }': 'cannot be represented as u8',
+            'func main() { let a = [1, 2]; let i = 2; print(a[i]) }': 'array index out of bounds',
+            'func main() { let x: u8 = 1; print(x << 9) }': 'shift amount out of range',
+        }
+        for source, message in traps.items():
+            with self.subTest(source=source):
+                trapped = self.run_source(source)
+                self.assertEqual(trapped.returncode, 1)
+                self.assertIn(message, trapped.stderr)
+
+    def test_freestanding_object(self):
+        code = compile_source('''export func esh_panic(message: str) { while true {} }
+        export func add_u32(a: u32, b: u32) -> u32 { return a + b }''', freestanding=True)
+        self.assertNotIn('stdio.h', code)
+        self.assertNotIn('int main', code)
+        with tempfile.TemporaryDirectory() as temp:
+            cfile, obj = Path(temp) / 'k.c', Path(temp) / 'k.o'
+            cfile.write_text(code)
+            built = subprocess.run(['cc', '-std=c11', '-pedantic-errors', '-ffreestanding', '-nostdlib', '-c',
+                                    str(cfile), '-o', str(obj)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+        with self.assertRaisesRegex(CompileError, 'hosted build'):
+            compile_source('export func f() { print(1) }', freestanding=True)
+
+    def test_new_examples(self):
+        expected = {
+            'oop': 'circle area=13\nrect area=12\nana has 75\n',
+            'dod': 'alive after 4 frames: 2\n51966\n190\n84696351\n',
+        }
+        for name, output in expected.items():
+            with self.subTest(name=name):
+                result = subprocess.run([sys.executable, str(ROOT / 'bootstrap/esh.py'), 'run',
+                                         str(ROOT / 'examples' / f'{name}.esh')],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, output)
+
+    def test_memory_example(self):
+        result = self.run_source((ROOT / 'examples/memory.esh').read_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '15\n2\n1\n0\n24\n')
+
 
 class CliTests(unittest.TestCase):
     def call(self, *args):
@@ -500,6 +760,93 @@ class CliTests(unittest.TestCase):
         result = self.call('run', ROOT / 'examples/hello.esh', '--cc', '/no/such/cc')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('Traceback', result.stderr)
+
+    def test_java_style_packages(self):
+        result = self.call('run', ROOT / 'examples/packages/app/Main.esh')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '7\n65\n')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'a').mkdir()
+            (root / 'b').mkdir()
+            (root / 'a' / 'Thing.esh').write_text('package a\nfunc value() -> i64 { return 1 }\n')
+            (root / 'b' / 'Thing.esh').write_text('package b\nfunc value() -> i64 { return 2 }\n')
+            main = root / 'main.esh'
+            main.write_text('import a.*\nimport b.*\nfunc main() { print(value()) }\n')
+            ambiguous = self.call('check', main)
+            self.assertNotEqual(ambiguous.returncode, 0)
+            self.assertIn('ambiguous', ambiguous.stderr)
+            main.write_text('import a.*\nimport b.value\nfunc main() { print(value()) }\n')
+            explicit = self.call('run', main)
+            self.assertEqual(explicit.stdout, '2\n', explicit.stderr)
+            (root / 'b' / 'Wrong.esh').write_text('package c\nfunc other() {}\n')
+            wrong = self.call('check', main)
+            self.assertIn('declares package', wrong.stderr)
+
+    def test_std_library(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'std_use.esh'
+            source.write_text('''import std.math.*
+import std.text.*
+import std.bits.*
+import std.mem.*
+func main() {
+    print(sqrt(81.0))
+    print(is_alpha(65) && !is_digit(65))
+    print(digit_value(102))
+    print(count_ones(0xF0F0))
+    print(align_up(4097, 4096))
+    unsafe {
+        let a = alloc<u8>(3)
+        let b = alloc<u8>(3)
+        fill(a, 9, 3)
+        copy(b, a, 3)
+        print(equal(a, b, 3))
+        free(a)
+        free(b)
+    }
+}
+''')
+            result = self.call('run', source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, '9\ntrue\n15\n8\n8192\ntrue\n')
+
+    def test_freestanding_kernel_example(self):
+        if not shutil.which('cc'):
+            return
+        with tempfile.TemporaryDirectory() as temp:
+            obj = Path(temp) / 'kernel.o'
+            built = self.call('build', ROOT / 'examples/kernel/kernel.esh', '--freestanding', '-o', obj)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertTrue(obj.exists())
+        refused = self.call('run', ROOT / 'examples/kernel/kernel.esh', '--freestanding')
+        self.assertNotEqual(refused.returncode, 0)
+
+    def test_local_imports(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'math.esh').write_text(
+                'func twice(value: f64) -> f64 { return value * 2.0 }\n')
+            source = root / 'main.esh'
+            source.write_text('import "math.esh"\nfunc main() { print(twice(2.5)) }\n')
+            result = self.call('run', source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, '5\n')
+
+            (root / 'math.esh').write_text('func broken() -> f64 { return nope }\n')
+            error = self.call('check', source)
+            self.assertNotEqual(error.returncode, 0)
+            self.assertIn(str(root / 'math.esh'), error.stderr)
+            self.assertIn('unknown variable', error.stderr)
+            (root / 'math.esh').write_text(
+                'func twice(value: f64) -> f64 { return value * 2.0 }\n')
+
+            (root / 'a.esh').write_text('import "b.esh"\n')
+            (root / 'b.esh').write_text('import "a.esh"\n')
+            source.write_text('import "a.esh"\nfunc main() {}\n')
+            cycle = self.call('check', source)
+            self.assertNotEqual(cycle.returncode, 0)
+            self.assertIn('import cycle', cycle.stderr)
 
 
 if __name__ == '__main__':

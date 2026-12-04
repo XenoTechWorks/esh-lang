@@ -1,0 +1,10 @@
+package app
+
+import geometry.shapes.*
+import std.text.to_upper
+
+func main() {
+    let segment = Segment(start: Point.origin(), end: Point(x: 3, y: 4))
+    print(segment.length())
+    print(to_upper(97))
+}

@@ -1,0 +1,14 @@
+package std.process
+
+# Process control. Hosted builds only.
+
+extern "exit" func c_exit(code: i32)
+extern "abort" func c_abort()
+
+func exit(code: i32) {
+    unsafe { c_exit(code) }
+}
+
+func abort() {
+    unsafe { c_abort() }
+}

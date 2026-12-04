@@ -1,0 +1,49 @@
+# Data-oriented ESH: struct-of-arrays layout, fixed-size arrays, sized
+# integers, and tight loops. Everything lives inline; no allocation at all.
+
+const COUNT: i64 = 8
+
+struct Particles {
+    x: [f32; 8]
+    y: [f32; 8]
+    speed: [f32; 8]
+    alive: [bool; 8]
+}
+
+func step(particles: &Particles, dt: f32) -> Particles {
+    let mut next = Particles(x: particles.x, y: particles.y, speed: particles.speed, alive: particles.alive)
+    for index in 0..COUNT {
+        if next.alive[index] {
+            next.y[index] = next.y[index] + next.speed[index] * dt
+            if next.y[index] > 10.0 {
+                next.alive[index] = false
+            }
+        }
+    }
+    return next
+}
+
+func main() {
+    let mut particles = Particles(x: [0.0; 8], y: [0.0; 8], speed: [0.0; 8], alive: [true; 8])
+    for index in 0..COUNT {
+        particles.x[index] = index.to_f32()
+        particles.speed[index] = (index + 1).to_f32()
+    }
+    let mut frame = 0
+    while frame < 4 {
+        particles = step(&particles, 1.0)
+        frame = frame + 1
+    }
+    let mut alive: u8 = 0
+    for index in 0..COUNT {
+        if particles.alive[index] { alive = alive + 1 }
+    }
+    print(f"alive after 4 frames: {alive}")
+
+    # Sized integers, wrapping arithmetic, and bit operations.
+    let header: u32 = 0xCAFE_BABE
+    print(header >> 16)
+    print((header & 0xFF).to_u8())
+    let hash: u32 = 2166136261
+    print(hash.wrapping_mul(16777619))
+}

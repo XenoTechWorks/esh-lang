@@ -1,0 +1,34 @@
+package std.mem
+
+# Raw byte operations in pure ESH, usable in freestanding (kernel) builds.
+# Every function here is unsafe in spirit: callers pass valid, non-overlapping
+# regions of at least `count` bytes.
+
+func copy(destination: Ptr<u8>, source: Ptr<u8>, count: usize) {
+    unsafe {
+        for index in 0..count.to_i64() {
+            destination[index] = source[index]
+        }
+    }
+}
+
+func fill(destination: Ptr<u8>, value: u8, count: usize) {
+    unsafe {
+        for index in 0..count.to_i64() {
+            destination[index] = value
+        }
+    }
+}
+
+func equal(first: Ptr<u8>, second: Ptr<u8>, count: usize) -> bool {
+    unsafe {
+        for index in 0..count.to_i64() {
+            if first[index] != second[index] { return false }
+        }
+    }
+    return true
+}
+
+func zero(destination: Ptr<u8>, count: usize) {
+    fill(destination, 0, count)
+}

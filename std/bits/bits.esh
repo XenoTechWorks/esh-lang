@@ -1,0 +1,34 @@
+package std.bits
+
+# Bit tricks used constantly in kernels, allocators, and data-oriented code.
+
+func count_ones(value: u64) -> u64 {
+    let mut rest = value
+    let mut count: u64 = 0
+    while rest != 0 {
+        rest = rest & (rest - 1)
+        count = count + 1
+    }
+    return count
+}
+
+func is_power_of_two(value: u64) -> bool {
+    return value != 0 && (value & (value - 1)) == 0
+}
+
+# Round `value` up to a multiple of `alignment` (a power of two).
+func align_up(value: usize, alignment: usize) -> usize {
+    return (value + alignment - 1) & ~(alignment - 1)
+}
+
+func align_down(value: usize, alignment: usize) -> usize {
+    return value & ~(alignment - 1)
+}
+
+func bit(index: u64) -> u64 {
+    return 1 << index
+}
+
+func has_flag(value: u64, flag: u64) -> bool {
+    return (value & flag) == flag
+}
