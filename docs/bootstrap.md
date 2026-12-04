@@ -74,11 +74,13 @@ The standard library is ordinary ESH source in `std/`. It is small today:
 | `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
 | `std.io` | `write_out`, `write_err`, `eprint` | hosted |
 | `std.process` | `exit`, `abort` | hosted |
+| `std.collections` | `Stack<T>`, `Queue<T>`, `HashMap<K, V>` | all (needs heap hooks when freestanding) |
 
-Built into the compiler rather than `std`: `print`, `List<T>`, `Box<T>`,
-`Ptr<T>`, `File.read_bytes`, and the numeric methods listed below.
-Generic containers in `std` need user-defined generics, which are not
-implemented yet.
+Built into the compiler rather than `std`: `print`, `panic`, `List<T>`,
+`Box<T>`, `Ptr<T>`, `File.read_bytes`, and the numeric methods listed below.
+
+A package can request a C library with a top-level `link "SDL2"`; any
+program importing that package is linked with `-lSDL2` automatically.
 
 ## Core syntax
 
@@ -149,6 +151,42 @@ struct Particles {
 
 See `examples/dod.esh`.
 
+## Generics
+
+```esh
+struct Pair<A, B> {
+    first: A
+    second: B
+    func swap() -> Pair<B, A> { return Pair<B, A>(first: self.second, second: self.first) }
+}
+
+func largest<T: Number>(a: T, b: T) -> T {
+    if a > b { return a }
+    return b
+}
+
+func describe<T: Named>(thing: &T) -> str { return thing.name() }
+
+let p = Pair(first: 1, second: "one")     # type arguments inferred
+let big = largest(small_u8, 7)            # T = u8; literal adapts
+let f = largest<f64>(1.5, 2.5)            # explicit type arguments
+let mut stack = Stack<str>.new()          # static method on a generic type
+```
+
+- Generic functions and generic structs (with methods). Interfaces and
+  individual methods cannot be generic yet.
+- **Monomorphized**, like C++ templates and Rust: each set of type arguments
+  produces its own specialised code. There is no boxing and no runtime cost.
+- Type arguments are inferred from arguments and field values; literals adopt
+  the type the other arguments establish, and default to `i64`/`f64`.
+- Bounds: `T: SomeInterface`, or the built-in groups `T: Number`,
+  `T: Integer`, `T: Float`. Bounds are checked when a generic is used.
+- Bodies are checked per instantiation, like C++ templates: an operation
+  that does not exist for the chosen type (say `<` on a struct) is reported
+  inside the generic body when that instantiation is compiled.
+- Every value has `hash() -> u64` for numbers, bool, str, and enums (used by
+  `HashMap`).
+
 ## Object-oriented features
 
 ```esh
@@ -208,6 +246,28 @@ let mut count = Box(10)        # one heap value, freed automatically
 count.set(count.get() + 5)
 let other = move count         # count can no longer be used
 ```
+
+**Owning structs and `drop()`.** A struct that contains a `List`, `Box`, or
+another owning struct is itself owning: it moves instead of copying and its
+fields are freed when it goes away. A struct can also define a destructor:
+
+```esh
+struct Buffer {
+    data: Ptr<u8>
+    size: i64
+    static func new(size: i64) -> Buffer { unsafe { return Buffer(data: alloc<u8>(size), size: size) } }
+    mut func drop() { unsafe { free(self.data) } }     # runs automatically
+}
+```
+
+`drop()` runs exactly once, when the owner leaves scope (or inside the
+function the value was moved into), followed by the drops of owned fields in
+reverse declaration order. It cannot be called by hand. This is RAII: manual
+memory wrapped in a type gets automatic cleanup, still with no GC.
+`std.collections.Queue` and `HashMap` are written exactly this way.
+
+`panic("message")` stops the program with a runtime error (calls
+`esh_panic` in freestanding builds).
 
 **Borrows.** `&value` lends a list, struct, or array to a function without
 copying or moving it. Borrows are read-only, can only be passed as arguments,
@@ -278,9 +338,10 @@ the first error, and `isize`/`usize` literal ranges assume a 64-bit target.
 
 ## Not implemented yet
 
-User-defined generics, closures, owned dynamic objects (`Box<Interface>`),
-`mut` interface methods, `defer`, `unsafe func`, slices, owned struct fields
-(lists inside structs), destructors for user types, a full borrow checker with
+Generic interfaces and generic methods, closures, owned dynamic objects
+(`Box<Interface>`), an `Option`/`Result` type (generic enums with payloads),
+`mut` interface methods, `defer`, `unsafe func`, slices, an owned growable
+string type, collections of owning values, a full borrow checker with
 lifetimes, allocation effects (`!alloc`), threads/atomics, file writing and
 process I/O beyond `std.io`, formatter, LSP, and a package manager.
 

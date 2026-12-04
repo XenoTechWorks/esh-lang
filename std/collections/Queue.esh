@@ -1,0 +1,54 @@
+package std.collections
+
+# First-in, first-out ring buffer that grows as needed.
+# Built on manual memory; drop() releases it automatically.
+struct Queue<T> {
+    priv data: Ptr<T>
+    priv capacity: i64
+    priv head: i64
+    priv count: i64
+
+    static func new() -> Queue<T> {
+        unsafe { return Queue<T>(data: alloc<T>(8), capacity: 8, head: 0, count: 0) }
+    }
+
+    mut func drop() { unsafe { free(self.data) } }
+
+    mut func push(value: T) {
+        if self.count == self.capacity { self.grow() }
+        unsafe { self.data[(self.head + self.count) % self.capacity] = value }
+        self.count = self.count + 1
+    }
+
+    mut func pop() -> T {
+        if self.count == 0 { panic("queue is empty") }
+        unsafe {
+            let value = self.data[self.head]
+            self.head = (self.head + 1) % self.capacity
+            self.count = self.count - 1
+            return value
+        }
+    }
+
+    func peek() -> T {
+        if self.count == 0 { panic("queue is empty") }
+        unsafe { return self.data[self.head] }
+    }
+
+    func len() -> i64 { return self.count }
+    func is_empty() -> bool { return self.count == 0 }
+
+    priv mut func grow() {
+        let old = self.data
+        let old_capacity = self.capacity
+        unsafe {
+            self.data = alloc<T>(old_capacity * 2)
+            for index in 0..self.count {
+                self.data[index] = old[(self.head + index) % old_capacity]
+            }
+            free(old)
+        }
+        self.capacity = old_capacity * 2
+        self.head = 0
+    }
+}

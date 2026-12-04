@@ -1,0 +1,15 @@
+package std.collections
+
+# Last-in, first-out stack. Storage is freed automatically.
+struct Stack<T> {
+    priv items: List<T>
+
+    static func new() -> Stack<T> { return Stack<T>(items: List<T>()) }
+
+    mut func push(value: T) { self.items.add(value) }
+    mut func pop() -> T { return self.items.pop() }
+    func peek() -> T { return self.items.get(self.items.len() - 1) }
+    func len() -> i64 { return self.items.len() }
+    func is_empty() -> bool { return self.items.len() == 0 }
+    mut func clear() { self.items.clear() }
+}

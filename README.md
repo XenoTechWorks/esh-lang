@@ -34,12 +34,16 @@ freestanding object files) through C11. Today it supports:
   checked and wrapping arithmetic, `packed struct`, `size_of<T>()`
 - **Object-oriented:** methods, `static` and `mut` methods, `priv` members,
   interfaces with dynamic dispatch through `&Interface`
-- **Memory:** automatic `List<T>` / `Box<T>` with `move` and read-only borrows;
-  manual `Ptr<T>`, `alloc`, `free` inside `unsafe`
+- **Generics:** generic functions and structs, inference, bounds
+  (`T: Number`, `T: SomeInterface`), monomorphized with no runtime cost
+- **Memory:** automatic `List<T>` / `Box<T>` / owning structs with `move`,
+  read-only borrows, and `drop()` destructors (RAII); manual `Ptr<T>`, `alloc`,
+  `free` inside `unsafe`
 - **Systems:** `extern` C functions, `export` symbols, `asm`, volatile access,
   `--freestanding` kernel builds
 - **Packages and std:** Java-style packages; `std.math`, `std.text`, `std.mem`,
-  `std.bits`, `std.io`, `std.process`
+  `std.bits`, `std.io`, `std.process`, `std.collections` (`Stack`, `Queue`,
+  `HashMap`)
 
 ```sh
 python3 bootstrap/esh.py run examples/oop.esh
@@ -53,7 +57,7 @@ Requires Python 3.10+ and a C11 compiler (GCC or Clang) for native builds. No
 third-party Python dependencies. See [bootstrap documentation](docs/bootstrap.md)
 for the full language reference, limitations, and the self-hosting plan.
 
-Not yet implemented: user generics, closures, `Box<Interface>`, a full
+Not yet implemented: closures, `Box<Interface>`, `Option`/`Result`, a full
 lifetime-checking borrow checker, and allocation effects. The compiler is
 written in Python only to bootstrap an implementation written in ESH.
 

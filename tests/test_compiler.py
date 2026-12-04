@@ -88,6 +88,24 @@ class FrontendTests(unittest.TestCase):
             ('func main() { let p = from_address<u8>(4096) }', 'requires an unsafe block'),
             ('export func main() {}', 'cannot be exported'),
             ('const X: i64 = 1 + 2\nfunc main() {}', 'must be literals'),
+            # Generics, owned structs, drop().
+            ('func id<T>(x: T) -> T { return x } func main() { let s = List<i64>(); let t = id(s) }', 'cannot be copied'),
+            ('func pick<T>(a: T, b: T) -> T { return a } func main() { print(pick(1, true)) }', 'expected bool, found i64'),
+            ('func make<T>() -> i64 { return 1 } func main() { print(make()) }', 'cannot infer type parameter T'),
+            ('func big<T: Number>(a: T) -> T { return a } func main() { print(big("x")) }', 'does not satisfy T: Number'),
+            ('interface I { func f() -> i64 } func use<T: I>(x: &T) {} struct A { x: i64 } func main() { let a = A(x: 1); use(&a) }', 'does not satisfy'),
+            ('struct Box2<T> { v: T } func main() { let b: Box2 = Box2<i64>(v: 1) }', 'needs type arguments'),
+            ('struct P<A, B> { a: A; b: B } func main() { let p: P<i64> = P<i64, i64>(a: 1, b: 2) }', 'expects 2 type arguments'),
+            ('func f(x: i64) -> i64 { return x } func main() { print(f<i64>(1)) }', 'is not generic'),
+            ('struct S { x: i64; func g<T>(v: T) {} } func main() {}', 'generic methods are not supported'),
+            ('struct R { v: List<i64>; mut func drop() {} } func main() { let r = R(v: List<i64>()); let c = r }', 'cannot be copied'),
+            ('struct R { v: List<i64> } func main() { let mut r = R(v: List<i64>()); r.drop() }', 'has no method'),
+            ('struct R { x: i64; mut func drop() {} } func main() { let mut r = R(x: 1); r.drop() }', 'runs automatically'),
+            ('struct R { x: i64; func drop() {} } func main() {}', 'mut func drop'),
+            ('struct R { v: List<i64> } func main() { let r = R(v: List<i64>()); let v = r.v }', 'cannot be copied out'),
+            ('struct R { v: List<i64> } func make() -> R { return R(v: List<i64>()) } func main() { print(make().v.len()) }', 'must be stored'),
+            ('struct R { x: i64; mut func drop() {} } func main() { let r = R(x: 1); let l = List<R>() }', 'unsupported list element'),
+            ('func main() { panic(1) }', 'expected str'),
             # Packages.
             ('import std.math.missing\nfunc main() {}', 'has no declaration'),
             ('package app\nimport std.math.*\nfunc main() { print(sqrt(4)) }', 'expected f64'),
@@ -134,7 +152,7 @@ class FrontendTests(unittest.TestCase):
             ('func bad(values: &List<i64>) -> &List<i64> { return values } func main() {}', 'cannot return borrowed'),
             ('func bad(values: &List<i64>) { values.add(1) } func main() {}', 'requires a mutable list'),
             ('func use(view: &List<i64>, values: List<i64>) {} func main() { let values = List<i64>(); use(&values, move values) }', 'borrow and move'),
-            ('struct Bad { value: List<i64> } func main() {}', 'support only'),
+            ('struct Bad { value: &List<i64> } func main() {}', 'support only'),
             ('struct Empty {} func main() {}', 'at least one field'),
             ('struct List { value: i64 } func main() {}', 'reserved struct'),
             ('struct Pair { x: i64; x: i64 } func main() {}', 'duplicate field'),
@@ -692,6 +710,73 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(trapped.returncode, 1)
                 self.assertIn(message, trapped.stderr)
 
+    def test_generics(self):
+        result = self.run_source('''interface Named { func name() -> str }
+        struct Cat : Named { lives: i64; func name() -> str { return "cat" } }
+        struct Pair<A, B> {
+            first: A
+            second: B
+            func swap() -> Pair<B, A> { return Pair<B, A>(first: self.second, second: self.first) }
+        }
+        struct Stack<T> {
+            priv items: List<T>
+            static func new() -> Stack<T> { return Stack<T>(items: List<T>()) }
+            mut func push(value: T) { self.items.add(value) }
+            mut func pop() -> T { return self.items.pop() }
+        }
+        func largest<T: Number>(a: T, b: T) -> T {
+            if a > b { return a }
+            return b
+        }
+        func first<T>(values: &List<T>) -> T { return values.get(0) }
+        func describe<T: Named>(thing: &T) -> str { return thing.name() }
+        func main() {
+            print(largest(3, 9))
+            let small: u8 = 200
+            print(largest(small, 7))
+            print(largest<f64>(1.5, 2.5))
+            let swapped = Pair(first: 1, second: "one").swap()
+            print(swapped.first)
+            print(swapped.second)
+            let mut words = Stack<str>.new()
+            words.push("a")
+            words.push("b")
+            print(words.pop())
+            let mut values = List<i32>()
+            values.add(5)
+            print(first(&values))
+            let cat = Cat(lives: 9)
+            print(describe(&cat))
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '9\n200\n2.5\none\n1\nb\n5\ncat\n')
+
+    def test_drop_order(self):
+        result = self.run_source('''struct Noisy {
+            id: i64
+            mut func drop() { print(f"drop {self.id}") }
+        }
+        struct Holder { first: Noisy; second: Noisy }
+        func consume(value: Noisy) { print("consumed") }
+        func main() {
+            let a = Noisy(id: 1)
+            let b = Noisy(id: 2)
+            consume(move a)
+            let h = Holder(first: Noisy(id: 3), second: Noisy(id: 4))
+            for i in 0..2 {
+                let temp = Noisy(id: 10 + i)
+                if i == 0 { continue }
+            }
+            print("end")
+        }''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         'consumed\ndrop 1\ndrop 10\ndrop 11\nend\ndrop 4\ndrop 3\ndrop 2\n')
+
+        panicked = self.run_source('func main() { panic("custom failure") }')
+        self.assertEqual(panicked.returncode, 1)
+        self.assertIn('custom failure', panicked.stderr)
+
     def test_freestanding_object(self):
         code = compile_source('''export func esh_panic(message: str) { while true {} }
         export func add_u32(a: u32, b: u32) -> u32 { return a + b }''', freestanding=True)
@@ -810,6 +895,36 @@ func main() {
             result = self.call('run', source)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, '9\ntrue\n15\n8\n8192\ntrue\n')
+
+    def test_std_collections(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'collections.esh'
+            source.write_text('''import std.collections.*
+func main() {
+    let mut ages = HashMap<str, i64>.new()
+    ages.set("ana", 31)
+    ages.set("ana", 32)
+    ages.set("bo", 25)
+    print(ages.get_or("ana", 0))
+    print(ages.contains("zed"))
+    let mut squares = HashMap<i64, i64>.new()
+    for i in 0..500 { squares.set(i, i * i) }
+    print(squares.get_or(499, 0))
+    print(squares.len())
+    let mut queue = Queue<i64>.new()
+    for i in 0..20 { queue.push(i) }
+    print(queue.pop())
+    print(queue.len())
+    let mut stack = Stack<str>.new()
+    stack.push("top")
+    print(stack.peek())
+    let mut empty = Queue<i64>.new()
+    print(empty.pop())
+}
+''')
+            result = self.call('run', source)
+            self.assertEqual(result.stdout, '32\nfalse\n249001\n500\n0\n19\ntop\n')
+            self.assertIn('queue is empty', result.stderr)
 
     def test_freestanding_kernel_example(self):
         if not shutil.which('cc'):

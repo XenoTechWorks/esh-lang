@@ -38,7 +38,7 @@ KEYWORDS = set(
     'func struct enum interface let mut move if else while for in break continue match '
     'return true false import package unsafe extern export const priv static packed'.split())
 # Builtins that cannot be redefined as user functions, structs, or enums.
-RESERVED_FUNCTIONS = {'print', 'alloc', 'realloc', 'free', 'null', 'Box', 'asm',
+RESERVED_FUNCTIONS = {'print', 'panic', 'alloc', 'realloc', 'free', 'null', 'Box', 'asm',
                       'from_address', 'size_of', 'align_of'}
 RESERVED_TYPES = {'List', 'Ptr', 'Box', 'File', 'self'}
 GENERIC_BUILTINS = {'alloc', 'null', 'from_address', 'size_of', 'align_of'}
@@ -123,6 +123,7 @@ class Node:
     kind: str
     token: Token
     items: tuple = ()
+    type_args: tuple | None = None
 
 
 @dataclass
@@ -136,6 +137,7 @@ class FuncDecl:
     is_static: bool = False
     is_mut: bool = False
     private: bool = False
+    type_params: list = field(default_factory=list)
 
 
 @dataclass
@@ -145,6 +147,7 @@ class StructDecl:
     methods: list
     implements: list
     packed: bool = False
+    type_params: list = field(default_factory=list)
 
 
 @dataclass
@@ -158,6 +161,7 @@ class ModuleAst:
     interfaces: list = field(default_factory=list)
     functions: list = field(default_factory=list)
     consts: list = field(default_factory=list)
+    links: list = field(default_factory=list)
     vis_types: dict = field(default_factory=dict)
     vis_values: dict = field(default_factory=dict)
 
@@ -170,6 +174,7 @@ class Parser:
 
     def __init__(self, tokens):
         self.tokens, self.pos = tokens, 0
+        self.undo = []
 
     @property
     def current(self):
@@ -203,6 +208,7 @@ class Parser:
         # `List<Ptr<i64>>` lexes its closing brackets as one `>>` token.
         token = self.current
         if token.kind == '>>':
+            self.undo.append((self.pos, token))
             self.tokens[self.pos] = Token('>', '>', token.line, token.column + 1, token.source)
             return
         self.take('>')
@@ -218,10 +224,43 @@ class Parser:
         else:
             result = self.take('name').text
             if self.accept('<'):
-                inner = self.type_ref()
+                arguments = [self.type_ref()]
+                while self.accept(','):
+                    arguments.append(self.type_ref())
                 self.close_angle()
-                result = f'{result}<{inner}>'
+                result = f'{result}<{",".join(arguments)}>'
         return f'&{result}' if borrowed else result
+
+    def type_params(self):
+        params = []
+        if self.accept('<'):
+            while True:
+                name = self.take('name')
+                bound = self.take('name') if self.accept(':') else None
+                params.append((name, bound))
+                if not self.accept(','):
+                    break
+            self.close_angle()
+        return params
+
+    def try_type_args(self):
+        """Speculatively parse `<T, U>` before `(` or `.`; restore on failure."""
+        start, undo_length = self.pos, len(self.undo)
+        try:
+            self.take('<')
+            arguments = [self.type_ref()]
+            while self.accept(','):
+                arguments.append(self.type_ref())
+            self.close_angle()
+            if self.current.kind not in ('(', '.'):
+                raise CompileError(self.current, 'not type arguments')
+            return tuple(arguments)
+        except CompileError:
+            while len(self.undo) > undo_length:
+                position, token = self.undo.pop()
+                self.tokens[position] = token
+            self.pos = start
+            return None
 
     def dotted(self):
         parts = [self.take('name').text]
@@ -297,6 +336,14 @@ class Parser:
                     self.end()
                 self.take('}')
                 module.interfaces.append(StructDecl(name, [], methods, []))
+            elif token.kind == 'name' and token.text == 'link' and self.tokens[self.pos + 1].kind == 'string':
+                self.take()
+                library_token = self.take()
+                library = json.loads(library_token.text)
+                if not re.fullmatch(r'[A-Za-z0-9_.+-]+', library):
+                    raise CompileError(library_token, 'link expects a library name like "SDL2"')
+                module.links.append(library)
+                self.end()
             elif self.accept('extern'):
                 symbol = None
                 if self.current.kind == 'string':
@@ -311,13 +358,18 @@ class Parser:
             else:
                 export = bool(self.accept('export'))
                 self.take('func')
-                name, params, result = self.signature()
-                module.functions.append(FuncDecl(name, params, result, self.block(), export=export))
+                name, params, result = self.signature(generic=True)
+                module.functions.append(FuncDecl(name, params, result, self.block(), export=export,
+                                                 type_params=self.last_type_params))
             self.newlines()
         return module
 
-    def signature(self):
+    def signature(self, generic=False):
         name = self.take('name')
+        type_params = self.type_params()
+        if type_params and not generic:
+            raise CompileError(name, 'generic methods are not supported yet; make the struct generic instead')
+        self.last_type_params = type_params
         self.take('(')
         self.newlines()
         params = []
@@ -336,6 +388,7 @@ class Parser:
 
     def struct_decl(self, packed):
         name = self.take('name')
+        type_params = self.type_params()
         implements = []
         if self.accept(':'):
             while True:
@@ -365,7 +418,7 @@ class Parser:
             else:
                 self.end()
         self.take('}')
-        return StructDecl(name, fields, methods, implements, packed)
+        return StructDecl(name, fields, methods, implements, packed, type_params)
 
     def block(self):
         self.newlines()
@@ -457,6 +510,22 @@ class Parser:
         self.take(close)
         return tuple(items)
 
+    def call_or_construct(self, token, type_args):
+        self.newlines()
+        if self.current.kind == 'name' and self.tokens[self.pos + 1].kind == ':':
+            fields = []
+            while True:
+                field_name = self.take('name')
+                self.take(':')
+                fields.append((field_name, self.expression()))
+                self.newlines()
+                if not self.accept(','):
+                    break
+                self.newlines()
+            self.take(')')
+            return Node('construct', token, tuple(fields), type_args)
+        return Node('call', token, self.arguments(), type_args)
+
     def expression(self, minimum=0):
         token = self.take()
         if token.kind in ('int', 'float', 'string', 'fstring', 'true', 'false'):
@@ -504,22 +573,13 @@ class Parser:
                 self.take('(')
                 self.take(')')
                 left = Node('list_new', token, (element_type,))
-            elif self.accept('('):
-                self.newlines()
-                if self.current.kind == 'name' and self.tokens[self.pos + 1].kind == ':':
-                    fields = []
-                    while True:
-                        field_name = self.take('name')
-                        self.take(':')
-                        fields.append((field_name, self.expression()))
-                        self.newlines()
-                        if not self.accept(','):
-                            break
-                        self.newlines()
-                    self.take(')')
-                    left = Node('construct', token, tuple(fields))
+            elif self.current.kind == '<' and (type_args := self.try_type_args()) is not None:
+                if self.accept('('):
+                    left = self.call_or_construct(token, type_args)
                 else:
-                    left = Node('call', token, self.arguments())
+                    left = Node('type_ref', token, (f'{token.text}<{",".join(type_args)}>',))
+            elif self.accept('('):
+                left = self.call_or_construct(token, None)
             else:
                 left = Node('name', token)
         else:
@@ -673,6 +733,22 @@ static void *esh_realloc(void *memory, int64_t count, size_t size) {
     if (!resized) esh_fail("allocation failed");
     return resized;
 }
+static uint64_t esh_hash_u64(uint64_t x) {
+    x += UINT64_C(0x9E3779B97F4A7C15);
+    x = (x ^ (x >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return x ^ (x >> 31);
+}
+static uint64_t esh_hash_f64(double value) {
+    union { double f; uint64_t u; } bits;
+    bits.f = value == 0.0 ? 0.0 : value;
+    return esh_hash_u64(bits.u);
+}
+static uint64_t esh_hash_str(const char *text) {
+    uint64_t hash = UINT64_C(0xCBF29CE484222325);
+    while (*text) { hash ^= (unsigned char)*text++; hash *= UINT64_C(0x100000001B3); }
+    return esh_hash_u64(hash);
+}
 static void esh_ptr_check(const void *pointer) {
     if (!pointer) esh_fail("null pointer dereference");
 }
@@ -759,6 +835,8 @@ class StructInfo:
     fields: dict = field(default_factory=dict)   # name -> (type, private)
     methods: dict = field(default_factory=dict)  # name -> FuncInfo
     implements: list = field(default_factory=list)
+    cname: str = ''
+    subst: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -778,6 +856,7 @@ class FuncInfo:
     params: list = field(default_factory=list)
     result: str = 'void'
     owner: str | None = None
+    subst: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -810,6 +889,14 @@ class Compiler:
         self.unsafe_depth = 0
         self.module = root
         self.current_struct = None
+        self.type_subst = {}
+        self.pending = []
+        self.deferred = []
+        self.instances = {}
+        self.drop_functions = {}
+        self.links = []
+        self.phase = 'declare'
+        self.generic_ids = 0
 
     # ----- names and types -------------------------------------------------
 
@@ -866,14 +953,50 @@ class Compiler:
         return name.startswith('&') and self.is_list(name[1:])
 
     def is_owned(self, name):
-        return self.is_list(name) or self.is_box(name)
+        return self.is_list(name) or self.is_box(name) or (self.is_struct(name) and self.struct_owned(name))
+
+    def struct_owned(self, name, seen=None):
+        """A struct owns resources if it defines drop() or has an owned field."""
+        info = self.types[name][1]
+        if any(method.name.text == 'drop' for method in info.decl.methods):
+            return True
+        seen = seen or set()
+        if name in seen:
+            return False
+        seen.add(name)
+        return any(self.is_list(t) or self.is_box(t) or (self.is_struct(t) and self.struct_owned(t, seen))
+                   for t, _ in info.fields.values())
 
     def is_copyable(self, typ):
         if typ in SCALAR_C:
             return typ != 'void'
         if self.is_array(typ):
             return self.is_copyable(self.array_parts(typ)[0])
-        return self.is_struct(typ) or self.is_enum(typ) or self.is_ptr(typ)
+        if self.is_struct(typ):
+            return not self.struct_owned(typ)
+        return self.is_enum(typ) or self.is_ptr(typ)
+
+    @staticmethod
+    def split_generic(typ):
+        match = re.fullmatch(r'([^<>\[\]]+)<(.*)>', typ)
+        if not match:
+            return None
+        base, inner = match.groups()
+        arguments, depth, start = [], 0, 0
+        for index, char in enumerate(inner):
+            if char in '<[':
+                depth += 1
+            elif char in '>]':
+                depth -= 1
+            elif char == ',' and depth == 0:
+                arguments.append(inner[start:index])
+                start = index + 1
+        arguments.append(inner[start:])
+        return base, arguments
+
+    def next_generic_id(self):
+        self.generic_ids += 1
+        return self.generic_ids
 
     def find(self, table, token, name, module=None):
         module = module or self.module
@@ -892,11 +1015,21 @@ class Compiler:
 
     def resolve_type(self, token, raw, module=None):
         module = module or self.module
+        if raw in self.type_subst:
+            return self.type_subst[raw]
         if raw.startswith('&'):
             return '&' + self.resolve_type(token, raw[1:], module)
         if raw.startswith('['):
             inner, count = raw[1:-1].rsplit(';', 1)
             return f'[{self.resolve_type(token, inner, module)};{count}]'
+        parts = self.split_generic(raw)
+        if parts and parts[0] not in ('List', 'Box', 'Ptr'):
+            base, raw_arguments = parts
+            template = self.find_type(token, base, module)
+            if template is None or self.kind_of(template) != 'generic_struct':
+                raise CompileError(token, f'unsupported type {raw!r}')
+            arguments = [self.resolve_type(token, argument, module) for argument in raw_arguments]
+            return self.instantiate_struct(token, template, arguments)
         generic = re.fullmatch(r'(List|Box|Ptr)<(.*)>', raw)
         if generic:
             try:
@@ -910,6 +1043,8 @@ class Compiler:
         resolved = self.find_type(token, raw, module)
         if resolved is None:
             raise CompileError(token, f'unsupported type {raw!r}')
+        if self.kind_of(resolved) == 'generic_struct':
+            raise CompileError(token, f'generic struct {raw} needs type arguments, like {raw}<...>')
         return resolved
 
     def check_type(self, token, typ, allow_void=False):
@@ -973,7 +1108,7 @@ class Compiler:
         if self.is_array(typ):
             return f'EshArr_{self.type_suffix(typ)}'
         if self.is_struct(typ):
-            return f'esh_s_{mangle(typ)}'
+            return self.types[typ][1].cname
         if self.is_enum(typ):
             return f'esh_e_{mangle(typ)}'
         return SCALAR_C[typ]
@@ -986,7 +1121,31 @@ class Compiler:
             return f'{self.list_function(self.list_element(typ), "drop")}(&{cname});'
         if self.is_box(typ):
             return f'esh_heap_free({cname});'
+        if self.is_struct(typ) and self.struct_owned(typ):
+            return f'{self.struct_drop(typ)}(&{cname});'
         return None
+
+    def struct_drop(self, struct):
+        info = self.types[struct][1]
+        name = f'esh_drop_{info.cname[6:]}'
+        if name not in self.drop_functions:
+            self.drop_functions[name] = None
+            lines = []
+            if 'drop' in info.methods:
+                lines.append(f'{info.methods["drop"].cname}(value);')
+            for field_name, (typ, _) in reversed(list(info.fields.items())):
+                drop = self.drop_code(typ, f'value->esh_field_{field_name}')
+                if drop:
+                    lines.append(drop)
+            signature = f'static void {name}({info.cname} *value)'
+            self.drop_functions[name] = (signature + ';', signature + ' {\n' + '\n'.join(lines) + '\n}')
+        return name
+
+    def list_typedef(self, element):
+        if element == 'i64':
+            return ''
+        list_type = self.c_type(f'List<{element}>')
+        return f'typedef struct {{ {self.c_type(element)} *data; int64_t length; int64_t capacity; }} {list_type};'
 
     def list_runtime(self, element):
         if element == 'i64':
@@ -994,12 +1153,7 @@ class Compiler:
         suffix = self.type_suffix(element)
         ctype = self.c_type(element)
         list_type = self.c_type(f'List<{element}>')
-        return f'''typedef struct {{
-    {ctype} *data;
-    int64_t length;
-    int64_t capacity;
-}} {list_type};
-static {list_type} esh_list_{suffix}_new(void) {{
+        return f'''static {list_type} esh_list_{suffix}_new(void) {{
     return ({list_type}){{ .data = NULL, .length = 0, .capacity = 0 }};
 }}
 static void esh_list_{suffix}_drop({list_type} *list) {{
@@ -1435,6 +1589,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             if child.kind != 'name':
                 raise CompileError(token, 'move requires a named owned value')
             typ, _, name = self.variable(child.token)
+            if name == '(*esh_self)':
+                raise CompileError(token, 'methods borrow self and cannot move it')
             if not self.is_owned(typ):
                 raise CompileError(token, f'type {typ} does not own resources and does not need move')
             self.moved.add(name)
@@ -1459,9 +1615,15 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             return self.generic_call(node)
         if kind == 'construct':
             struct = self.find_type(token, token.text)
+            if struct is not None and self.kind_of(struct) == 'generic_struct':
+                return self.generic_construct(node, struct)
             if struct is None or not self.is_struct(struct):
                 raise CompileError(token, f'unknown struct {token.text!r}')
+            if node.type_args is not None:
+                raise CompileError(token, f'struct {struct} is not generic')
             return self.construct(token, struct, node.items)
+        if kind == 'type_ref':
+            raise CompileError(token, 'a type is not a value; call a static method like Type<...>.new()')
         if kind in ('field', 'index'):
             receiver = node.items[0]
             if (kind == 'field' and receiver.kind == 'name' and
@@ -1474,7 +1636,11 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             place = self.try_place(node)
             if place is None:
                 typ, code = self.expression(receiver)
+                if self.is_owned(typ):
+                    raise CompileError(token, 'an owned value must be stored before reading its fields')
                 place = self.project(node, (typ, code, False, None, False))
+            if self.is_owned(place[0]):
+                raise CompileError(token, 'owned fields cannot be copied out; call methods on them instead')
             return place[0], place[1]
         if kind == 'unary':
             return self.unary(node)
@@ -1571,7 +1737,135 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
         helper = {'+': 'add', '-': 'sub', '*': 'mul', '/': 'div', '%': 'rem'}[op]
         return lt, f'{self.int_helper(helper, lt)}({lc}, {rc})'
 
-    def construct(self, token, struct, fields):
+    def is_literal(self, node):
+        return (self.int_literal(node) is not None or node.kind == 'float' or
+                (node.kind == 'unary' and node.token.kind == '-' and node.items[0].kind == 'float'))
+
+    def literal_default(self, node):
+        return 'i64' if self.int_literal(node) is not None else 'f64'
+
+    def unify(self, token, raw, actual, params, binding):
+        """Infer type parameters by matching a declared type against an actual one."""
+        if raw in params:
+            if raw in binding and binding[raw] != actual:
+                raise CompileError(token, f'type parameter {raw} would be both {binding[raw]} and {actual}')
+            binding[raw] = actual
+            return
+        if raw.startswith('&'):
+            if actual.startswith('&'):
+                self.unify(token, raw[1:], actual[1:], params, binding)
+            return
+        if raw.startswith('[') and self.is_array(actual):
+            raw_inner = raw[1:-1].rsplit(';', 1)[0]
+            self.unify(token, raw_inner, self.array_parts(actual)[0], params, binding)
+            return
+        raw_parts, actual_parts = self.split_generic(raw), self.split_generic(actual)
+        if raw_parts and actual_parts and len(raw_parts[1]) == len(actual_parts[1]):
+            for raw_argument, actual_argument in zip(raw_parts[1], actual_parts[1]):
+                self.unify(token, raw_argument, actual_argument, params, binding)
+
+    def infer(self, token, name, type_params, pairs, explicit):
+        """Return (type arguments, precompiled values) for generic call/construct."""
+        params = [param.text for param, _ in type_params]
+        if explicit is not None:
+            arguments = [self.resolve_type(token, raw) for raw in explicit]
+            if len(arguments) != len(params):
+                raise CompileError(token, f'{name} expects {len(params)} type arguments, found {len(arguments)}')
+            return arguments, [None] * len(pairs)
+        binding, compiled = {}, []
+        for raw, value in pairs:
+            if self.is_literal(value):
+                compiled.append(None)
+                continue
+            typ, code = self.expression(value)
+            compiled.append((typ, code))
+            self.unify(value.token, raw, typ, params, binding)
+        for (raw, value), done in zip(pairs, compiled):
+            if done is None and raw in params and raw not in binding:
+                binding[raw] = self.literal_default(value)
+        missing = [param for param in params if param not in binding]
+        if missing:
+            raise CompileError(token, f'cannot infer type parameter {missing[0]} of {name}; '
+                                      f'write {name}<...>(...)')
+        return [binding[param] for param in params], compiled
+
+    def check_bounds(self, token, type_params, arguments, module):
+        groups = {'Number': NUMERIC_TYPES, 'Integer': INT_TYPES, 'Float': FLOAT_TYPES}
+        for (param, bound), argument in zip(type_params, arguments):
+            if bound is None:
+                continue
+            interface = self.find_type(bound, bound.text, module)
+            if interface is None and bound.text in groups:
+                satisfied = argument in groups[bound.text]
+            elif interface is not None and self.is_interface(interface):
+                satisfied = self.is_struct(argument) and interface in self.types[argument][1].implements
+            else:
+                raise CompileError(bound, f'{bound.text!r} is not an interface or Number/Integer/Float')
+            if not satisfied:
+                raise CompileError(token, f'{argument} does not satisfy {param.text}: {bound.text}')
+
+    def instantiate_struct(self, token, template, arguments):
+        key = f'{template}<{",".join(arguments)}>'
+        if key in self.types:
+            return key
+        template_info = self.types[template][1]
+        params = template_info.decl.type_params
+        if len(arguments) != len(params):
+            raise CompileError(token, f'{template} expects {len(params)} type arguments, found {len(arguments)}')
+        info = StructInfo(key, template_info.decl, template_info.module)
+        info.subst = {param.text: argument for (param, _), argument in zip(params, arguments)}
+        info.cname = f'esh_s_{mangle(template)}_g{self.next_generic_id()}'
+        self.types[key] = ('struct', info)
+        saved = self.module, self.type_subst
+        self.module, self.type_subst = info.module, info.subst
+        try:
+            self.check_bounds(token, params, arguments, info.module)
+            self.resolve_struct_fields(info)
+            if self.phase == 'declare':
+                self.deferred.append(info)
+            else:
+                self.finish_struct(info)
+                self.pending.extend(info.methods.values())
+        finally:
+            self.module, self.type_subst = saved
+        return key
+
+    def instantiate_func(self, token, qualified, arguments):
+        key = f'{qualified}<{",".join(arguments)}>'
+        if key in self.instances:
+            return self.instances[key]
+        template = self.values[qualified][1]
+        params = template.decl.type_params
+        if len(arguments) != len(params):
+            raise CompileError(token, f'{qualified} expects {len(params)} type arguments, found {len(arguments)}')
+        info = FuncInfo(key, template.decl, template.module,
+                        f'esh_f_{mangle(qualified)}_g{self.next_generic_id()}')
+        info.subst = {param.text: argument for (param, _), argument in zip(params, arguments)}
+        self.instances[key] = info
+        saved = self.module, self.type_subst
+        self.module, self.type_subst = info.module, info.subst
+        try:
+            self.check_bounds(token, params, arguments, info.module)
+            info.params, info.result = self.signature_types(template.decl, info.module)
+        finally:
+            self.module, self.type_subst = saved
+        self.pending.append(info)
+        return info
+
+    def generic_construct(self, node, template):
+        info = self.types[template][1]
+        raw_fields = {field_token.text: raw for field_token, raw, _ in info.decl.fields}
+        pairs = []
+        for field_token, value in node.items:
+            if field_token.text not in raw_fields:
+                raise CompileError(field_token, f'struct {template} has no field {field_token.text!r}')
+            pairs.append((raw_fields[field_token.text], value))
+        arguments, compiled = self.infer(node.token, template, info.decl.type_params, pairs, node.type_args)
+        struct = self.instantiate_struct(node.token, template, arguments)
+        precompiled = {field_token.text: done for (field_token, _), done in zip(node.items, compiled) if done}
+        return self.construct(node.token, struct, node.items, precompiled)
+
+    def construct(self, token, struct, fields, precompiled=None):
         info = self.types[struct][1]
         if any(private for _, private in info.fields.values()) and self.current_struct != struct:
             raise CompileError(token, f'struct {struct} has private fields; construct it inside its own methods')
@@ -1581,7 +1875,12 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 raise CompileError(field_token, f'duplicate field {field_token.text!r}')
             if field_token.text not in info.fields:
                 raise CompileError(field_token, f'struct {struct} has no field {field_token.text!r}')
-            _, code = self.expect(value, info.fields[field_token.text][0])
+            expected = info.fields[field_token.text][0]
+            if precompiled and field_token.text in precompiled:
+                actual, code = precompiled[field_token.text]
+                code = self.coerce(value.token, actual, code, expected)
+            else:
+                _, code = self.expect(value, expected)
             supplied[field_token.text] = code
         missing = [name for name in info.fields if name not in supplied]
         if missing:
@@ -1623,6 +1922,10 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             raise CompileError(token, 'print is only valid as a statement')
         if name == 'Box':
             return self.box_value(node)
+        if name == 'panic':
+            if len(node.items) != 1:
+                raise CompileError(token, f'panic expects 1 argument, found {len(node.items)}')
+            return 'void', f'esh_fail({self.expect(node.items[0], "str")[1]})'
         if name == 'asm':
             self.require_unsafe(token, 'asm')
             if len(node.items) != 1 or node.items[0].kind != 'string':
@@ -1655,15 +1958,30 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 return self.construct(token, struct, ())
             raise CompileError(token, f'unknown function {name!r}')
         kind, info = self.values[qualified]
+        if kind == 'generic_func':
+            decl = info.decl
+            if len(decl.params) != len(node.items):
+                raise CompileError(token, f'{name} expects {len(decl.params)} arguments, found {len(node.items)}')
+            self.check_borrow_move(token, node.items)
+            pairs = [(raw, value) for (_, raw), value in zip(decl.params, node.items)]
+            arguments, compiled = self.infer(token, name, decl.type_params, pairs, node.type_args)
+            instance = self.instantiate_func(token, qualified, arguments)
+            codes = []
+            for value, done, (_, expected) in zip(node.items, compiled, instance.params):
+                if done is None:
+                    codes.append(self.expect(value, expected)[1])
+                else:
+                    codes.append(self.coerce(value.token, done[0], done[1], expected))
+            return instance.result, f'{instance.cname}({", ".join(codes)})'
         if kind != 'func':
             raise CompileError(token, f'{name!r} is not a function')
+        if node.type_args is not None:
+            raise CompileError(token, f'function {name!r} is not generic')
         if info.decl.extern:
             self.require_unsafe(token, f'calling extern function {name!r}')
         return self.call_args(token, info, node.items)
 
-    def call_args(self, token, info, arguments, prefix=()):
-        if len(info.params) != len(arguments):
-            raise CompileError(token, f'{token.text} expects {len(info.params)} arguments, found {len(arguments)}')
+    def check_borrow_move(self, token, arguments):
         borrowed_names = {
             arg.items[0].token.text for arg in arguments
             if arg.kind == 'borrow' and arg.items[0].kind == 'name'
@@ -1675,6 +1993,11 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
         shared = borrowed_names & moved_names
         if shared:
             raise CompileError(token, f'cannot borrow and move {sorted(shared)[0]!r} in the same call')
+
+    def call_args(self, token, info, arguments, prefix=()):
+        if len(info.params) != len(arguments):
+            raise CompileError(token, f'{token.text} expects {len(info.params)} arguments, found {len(arguments)}')
+        self.check_borrow_move(token, arguments)
         codes = list(prefix)
         for argument, (_, expected) in zip(arguments, info.params):
             codes.append(self.expect(argument, expected)[1])
@@ -1690,6 +2013,11 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 raise CompileError(token, f'{name} expects {count} argument{"s" if count != 1 else ""}, found {len(arguments)}'
                                    if count == 1 else f'{name} expects {count} arguments, found {len(arguments)}')
 
+        static_struct = None
+        if receiver.kind == 'type_ref':
+            static_struct = self.resolve_type(receiver.token, receiver.items[0])
+            if not self.is_struct(static_struct):
+                raise CompileError(receiver.token, f'type {static_struct} has no static methods')
         if receiver.kind == 'name' and self.lookup_local(receiver.token.text) is None:
             if receiver.token.text == 'File':
                 if self.freestanding:
@@ -1700,17 +2028,30 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 _, path_code = self.expect(arguments[0], 'str')
                 return 'List<i64>', f'esh_file_read_bytes({path_code})'
             struct = self.find_type(receiver.token, receiver.token.text)
+            if struct is not None and self.kind_of(struct) == 'generic_struct':
+                raise CompileError(receiver.token, f'generic struct {struct} needs type arguments, '
+                                                   f'like {receiver.token.text}<...>.{name}()')
             if struct is not None and self.is_struct(struct):
-                info = self.types[struct][1].methods.get(name)
-                if info is None:
-                    raise CompileError(token, f'type {struct} has no method {name!r}')
-                if not info.decl.is_static:
-                    raise CompileError(token, f'{name} is an instance method; call it on a {struct} value')
-                self.check_private(token, struct, info)
-                return self.call_args(token, info, arguments)
+                static_struct = struct
+        if static_struct is not None:
+            struct = static_struct
+            info = self.types[struct][1].methods.get(name)
+            if info is None:
+                raise CompileError(token, f'type {struct} has no method {name!r}')
+            if not info.decl.is_static:
+                raise CompileError(token, f'{name} is an instance method; call it on a {struct} value')
+            self.check_private(token, struct, info)
+            return self.call_args(token, info, arguments)
 
         typ, code, mutable, root, lvalue = self.receiver(receiver)
 
+        if name == 'hash' and (typ in NUMERIC_TYPES or typ in ('bool', 'str') or self.is_enum(typ)):
+            arity(0)
+            if typ == 'str':
+                return 'u64', f'esh_hash_str({code})'
+            if typ in FLOAT_TYPES:
+                return 'u64', f'esh_hash_f64((double)({code}))'
+            return 'u64', f'esh_hash_u64((uint64_t)({code}))'
         if typ in NUMERIC_TYPES:
             return self.numeric_method(token, typ, code, arguments)
         if self.is_box(typ):
@@ -1798,7 +2139,11 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             info = self.types[struct][1].methods.get(name)
             if info is None:
                 raise CompileError(token, f'type {struct} has no method {name!r}')
+            if name == 'drop':
+                raise CompileError(token, 'drop() runs automatically when the owner leaves scope')
             self.check_private(token, struct, info)
+            if not borrowed and root is None and self.struct_owned(struct):
+                raise CompileError(token, 'an owned value must be stored before calling methods')
             if info.decl.is_static:
                 raise CompileError(token, f'{name} is a static method; call it as {struct}.{name}(...)')
             if info.decl.is_mut:
@@ -1877,6 +2222,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
         lines = []
         for scope in reversed(scopes):
             for typ, _, cname in reversed(list(scope.values())):
+                if cname == '(*esh_self)':
+                    continue  # methods borrow self; the owner drops it
                 drop = self.drop_code(typ, cname)
                 if drop and cname not in self.moved:
                     lines.append(drop)
@@ -2032,6 +2379,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
         typ, code, mutable, root, lvalue = place
         if not mutable:
             raise CompileError(target.token, self.immutable_message(root))
+        if self.is_owned(typ):
+            raise CompileError(target.token, 'owned values cannot be reassigned yet; use their methods')
         if isinstance(lvalue, tuple):
             _, element, pointer, index = lvalue
             _, value_code = self.expect(value, element)
@@ -2158,8 +2507,55 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             raise CompileError(decl.name, f'functions cannot return borrowed {what} yet')
         return params, result
 
+    def check_type_params(self, type_params):
+        seen = set()
+        for param, _ in type_params:
+            if param.text in seen or param.text in SCALAR_C or param.text in RESERVED_TYPES:
+                raise CompileError(param, f'duplicate or reserved type parameter {param.text!r}')
+            seen.add(param.text)
+
+    def resolve_struct_fields(self, info):
+        decl = info.decl
+        for field_token, raw, private in decl.fields:
+            if field_token.text in info.fields:
+                raise CompileError(field_token, f'duplicate field {field_token.text!r}')
+            typ = self.resolve_type(field_token, raw)
+            if typ.startswith('&') or typ == 'void' or self.is_interface(typ):
+                raise CompileError(field_token, 'struct fields support only values, not borrows or interfaces')
+            info.fields[field_token.text] = (typ, private)
+        if not info.fields:
+            raise CompileError(decl.name, 'struct requires at least one field')
+        for interface_token in decl.implements:
+            interface = self.find_type(interface_token, interface_token.text)
+            if interface is None or not self.is_interface(interface):
+                raise CompileError(interface_token, f'{interface_token.text!r} is not an interface')
+            info.implements.append(interface)
+
+    def finish_struct(self, info):
+        """Validate fields and resolve method signatures (module/subst already set)."""
+        for field_token, _, _ in info.decl.fields:
+            self.check_type(field_token, info.fields[field_token.text][0])
+        for method in info.decl.methods:
+            if method.name.text in info.methods:
+                raise CompileError(method.name, f'duplicate method {method.name.text!r}')
+            params, result = self.signature_types(method, info.module)
+            if method.name.text == 'drop' and (not method.is_mut or method.is_static or params or result != 'void'):
+                raise CompileError(method.name, 'drop must be declared as mut func drop() with no parameters')
+            cname = f'esh_m_{info.cname[6:]}_{len(method.name.text)}{method.name.text}'
+            info.methods[method.name.text] = FuncInfo(f'{info.name}.{method.name.text}', method,
+                                                      info.module, cname, params, result, info.name, info.subst)
+        for interface in info.implements:
+            for method_name, (params, result) in self.types[interface][1].methods.items():
+                method = info.methods.get(method_name)
+                if method is None or method.decl.is_static or method.decl.private:
+                    raise CompileError(info.decl.name, f'{info.name} does not implement {interface}.{method_name}')
+                if method.decl.is_mut:
+                    raise CompileError(method.decl.name, 'interface methods cannot be mut yet')
+                if [t for _, t in method.params] != [t for _, t in params] or method.result != result:
+                    raise CompileError(method.decl.name, f'{info.name}.{method_name} does not match {interface}.{method_name}')
+
     def vtable_name(self, struct, interface):
-        return f'esh_vt_{mangle(struct)}_{mangle(interface)}'
+        return f'esh_vt_{self.types[struct][1].cname[6:]}_{mangle(interface)}'
 
     def compile(self):
         structs, interfaces, functions, consts = [], [], [], []
@@ -2178,16 +2574,26 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 self.declare(self.types, self.package_types, enum.token, package, 'enum', tuple(variants))
             for decl in module.structs:
                 info = StructInfo('', decl, module)
-                info.name = self.declare(self.types, self.package_types, decl.name, package, 'struct', info)
-                structs.append(info)
+                kind = 'generic_struct' if decl.type_params else 'struct'
+                info.name = self.declare(self.types, self.package_types, decl.name, package, kind, info)
+                self.check_type_params(decl.type_params)
+                if kind == 'struct':
+                    info.cname = f'esh_s_{mangle(info.name)}'
+                    structs.append(info)
             for decl in module.interfaces:
                 info = InterfaceInfo('', decl, module)
                 info.name = self.declare(self.types, self.package_types, decl.name, package, 'interface', info)
                 interfaces.append(info)
             for decl in module.functions:
                 info = FuncInfo('', decl, module, '')
-                info.qname = self.declare(self.values, self.package_values, decl.name, package, 'func', info)
-                functions.append(info)
+                kind = 'generic_func' if decl.type_params else 'func'
+                info.qname = self.declare(self.values, self.package_values, decl.name, package, kind, info)
+                self.check_type_params(decl.type_params)
+                if kind == 'func':
+                    functions.append(info)
+            for library in module.links:
+                if library not in self.links:
+                    self.links.append(library)
             for node in module.consts:
                 info = ConstInfo('', node, module)
                 info.qname = self.declare(self.values, self.package_values, node.token, package, 'const', info)
@@ -2196,61 +2602,32 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             self.build_visibility(module)
 
         for info in structs:
-            self.module = info.module
-            decl = info.decl
-            for field_token, raw, private in decl.fields:
-                if field_token.text in info.fields:
-                    raise CompileError(field_token, f'duplicate field {field_token.text!r}')
-                try:
-                    typ = self.resolve_type(field_token, raw)
-                except CompileError:
-                    typ = None
-                if typ is None or not self.is_copyable(typ):
-                    raise CompileError(field_token, 'struct fields support only copyable values: numbers, '
-                                       'bool, str, enums, structs, arrays, and Ptr<T>')
-                self.check_type(field_token, typ)
-                info.fields[field_token.text] = (typ, private)
-            if not info.fields:
-                raise CompileError(decl.name, 'struct requires at least one field')
-            for interface_token in decl.implements:
-                interface = self.find_type(interface_token, interface_token.text)
-                if interface is None or not self.is_interface(interface):
-                    raise CompileError(interface_token, f'{interface_token.text!r} is not an interface')
-                info.implements.append(interface)
+            self.module, self.type_subst = info.module, {}
+            self.resolve_struct_fields(info)
+        self.phase = 'ready'
         for info in interfaces:
-            self.module = info.module
+            self.module, self.type_subst = info.module, {}
             for method in info.decl.methods:
                 if method.name.text in info.methods:
                     raise CompileError(method.name, f'duplicate method {method.name.text!r}')
                 info.methods[method.name.text] = self.signature_types(method, info.module)
-        for info in structs:
-            self.module = info.module
-            for method in info.decl.methods:
-                if method.name.text in info.methods:
-                    raise CompileError(method.name, f'duplicate method {method.name.text!r}')
-                params, result = self.signature_types(method, info.module)
-                cname = f'esh_m_{mangle(info.name)}_{len(method.name.text)}{method.name.text}'
-                info.methods[method.name.text] = FuncInfo(f'{info.name}.{method.name.text}', method,
-                                                          info.module, cname, params, result, info.name)
-            for interface in info.implements:
-                for method_name, (params, result) in self.types[interface][1].methods.items():
-                    method = info.methods.get(method_name)
-                    if method is None or method.decl.is_static or method.decl.private:
-                        raise CompileError(info.decl.name, f'{info.name} does not implement {interface}.{method_name}')
-                    if method.decl.is_mut:
-                        raise CompileError(method.decl.name, 'interface methods cannot be mut yet')
-                    if [t for _, t in method.params] != [t for _, t in params] or method.result != result:
-                        raise CompileError(method.decl.name, f'{info.name}.{method_name} does not match {interface}.{method_name}')
+        for info in structs + self.deferred:
+            self.module, self.type_subst = info.module, info.subst
+            self.finish_struct(info)
+        self.pending.extend(method for info in self.deferred for method in info.methods.values())
+        self.type_subst = {}
         for info in functions:
             self.module = info.module
             decl = info.decl
             info.params, info.result = self.signature_types(decl, info.module)
             if decl.extern:
+                def c_compatible(typ):
+                    return typ in SCALAR_C or self.is_ptr(typ) or (self.is_struct(typ) and self.is_copyable(typ))
                 for param, typ in info.params:
-                    if not (typ in SCALAR_C or self.is_ptr(typ)):
-                        raise CompileError(param, 'extern parameters must be numbers, bool, str, or Ptr<T>')
-                if not (info.result in SCALAR_C or self.is_ptr(info.result)):
-                    raise CompileError(decl.name, 'extern results must be void, numbers, bool, str, or Ptr<T>')
+                    if not c_compatible(typ):
+                        raise CompileError(param, 'extern parameters must be numbers, bool, str, Ptr<T>, or plain structs')
+                if not c_compatible(info.result):
+                    raise CompileError(decl.name, 'extern results must be void, numbers, bool, str, Ptr<T>, or plain structs')
                 info.cname = f'esh_x_{mangle(info.qname)}'
             elif decl.export:
                 if decl.name.text == 'main' and not self.freestanding:
@@ -2296,14 +2673,21 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 declaration, definition = self.compile_function(method)
                 declarations.append(declaration)
                 definitions.append(definition)
+        while self.pending:
+            declaration, definition = self.compile_function(self.pending.pop(0))
+            declarations.append(declaration)
+            definitions.append(definition)
+        structs = [info for kind, info in self.types.values() if kind == 'struct']
+        drops = [entry for entry in self.drop_functions.values() if entry]
+        declarations.extend(declaration for declaration, _ in drops)
 
-        thunks = []
+        thunks = [definition for _, definition in drops]
         for info in structs:
             for interface in info.implements:
                 entries = []
                 for method_name, (params, result) in self.types[interface][1].methods.items():
                     method = info.methods[method_name]
-                    thunk = f'esh_th_{mangle(info.name)}_{mangle(interface)}_{len(method_name)}{method_name}'
+                    thunk = f'esh_th_{info.cname[6:]}_{mangle(interface)}_{len(method_name)}{method_name}'
                     param_decls = ['const void *esh_self'] + [f'{self.c_type(t)} esh_a{i}' for i, (_, t) in enumerate(params)]
                     args = [f'(const {self.c_type(info.name)} *)esh_self'] + [f'esh_a{i}' for i in range(len(params))]
                     call = f'{method.cname}({", ".join(args)})'
@@ -2321,7 +2705,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                                  for index, variant in enumerate(variants))
             enum_definitions.append(f'typedef enum {{\n{members}\n}} {self.c_type(qualified)};')
 
-        type_definitions = self.type_definitions(structs)
+        list_typedefs = [self.list_typedef(element) for element in sorted(self.list_elements)]
+        type_definitions = self.type_definitions(structs, list_typedefs)
         list_definitions = [self.list_runtime(element) for element in sorted(self.list_elements)]
         interface_definitions = []
         for info in interfaces:
@@ -2351,6 +2736,7 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
 
     def compile_function(self, info):
         self.module = info.module
+        self.type_subst = info.subst
         self.current_struct = info.owner
         self.moved = set()
         names = [f'{self.c_type(t)} esh_v{self.counter + i + 1}' for i, (_, t) in enumerate(info.params)]
@@ -2366,9 +2752,10 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
         if info.result != 'void' and not returns:
             raise CompileError(info.decl.name, 'function must return a value on every path')
         self.current_struct = None
+        self.type_subst = {}
         return signature + ';', signature + ' {\n' + code + '\n}'
 
-    def type_definitions(self, structs):
+    def type_definitions(self, structs, list_typedefs):
         forward = []
         for info in structs:
             ctype = self.c_type(info.name)
@@ -2409,7 +2796,7 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             visit(info.name, info.decl.name)
         for array in list(self.array_types):
             visit(array, Token('eof', '', 1, 1))
-        return forward + bodies
+        return forward + list_typedefs + bodies
 
 
 class Loader:
@@ -2509,11 +2896,16 @@ def compile_source(source: str, freestanding: bool = False, roots=()) -> str:
     return Compiler(loader.modules, root, freestanding).compile()
 
 
-def compile_path(path: Path, freestanding: bool = False, roots=()) -> str:
-    """Compile a root file plus everything it imports."""
+def build_program(path: Path, freestanding: bool = False, roots=()):
+    """Compile a root file plus its imports; return (C code, libraries to link)."""
     loader = Loader(roots)
     root = loader.load_root(path)
-    return Compiler(loader.modules, root, freestanding).compile()
+    compiler = Compiler(loader.modules, root, freestanding)
+    return compiler.compile(), compiler.links
+
+
+def compile_path(path: Path, freestanding: bool = False, roots=()) -> str:
+    return build_program(path, freestanding, roots)[0]
 
 
 def main(argv=None):
@@ -2535,7 +2927,7 @@ def main(argv=None):
             raise OSError('output would overwrite the source file')
         if args.freestanding and args.command == 'run':
             raise OSError('freestanding programs cannot be run directly; use build to make an object file')
-        code = compile_path(args.source, args.freestanding, args.path)
+        code, links = build_program(args.source, args.freestanding, args.path)
         if args.command == 'check':
             return 0
         if args.command == 'emit-c':
@@ -2556,7 +2948,8 @@ def main(argv=None):
                 command = [args.cc, '-std=c11', '-O2', '-ffreestanding', '-nostdlib', '-c',
                            str(cfile), '-o', str(output), *args.cflag]
             else:
-                command = [args.cc, '-std=c11', '-O2', str(cfile), '-o', str(output), *args.cflag, '-lm']
+                command = [args.cc, '-std=c11', '-O2', str(cfile), '-o', str(output), *args.cflag,
+                           *[f'-l{library}' for library in links], '-lm']
             process = subprocess.run(command, check=False)
             if process.returncode:
                 return process.returncode

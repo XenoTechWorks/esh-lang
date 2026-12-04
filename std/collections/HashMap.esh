@@ -1,0 +1,86 @@
+package std.collections
+
+# Open-addressing hash map. Keys must support `==` and `.hash()`:
+# numbers, bool, str, enums. Memory is released by drop() automatically.
+struct HashMap<K, V> {
+    priv keys: Ptr<K>
+    priv values: Ptr<V>
+    priv used: Ptr<bool>
+    priv capacity: i64
+    priv count: i64
+
+    static func new() -> HashMap<K, V> {
+        unsafe {
+            return HashMap<K, V>(keys: alloc<K>(16), values: alloc<V>(16), used: alloc<bool>(16),
+                                 capacity: 16, count: 0)
+        }
+    }
+
+    mut func drop() {
+        unsafe {
+            free(self.keys)
+            free(self.values)
+            free(self.used)
+        }
+    }
+
+    # Index holding `key`, or the empty slot where it would go.
+    priv func slot(key: K) -> i64 {
+        let mask = self.capacity - 1
+        let mut index = (key.hash() & mask.to_u64()).to_i64()
+        unsafe {
+            while self.used[index] && self.keys[index] != key {
+                index = (index + 1) & mask
+            }
+        }
+        return index
+    }
+
+    mut func set(key: K, value: V) {
+        if (self.count + 1) * 4 > self.capacity * 3 { self.grow() }
+        let index = self.slot(key)
+        unsafe {
+            if !self.used[index] {
+                self.used[index] = true
+                self.keys[index] = key
+                self.count = self.count + 1
+            }
+            self.values[index] = value
+        }
+    }
+
+    func contains(key: K) -> bool {
+        let index = self.slot(key)
+        unsafe { return self.used[index] }
+    }
+
+    func get_or(key: K, fallback: V) -> V {
+        let index = self.slot(key)
+        unsafe {
+            if self.used[index] { return self.values[index] }
+        }
+        return fallback
+    }
+
+    func len() -> i64 { return self.count }
+
+    priv mut func grow() {
+        let old_keys = self.keys
+        let old_values = self.values
+        let old_used = self.used
+        let old_capacity = self.capacity
+        unsafe {
+            self.capacity = old_capacity * 2
+            self.keys = alloc<K>(self.capacity)
+            self.values = alloc<V>(self.capacity)
+            self.used = alloc<bool>(self.capacity)
+            self.count = 0
+            for index in 0..old_capacity {
+                if old_used[index] { self.set(old_keys[index], old_values[index]) }
+            }
+            free(old_keys)
+            free(old_values)
+            free(old_used)
+        }
+    }
+}
