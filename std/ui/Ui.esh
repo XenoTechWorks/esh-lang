@@ -1,0 +1,212 @@
+package std.ui
+
+# Round to the nearest integer without libm (works in freestanding builds).
+func round_to_i64(value: f64) -> i64 {
+    if value < 0.0 { return (value - 0.5).to_i64() }
+    return (value + 0.5).to_i64()
+}
+
+# Mouse and keyboard state for one frame. Backends (std.ui.window, a kernel
+# driver, a test) fill this in and hand it to Ui.begin().
+struct Input {
+    mouse_x: i64
+    mouse_y: i64
+    mouse_down: bool
+    mouse_pressed: bool
+    mouse_released: bool
+    key: i64
+    quit: bool
+
+    static func none() -> Input {
+        return Input(mouse_x: -1, mouse_y: -1, mouse_down: false, mouse_pressed: false,
+                     mouse_released: false, key: 0, quit: false)
+    }
+
+    static func click(x: i64, y: i64) -> Input {
+        return Input(mouse_x: x, mouse_y: y, mouse_down: true, mouse_pressed: true,
+                     mouse_released: false, key: 0, quit: false)
+    }
+
+    func inside(x: i64, y: i64, width: i64, height: i64) -> bool {
+        return self.mouse_x >= x && self.mouse_y >= y && self.mouse_x < x + width && self.mouse_y < y + height
+    }
+}
+
+struct Theme {
+    background: u32
+    panel: u32
+    border: u32
+    text: u32
+    muted: u32
+    widget: u32
+    hot: u32
+    active: u32
+    accent: u32
+
+    static func dark() -> Theme {
+        return Theme(background: rgb(24, 26, 33), panel: rgb(36, 39, 49), border: rgb(58, 62, 77),
+                     text: rgb(230, 232, 240), muted: rgb(150, 155, 172), widget: rgb(52, 56, 70),
+                     hot: rgb(66, 71, 89), active: rgb(84, 90, 112), accent: rgb(98, 160, 255))
+    }
+
+    static func light() -> Theme {
+        return Theme(background: rgb(236, 238, 243), panel: rgb(250, 250, 252), border: rgb(204, 208, 218),
+                     text: rgb(28, 31, 40), muted: rgb(110, 115, 130), widget: rgb(226, 229, 236),
+                     hot: rgb(214, 218, 228), active: rgb(196, 202, 216), accent: rgb(40, 110, 230))
+    }
+}
+
+# Immediate-mode UI: call widgets every frame; they draw themselves and
+# return what the user did. No retained widget tree, no allocation per frame.
+struct Ui {
+    canvas: Canvas
+    font: Font
+    theme: Theme
+    input: Input
+    scale: i64
+    priv x: i64
+    priv y: i64
+    priv column_width: i64
+    priv active_id: u64
+    priv active_held: bool
+
+    static func new(width: i64, height: i64) -> Ui {
+        return Ui(canvas: Canvas.new(width, height), font: Font.default(), theme: Theme.dark(),
+                  input: Input.none(), scale: 2, x: 16, y: 16, column_width: width - 32,
+                  active_id: 0, active_held: false)
+    }
+
+    # Start a frame: clear the canvas and reset the layout cursor.
+    mut func begin(input: Input) {
+        self.input = input
+        if !input.mouse_down { self.active_held = false }
+        if !self.active_held { self.active_id = 0 }
+        self.canvas.clear(self.theme.background)
+        self.x = 16
+        self.y = 16
+        self.column_width = self.canvas.width - 32
+    }
+
+    func line_height() -> i64 { return self.font.height * self.scale + 10 }
+    func text_width(text: str) -> i64 { return self.font.text_width(text, self.scale) }
+
+    priv func id(text: str) -> u64 {
+        return text.hash() ^ self.y.hash().wrapping_mul(31) ^ self.x.hash()
+    }
+
+    priv mut func advance(height: i64) {
+        self.y = self.y + height + 6
+    }
+
+    # A titled box; following widgets are laid out inside it.
+    mut func panel(title: str, x: i64, y: i64, width: i64, height: i64) {
+        self.canvas.fill_rect(x, y, width, height, self.theme.panel)
+        self.canvas.rect(x, y, width, height, self.theme.border)
+        self.canvas.text(&self.font, x + 12, y + 10, title, self.theme.accent, self.scale)
+        self.canvas.fill_rect(x + 1, y + 14 + self.font.height * self.scale, width - 2, 1, self.theme.border)
+        self.x = x + 12
+        self.y = y + 26 + self.font.height * self.scale
+        self.column_width = width - 24
+    }
+
+    mut func label(text: str) {
+        self.canvas.text(&self.font, self.x, self.y + 5, text, self.theme.text, self.scale)
+        self.advance(self.line_height())
+    }
+
+    mut func muted(text: str) {
+        self.canvas.text(&self.font, self.x, self.y + 5, text, self.theme.muted, self.scale)
+        self.advance(self.line_height())
+    }
+
+    # A label followed by a number, e.g. "Clicks: 3".
+    mut func value(text: str, number: i64) {
+        let end = self.canvas.text(&self.font, self.x, self.y + 5, text, self.theme.muted, self.scale)
+        self.canvas.number(&self.font, end + self.scale * 3, self.y + 5, number, self.theme.text, self.scale)
+        self.advance(self.line_height())
+    }
+
+    mut func separator() {
+        self.canvas.fill_rect(self.x, self.y + 4, self.column_width, 1, self.theme.border)
+        self.advance(8)
+    }
+
+    mut func space(height: i64) { self.advance(height) }
+
+    priv mut func interact(id: u64, x: i64, y: i64, width: i64, height: i64) -> bool {
+        let hovered = self.input.inside(x, y, width, height)
+        if hovered && self.input.mouse_pressed {
+            self.active_id = id
+            self.active_held = true
+        }
+        return hovered
+    }
+
+    # Returns true on the frame the button is clicked.
+    mut func button(text: str) -> bool {
+        let id = self.id(text)
+        let width = self.text_width(text) + 24
+        let height = self.line_height() + 4
+        let hovered = self.interact(id, self.x, self.y, width, height)
+        let mut fill = self.theme.widget
+        if hovered { fill = self.theme.hot }
+        if self.active_id == id && self.input.mouse_down { fill = self.theme.active }
+        self.canvas.fill_rect(self.x, self.y, width, height, fill)
+        self.canvas.rect(self.x, self.y, width, height, self.theme.border)
+        self.canvas.text(&self.font, self.x + 12, self.y + 7, text, self.theme.text, self.scale)
+        self.advance(height)
+        return hovered && self.input.mouse_pressed
+    }
+
+    # Returns the new checked state.
+    mut func checkbox(text: str, checked: bool) -> bool {
+        let id = self.id(text)
+        let size = self.font.height * self.scale + 6
+        let total = size + 10 + self.text_width(text)
+        let hovered = self.interact(id, self.x, self.y, total, size)
+        let mut box = self.theme.widget
+        if hovered { box = self.theme.hot }
+        self.canvas.fill_rect(self.x, self.y, size, size, box)
+        self.canvas.rect(self.x, self.y, size, size, self.theme.border)
+        let mut result = checked
+        if hovered && self.input.mouse_pressed { result = !checked }
+        if result { self.canvas.fill_rect(self.x + 5, self.y + 5, size - 10, size - 10, self.theme.accent) }
+        self.canvas.text(&self.font, self.x + size + 10, self.y + 3, text, self.theme.text, self.scale)
+        self.advance(size)
+        return result
+    }
+
+    # Drag to change; returns the new value within [low, high].
+    mut func slider(text: str, value: f64, low: f64, high: f64) -> f64 {
+        let id = self.id(text)
+        self.canvas.text(&self.font, self.x, self.y, text, self.theme.muted, self.scale)
+        self.canvas.number(&self.font, self.x + self.column_width - self.text_width("0000"), self.y,
+                           round_to_i64(value), self.theme.text, self.scale)
+        self.y = self.y + self.font.height * self.scale + 6
+        let track_height = 10
+        let width = self.column_width
+        self.interact(id, self.x, self.y - 4, width, track_height + 8)
+        let mut result = value
+        if self.active_id == id && self.input.mouse_down {
+            let t = ((self.input.mouse_x - self.x).to_f64() / width.to_f64()).clamp(0.0, 1.0)
+            result = low + (high - low) * t
+        }
+        let filled = (((result - low) / (high - low)).clamp(0.0, 1.0) * width.to_f64()).to_i64()
+        self.canvas.fill_rect(self.x, self.y, width, track_height, self.theme.widget)
+        self.canvas.fill_rect(self.x, self.y, filled, track_height, self.theme.accent)
+        self.canvas.fill_rect(self.x + filled - 4, self.y - 4, 8, track_height + 8, self.theme.text)
+        self.advance(track_height + 4)
+        return result
+    }
+
+    # A bar showing `fraction` (0..1) complete.
+    mut func progress(fraction: f64) {
+        let width = self.column_width
+        let height = 14
+        let filled = (fraction.clamp(0.0, 1.0) * width.to_f64()).to_i64()
+        self.canvas.fill_rect(self.x, self.y, width, height, self.theme.widget)
+        self.canvas.fill_rect(self.x, self.y, filled, height, self.theme.accent)
+        self.canvas.rect(self.x, self.y, width, height, self.theme.border)
+        self.advance(height)
+    }
+}

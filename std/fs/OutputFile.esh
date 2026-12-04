@@ -1,0 +1,52 @@
+package std.fs
+
+# Writing files. Hosted builds only. The file closes automatically.
+
+extern "fopen" func c_fopen(path: str, mode: str) -> Ptr<u8>
+extern "fputc" func c_fputc(byte: i32, file: Ptr<u8>) -> i32
+extern "fputs" func c_fputs(text: str, file: Ptr<u8>) -> i32
+extern "fclose" func c_fclose(file: Ptr<u8>) -> i32
+
+struct OutputFile {
+    priv handle: Ptr<u8>
+
+    static func create(path: str) -> OutputFile {
+        unsafe {
+            let handle = c_fopen(path, "wb")
+            if handle.is_null() { panic("could not create file") }
+            return OutputFile(handle: handle)
+        }
+    }
+
+    mut func drop() {
+        unsafe { c_fclose(self.handle) }
+    }
+
+    mut func byte(value: u8) {
+        unsafe { c_fputc(value.to_i32(), self.handle) }
+    }
+
+    mut func text(value: str) {
+        unsafe { c_fputs(value, self.handle) }
+    }
+
+    mut func number(value: i64) {
+        if value < 0 {
+            self.byte(45)
+            self.number(-value)
+            return
+        }
+        if value >= 10 { self.number(value / 10) }
+        self.byte((48 + value % 10).to_u8())
+    }
+
+    mut func u16_le(value: u32) {
+        self.byte((value & 0xFF).to_u8())
+        self.byte(((value >> 8) & 0xFF).to_u8())
+    }
+
+    mut func u32_le(value: u32) {
+        self.u16_le(value & 0xFFFF)
+        self.u16_le(value >> 16)
+    }
+}

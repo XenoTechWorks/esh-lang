@@ -1,0 +1,56 @@
+package std.ui.image
+
+# Save a canvas as an image file (hosted builds).
+import std.ui.Canvas
+import std.fs.OutputFile
+
+# 24-bit uncompressed BMP, readable by every image viewer.
+func save_bmp(canvas: &Canvas, path: str) {
+    let mut file = OutputFile.create(path)
+    let row_bytes = (canvas.width * 3 + 3) / 4 * 4
+    let data_size = row_bytes * canvas.height
+    file.text("BM")
+    file.u32_le((54 + data_size).to_u32())
+    file.u32_le(0)
+    file.u32_le(54)
+    file.u32_le(40)
+    file.u32_le(canvas.width.to_u32())
+    file.u32_le(canvas.height.to_u32())
+    file.u16_le(1)
+    file.u16_le(24)
+    file.u32_le(0)
+    file.u32_le(data_size.to_u32())
+    file.u32_le(2835)
+    file.u32_le(2835)
+    file.u32_le(0)
+    file.u32_le(0)
+    let mut row = canvas.height - 1
+    while row >= 0 {
+        for column in 0..canvas.width {
+            let color = canvas.get(column, row)
+            file.byte((color & 0xFF).to_u8())
+            file.byte(((color >> 8) & 0xFF).to_u8())
+            file.byte(((color >> 16) & 0xFF).to_u8())
+        }
+        for pad in 0..row_bytes - canvas.width * 3 { file.byte(0) }
+        row = row - 1
+    }
+}
+
+# Plain-text-header PPM (P6).
+func save_ppm(canvas: &Canvas, path: str) {
+    let mut file = OutputFile.create(path)
+    file.text("P6\n")
+    file.number(canvas.width)
+    file.text(" ")
+    file.number(canvas.height)
+    file.text("\n255\n")
+    for row in 0..canvas.height {
+        for column in 0..canvas.width {
+            let color = canvas.get(column, row)
+            file.byte(((color >> 16) & 0xFF).to_u8())
+            file.byte(((color >> 8) & 0xFF).to_u8())
+            file.byte((color & 0xFF).to_u8())
+        }
+    }
+}

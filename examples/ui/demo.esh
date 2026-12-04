@@ -1,0 +1,26 @@
+# Interactive std.ui demo in a real window (SDL2). Close it or press Escape.
+#   python3 bootstrap/esh.py run examples/ui/demo.esh
+import std.ui.*
+import std.ui.window.Window
+
+func main() {
+    let mut window = Window.open("ESH std.ui demo", 480, 360)
+    let mut ui = Ui.new(480, 360)
+    let mut clicks = 0
+    let mut light = false
+    let mut volume = 40.0
+    while window.poll() {
+        if light { ui.theme = Theme.light() } else { ui.theme = Theme.dark() }
+        ui.begin(window.input())
+        ui.panel("ESH std.ui demo", 12, 12, 456, 336)
+        ui.label("Immediate-mode widgets, no GC.")
+        ui.value("Clicks:", clicks)
+        if ui.button("Click me") { clicks = clicks + 1 }
+        light = ui.checkbox("Light theme", light)
+        volume = ui.slider("Volume", volume, 0.0, 100.0)
+        ui.progress(volume / 100.0)
+        ui.muted("Esc or close the window to quit")
+        window.present(&ui.canvas)
+        window.wait(16)
+    }
+}

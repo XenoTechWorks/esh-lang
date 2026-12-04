@@ -75,6 +75,10 @@ The standard library is ordinary ESH source in `std/`. It is small today:
 | `std.io` | `write_out`, `write_err`, `eprint` | hosted |
 | `std.process` | `exit`, `abort` | hosted |
 | `std.collections` | `Stack<T>`, `Queue<T>`, `HashMap<K, V>` | all (needs heap hooks when freestanding) |
+| `std.fs` | `OutputFile` (create, write bytes/text/numbers, closes on drop) | hosted |
+| `std.ui` | `Canvas`, `Font`, `Theme`, `Input`, `Ui` immediate-mode widgets | all |
+| `std.ui.window` | `Window` (SDL2): events, present a canvas | hosted, links SDL2 |
+| `std.ui.image` | `save_bmp`, `save_ppm` | hosted |
 
 Built into the compiler rather than `std`: `print`, `panic`, `List<T>`,
 `Box<T>`, `Ptr<T>`, `File.read_bytes`, and the numeric methods listed below.
@@ -317,6 +321,51 @@ free, and leaks are not detected.
   copies; kernels normally provide these.
 
 See `examples/kernel/kernel.esh` (VGA text output, `hlt` loop).
+
+## User interfaces (`std.ui`)
+
+`std.ui` is an immediate-mode GUI toolkit written in ESH. Widgets are plain
+method calls made every frame; they draw into a `Canvas` (a 32-bit ARGB pixel
+buffer) and return what the user did. There is no retained widget tree and no
+per-frame allocation.
+
+```esh
+import std.ui.*
+import std.ui.window.Window
+
+func main() {
+    let mut window = Window.open("Demo", 480, 360)
+    let mut ui = Ui.new(480, 360)
+    let mut clicks = 0
+    let mut volume = 40.0
+    while window.poll() {
+        ui.begin(window.input())
+        ui.panel("Settings", 12, 12, 456, 336)
+        ui.value("Clicks:", clicks)
+        if ui.button("Click me") { clicks = clicks + 1 }
+        volume = ui.slider("Volume", volume, 0.0, 100.0)
+        ui.progress(volume / 100.0)
+        window.present(&ui.canvas)
+        window.wait(16)
+    }
+}
+```
+
+- Widgets: `panel`, `label`, `muted`, `value`, `button`, `checkbox`,
+  `slider`, `progress`, `separator`, `space`. Themes: `Theme.dark()`,
+  `Theme.light()`, or your own `Theme(...)`.
+- Drawing: `Canvas.clear`, `pixel`, `fill_rect`, `rect`, `line`,
+  `fill_circle`, `text`, `number`, with the built-in 5×7 `Font`.
+- **Backends are separate.** `std.ui` needs only memory, so it works in a
+  freestanding kernel: wrap a linear framebuffer with
+  `Canvas.wrap(pixels, width, height)` and feed `Input` from your drivers.
+  `std.ui.window` shows a canvas in a desktop window through SDL2 (Wayland,
+  X11, Windows, macOS); `std.ui.image` saves screenshots.
+- Tests can drive widgets directly: `ui.begin(Input.click(x, y))`.
+- Not yet: text input fields, scrolling, multiple windows, TrueType fonts,
+  native platform widgets.
+
+See `examples/ui/demo.esh` (interactive) and `examples/ui/screenshot.esh`.
 
 ## Strings
 

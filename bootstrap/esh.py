@@ -275,7 +275,10 @@ class Parser:
             module.package_token = self.take()
             module.package = self.dotted()
             self.end()
-        while self.current.kind == 'import':
+        while self.current.kind == 'import' or self.at_link():
+            if self.at_link():
+                self.link(module)
+                continue
             token = self.take()
             if self.current.kind == 'string':
                 text = self.take()
@@ -336,14 +339,8 @@ class Parser:
                     self.end()
                 self.take('}')
                 module.interfaces.append(StructDecl(name, [], methods, []))
-            elif token.kind == 'name' and token.text == 'link' and self.tokens[self.pos + 1].kind == 'string':
-                self.take()
-                library_token = self.take()
-                library = json.loads(library_token.text)
-                if not re.fullmatch(r'[A-Za-z0-9_.+-]+', library):
-                    raise CompileError(library_token, 'link expects a library name like "SDL2"')
-                module.links.append(library)
-                self.end()
+            elif self.at_link():
+                self.link(module)
             elif self.accept('extern'):
                 symbol = None
                 if self.current.kind == 'string':
@@ -363,6 +360,19 @@ class Parser:
                                                  type_params=self.last_type_params))
             self.newlines()
         return module
+
+    def at_link(self):
+        return (self.current.kind == 'name' and self.current.text == 'link'
+                and self.tokens[self.pos + 1].kind == 'string')
+
+    def link(self, module):
+        self.take()
+        library_token = self.take()
+        library = json.loads(library_token.text)
+        if not re.fullmatch(r'[A-Za-z0-9_.+-]+', library):
+            raise CompileError(library_token, 'link expects a library name like "SDL2"')
+        module.links.append(library)
+        self.end()
 
     def signature(self, generic=False):
         name = self.take('name')

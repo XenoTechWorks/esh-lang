@@ -42,16 +42,21 @@ freestanding object files) through C11. Today it supports:
 - **Systems:** `extern` C functions, `export` symbols, `asm`, volatile access,
   `--freestanding` kernel builds
 - **Packages and std:** Java-style packages; `std.math`, `std.text`, `std.mem`,
-  `std.bits`, `std.io`, `std.process`, `std.collections` (`Stack`, `Queue`,
-  `HashMap`)
+  `std.bits`, `std.io`, `std.process`, `std.fs`, `std.collections` (`Stack`,
+  `Queue`, `HashMap`)
+- **UI:** `std.ui` immediate-mode widgets on a pixel canvas (works in kernels
+  too), `std.ui.window` for desktop windows via SDL2, `std.ui.image` screenshots
 
 ```sh
 python3 bootstrap/esh.py run examples/oop.esh
 python3 bootstrap/esh.py run examples/dod.esh
 python3 bootstrap/esh.py run examples/packages/app/Main.esh
 python3 bootstrap/esh.py build examples/kernel/kernel.esh --freestanding
+python3 bootstrap/esh.py run examples/ui/demo.esh     # needs SDL2
 python3 -m unittest discover -s tests -v
 ```
+
+![std.ui screenshot](docs/images/std-ui.png)
 
 Requires Python 3.10+ and a C11 compiler (GCC or Clang) for native builds. No
 third-party Python dependencies. See [bootstrap documentation](docs/bootstrap.md)

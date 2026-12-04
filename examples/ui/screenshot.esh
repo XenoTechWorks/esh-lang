@@ -1,0 +1,18 @@
+# Render one UI frame off-screen and save it as an image (no display needed).
+import std.ui.*
+import std.ui.image.save_bmp
+
+func main() {
+    let mut ui = Ui.new(420, 300)
+    ui.begin(Input.none())
+    ui.panel("ESH std.ui", 10, 10, 400, 280)
+    ui.label("Hello from esh-sharp!")
+    ui.value("Frame:", 1)
+    let dark = ui.checkbox("Dark theme", true)
+    let volume = ui.slider("Volume", 65.0, 0.0, 100.0)
+    ui.progress(volume / 100.0)
+    if ui.button("Click me") { print("clicked") }
+    ui.muted("abc xyz 0123456789 !?#")
+    save_bmp(&ui.canvas, "ui-screenshot.bmp")
+    print(dark)
+}

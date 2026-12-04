@@ -1,0 +1,120 @@
+package std.ui.window
+
+# A desktop window that shows a Canvas, using SDL2. Hosted builds only.
+link "SDL2"
+
+import std.ui.*
+
+extern "SDL_Init" func sdl_init(flags: u32) -> i32
+extern "SDL_Quit" func sdl_quit()
+extern "SDL_GetError" func sdl_get_error() -> str
+extern "SDL_CreateWindow" func sdl_create_window(title: str, x: i32, y: i32, width: i32, height: i32, flags: u32) -> Ptr<u8>
+extern "SDL_DestroyWindow" func sdl_destroy_window(window: Ptr<u8>)
+extern "SDL_CreateRenderer" func sdl_create_renderer(window: Ptr<u8>, index: i32, flags: u32) -> Ptr<u8>
+extern "SDL_DestroyRenderer" func sdl_destroy_renderer(renderer: Ptr<u8>)
+extern "SDL_CreateTexture" func sdl_create_texture(renderer: Ptr<u8>, format: u32, access: i32, width: i32, height: i32) -> Ptr<u8>
+extern "SDL_DestroyTexture" func sdl_destroy_texture(texture: Ptr<u8>)
+extern "SDL_UpdateTexture" func sdl_update_texture(texture: Ptr<u8>, rect: Ptr<u8>, pixels: Ptr<u32>, pitch: i32) -> i32
+extern "SDL_RenderCopy" func sdl_render_copy(renderer: Ptr<u8>, texture: Ptr<u8>, source: Ptr<u8>, destination: Ptr<u8>) -> i32
+extern "SDL_RenderPresent" func sdl_render_present(renderer: Ptr<u8>)
+extern "SDL_PollEvent" func sdl_poll_event(event: Ptr<u8>) -> i32
+extern "SDL_Delay" func sdl_delay(milliseconds: u32)
+
+const SDL_INIT_VIDEO: u32 = 0x20
+const WINDOW_CENTERED: i32 = 0x2FFF0000
+const PIXELFORMAT_ARGB8888: u32 = 0x16362004
+const TEXTURE_STREAMING: i32 = 1
+const EVENT_QUIT: u32 = 0x100
+const EVENT_KEY_DOWN: u32 = 0x300
+const EVENT_MOUSE_MOTION: u32 = 0x400
+const EVENT_MOUSE_DOWN: u32 = 0x401
+const EVENT_MOUSE_UP: u32 = 0x402
+const KEY_ESCAPE: i64 = 27
+
+struct Window {
+    width: i64
+    height: i64
+    priv window: Ptr<u8>
+    priv renderer: Ptr<u8>
+    priv texture: Ptr<u8>
+    priv event: Ptr<u8>
+    priv state: Input
+
+    static func open(title: str, width: i64, height: i64) -> Window {
+        unsafe {
+            if sdl_init(SDL_INIT_VIDEO) != 0 { panic(sdl_get_error()) }
+            let window = sdl_create_window(title, WINDOW_CENTERED, WINDOW_CENTERED, width.to_i32(), height.to_i32(), 0)
+            if window.is_null() { panic(sdl_get_error()) }
+            let renderer = sdl_create_renderer(window, -1, 0)
+            if renderer.is_null() { panic(sdl_get_error()) }
+            let texture = sdl_create_texture(renderer, PIXELFORMAT_ARGB8888, TEXTURE_STREAMING, width.to_i32(), height.to_i32())
+            if texture.is_null() { panic(sdl_get_error()) }
+            return Window(width: width, height: height, window: window, renderer: renderer,
+                          texture: texture, event: alloc<u8>(64), state: Input.none())
+        }
+    }
+
+    mut func drop() {
+        unsafe {
+            free(self.event)
+            sdl_destroy_texture(self.texture)
+            sdl_destroy_renderer(self.renderer)
+            sdl_destroy_window(self.window)
+            sdl_quit()
+        }
+    }
+
+    priv func event_u32(offset: i64) -> u32 {
+        unsafe { return from_address<u32>(self.event.offset(offset).address())[0] }
+    }
+
+    priv func event_i32(offset: i64) -> i64 {
+        unsafe { return from_address<i32>(self.event.offset(offset).address())[0].to_i64() }
+    }
+
+    # Process pending events. Returns false once the window should close
+    # (close button or Escape).
+    mut func poll() -> bool {
+        self.state.mouse_pressed = false
+        self.state.mouse_released = false
+        self.state.key = 0
+        unsafe {
+            while sdl_poll_event(self.event) != 0 {
+                let kind = self.event_u32(0)
+                if kind == EVENT_QUIT { self.state.quit = true }
+                if kind == EVENT_KEY_DOWN {
+                    self.state.key = self.event_i32(20)
+                    if self.state.key == KEY_ESCAPE { self.state.quit = true }
+                }
+                if kind == EVENT_MOUSE_MOTION || kind == EVENT_MOUSE_DOWN || kind == EVENT_MOUSE_UP {
+                    self.state.mouse_x = self.event_i32(20)
+                    self.state.mouse_y = self.event_i32(24)
+                }
+                if kind == EVENT_MOUSE_DOWN {
+                    self.state.mouse_down = true
+                    self.state.mouse_pressed = true
+                }
+                if kind == EVENT_MOUSE_UP {
+                    self.state.mouse_down = false
+                    self.state.mouse_released = true
+                }
+            }
+        }
+        return !self.state.quit
+    }
+
+    func input() -> Input { return self.state }
+
+    mut func present(canvas: &Canvas) {
+        unsafe {
+            sdl_update_texture(self.texture, null<u8>(), canvas.pixels, (canvas.width * 4).to_i32())
+            sdl_render_copy(self.renderer, self.texture, null<u8>(), null<u8>())
+            sdl_render_present(self.renderer)
+        }
+    }
+
+    # Sleep to cap the frame rate (16 ms ≈ 60 fps).
+    func wait(milliseconds: i64) {
+        unsafe { sdl_delay(milliseconds.to_u32()) }
+    }
+}

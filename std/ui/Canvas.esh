@@ -1,0 +1,145 @@
+package std.ui
+
+# Pack an opaque color as 0xAARRGGBB.
+func rgb(red: i64, green: i64, blue: i64) -> u32 {
+    return 0xFF000000 | (red.clamp(0, 255).to_u32() << 16) | (green.clamp(0, 255).to_u32() << 8) | blue.clamp(0, 255).to_u32()
+}
+
+# A 32-bit ARGB pixel buffer. Owns its memory unless it wraps an existing
+# framebuffer (for example a kernel's linear framebuffer).
+struct Canvas {
+    pixels: Ptr<u32>
+    width: i64
+    height: i64
+    priv owns: bool
+
+    static func new(width: i64, height: i64) -> Canvas {
+        if width <= 0 || height <= 0 { panic("canvas size must be positive") }
+        unsafe { return Canvas(pixels: alloc<u32>(width * height), width: width, height: height, owns: true) }
+    }
+
+    # Draw directly into memory you manage; it is never freed by the canvas.
+    static func wrap(pixels: Ptr<u32>, width: i64, height: i64) -> Canvas {
+        return Canvas(pixels: pixels, width: width, height: height, owns: false)
+    }
+
+    mut func drop() {
+        if self.owns { unsafe { free(self.pixels) } }
+    }
+
+    mut func clear(color: u32) {
+        unsafe {
+            for index in 0..self.width * self.height { self.pixels[index] = color }
+        }
+    }
+
+    func get(x: i64, y: i64) -> u32 {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height { return 0 }
+        unsafe { return self.pixels[y * self.width + x] }
+    }
+
+    mut func pixel(x: i64, y: i64, color: u32) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height { return }
+        unsafe { self.pixels[y * self.width + x] = color }
+    }
+
+    mut func fill_rect(x: i64, y: i64, width: i64, height: i64, color: u32) {
+        let left = x.max(0)
+        let top = y.max(0)
+        let right = (x + width).min(self.width)
+        let bottom = (y + height).min(self.height)
+        unsafe {
+            for row in top..bottom {
+                let start = row * self.width
+                for column in left..right { self.pixels[start + column] = color }
+            }
+        }
+    }
+
+    mut func rect(x: i64, y: i64, width: i64, height: i64, color: u32) {
+        self.fill_rect(x, y, width, 1, color)
+        self.fill_rect(x, y + height - 1, width, 1, color)
+        self.fill_rect(x, y, 1, height, color)
+        self.fill_rect(x + width - 1, y, 1, height, color)
+    }
+
+    mut func line(x0: i64, y0: i64, x1: i64, y1: i64, color: u32) {
+        let dx = (x1 - x0).abs()
+        let dy = -(y1 - y0).abs()
+        let mut step_x = 1
+        if x0 > x1 { step_x = -1 }
+        let mut step_y = 1
+        if y0 > y1 { step_y = -1 }
+        let mut error = dx + dy
+        let mut x = x0
+        let mut y = y0
+        while true {
+            self.pixel(x, y, color)
+            if x == x1 && y == y1 { break }
+            let doubled = error * 2
+            if doubled >= dy {
+                error = error + dy
+                x = x + step_x
+            }
+            if doubled <= dx {
+                error = error + dx
+                y = y + step_y
+            }
+        }
+    }
+
+    mut func fill_circle(center_x: i64, center_y: i64, radius: i64, color: u32) {
+        for dy in -radius..radius + 1 {
+            for dx in -radius..radius + 1 {
+                if dx * dx + dy * dy <= radius * radius { self.pixel(center_x + dx, center_y + dy, color) }
+            }
+        }
+    }
+
+    # Draw one ASCII glyph; returns the x where the next glyph starts.
+    mut func glyph(font: &Font, x: i64, y: i64, byte: i64, color: u32, scale: i64) -> i64 {
+        let bits = font.glyph(byte)
+        let one: u64 = 1
+        for row in 0..font.height {
+            for column in 0..font.width {
+                if (bits & (one << (row * font.width + column).to_u64())) != 0 {
+                    self.fill_rect(x + column * scale, y + row * scale, scale, scale, color)
+                }
+            }
+        }
+        return x + (font.width + 1) * scale
+    }
+
+    # Draw text with the bitmap font; returns the x after the last glyph.
+    mut func text(font: &Font, x: i64, y: i64, text: str, color: u32, scale: i64) -> i64 {
+        let mut pen = x
+        for index in 0..text.len() {
+            pen = self.glyph(font, pen, y, text[index], color, scale)
+        }
+        return pen
+    }
+
+    # Draw an integer without allocating a string.
+    mut func number(font: &Font, x: i64, y: i64, value: i64, color: u32, scale: i64) -> i64 {
+        let mut digits: [i64; 20] = [0; 20]
+        let mut count = 0
+        let mut rest = value.abs()
+        if rest == 0 {
+            digits[0] = 0
+            count = 1
+        }
+        while rest > 0 {
+            digits[count] = rest % 10
+            rest = rest / 10
+            count = count + 1
+        }
+        let mut pen = x
+        if value < 0 { pen = self.glyph(font, pen, y, 45, color, scale) }
+        let mut index = count - 1
+        while index >= 0 {
+            pen = self.glyph(font, pen, y, 48 + digits[index], color, scale)
+            index = index - 1
+        }
+        return pen
+    }
+}

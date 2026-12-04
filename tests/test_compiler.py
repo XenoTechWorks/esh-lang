@@ -926,6 +926,83 @@ func main() {
             self.assertEqual(result.stdout, '32\nfalse\n249001\n500\n0\n19\ntop\n')
             self.assertIn('queue is empty', result.stderr)
 
+    def test_std_ui_widgets_and_screenshot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'ui_test.esh'
+            source.write_text('''import std.ui.*
+import std.ui.image.*
+func main() {
+    let mut ui = Ui.new(300, 200)
+    ui.begin(Input.none())
+    print(ui.button("Go"))
+    ui.begin(Input.click(20, 20))
+    print(ui.button("Go"))
+    ui.begin(Input.click(20, 20))
+    print(ui.checkbox("Check", false))
+    ui.begin(Input.click(16 + 134, 40))
+    let value = ui.slider("Level", 0.0, 0.0, 100.0)
+    print(value > 45.0 && value < 55.0)
+    print(ui.canvas.get(0, 0) == ui.theme.background)
+    ui.canvas.fill_rect(5, 5, 2, 2, rgb(255, 0, 0))
+    print(ui.canvas.get(6, 6) == 0xFFFF0000)
+    save_bmp(&ui.canvas, "shot.bmp")
+    save_ppm(&ui.canvas, "shot.ppm")
+}
+''')
+            result = subprocess.run([sys.executable, str(ROOT / 'bootstrap/esh.py'), 'run', str(source)],
+                                    capture_output=True, text=True, timeout=60, cwd=temp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'false\ntrue\ntrue\ntrue\ntrue\ntrue\n')
+            bmp = (Path(temp) / 'shot.bmp').read_bytes()
+            self.assertEqual(bmp[:2], b'BM')
+            self.assertEqual(int.from_bytes(bmp[18:22], 'little'), 300)
+            self.assertEqual(len(bmp), 54 + 300 * 3 * 200)
+            self.assertTrue((Path(temp) / 'shot.ppm').read_bytes().startswith(b'P6\n300 200\n255\n'))
+
+    def test_std_ui_freestanding(self):
+        code = compile_source('''import std.ui.*
+export func esh_alloc_bytes(size: usize) -> Ptr<u8> { return null<u8>() }
+export func esh_realloc_bytes(memory: Ptr<u8>, size: usize) -> Ptr<u8> { return null<u8>() }
+export func esh_free_bytes(memory: Ptr<u8>) {}
+export func draw(framebuffer: Ptr<u32>) {
+    let mut canvas = Canvas.wrap(framebuffer, 640, 480)
+    let font = Font.default()
+    canvas.clear(rgb(0, 0, 64))
+    canvas.text(&font, 10, 10, "kernel ui", rgb(255, 255, 255), 2)
+}''', freestanding=True)
+        with tempfile.TemporaryDirectory() as temp:
+            cfile = Path(temp) / 'ui.c'
+            cfile.write_text(code)
+            built = subprocess.run(['cc', '-std=c11', '-ffreestanding', '-nostdlib', '-c', str(cfile),
+                                    '-o', str(Path(temp) / 'ui.o')], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+
+    @unittest.skipUnless(subprocess.run(['pkg-config', '--exists', 'sdl2'], capture_output=True).returncode == 0
+                         if shutil.which('pkg-config') else False, 'SDL2 not installed')
+    def test_std_ui_window_headless(self):
+        self.assertEqual(self.call('check', ROOT / 'examples/ui/demo.esh').returncode, 0)
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'window_test.esh'
+            source.write_text('''import std.ui.*
+import std.ui.window.Window
+func main() {
+    let mut window = Window.open("test", 160, 120)
+    let mut ui = Ui.new(160, 120)
+    for frame in 0..3 {
+        window.poll()
+        ui.begin(window.input())
+        ui.label("hi")
+        window.present(&ui.canvas)
+    }
+    print("ok")
+}
+''')
+            env = dict(__import__('os').environ, SDL_VIDEODRIVER='dummy')
+            result = subprocess.run([sys.executable, str(ROOT / 'bootstrap/esh.py'), 'run', str(source)],
+                                    capture_output=True, text=True, timeout=60, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'ok\n')
+
     def test_freestanding_kernel_example(self):
         if not shutil.which('cc'):
             return
