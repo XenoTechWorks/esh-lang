@@ -48,6 +48,7 @@ freestanding object files) through C11. Today it supports:
   too), `std.ui.window` for desktop windows via SDL2, `std.ui.image` screenshots
 
 ```sh
+git clone https://github.com/XenoTechWorks/esh-lang && cd esh-lang
 ./install.sh                      # Windows: .\install.ps1
 esh new hello && cd hello
 esh run                           # also: esh check, esh build --release, esh test

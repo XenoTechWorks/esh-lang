@@ -10,14 +10,20 @@ SDL2 is only needed for `std.ui.window`.
 ## Install
 
 ```sh
-# Linux / macOS, from a checkout of this repository
+git clone https://github.com/XenoTechWorks/esh-lang
+cd esh-lang
+
+# Linux / macOS
 ./install.sh                    # links ~/.esh/bin/esh to this checkout
 export PATH="$HOME/.esh/bin:$PATH"
 
-# Windows (PowerShell), from a checkout
+# Windows (PowerShell)
 .\install.ps1                   # adds <checkout>\bin to your user PATH
 ```
 
+Or install without keeping a checkout yourself:
+`ESH_REPO=https://github.com/XenoTechWorks/esh-lang sh install.sh` (uses
+`ESH_CHANNEL=nightly` by default; set `ESH_CHANNEL=v0.1.0` for the release).
 Set `ESH_REPO=<git url>` (and optionally `ESH_CHANNEL=stable|nightly`) to
 clone a fresh toolchain into `~/.esh/toolchain` instead. Run `esh doctor` to
 confirm everything is in place.
