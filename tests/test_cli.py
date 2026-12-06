@@ -10,9 +10,17 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'cli' / 'esh_cli.py'
 
 
-def esh(*args, cwd):
-    return subprocess.run([sys.executable, str(CLI), *map(str, args)], cwd=cwd,
+def esh(*args, cwd, home=None):
+    env = dict(__import__('os').environ)
+    if home is not None:
+        env['ESH_HOME'] = str(home)
+    return subprocess.run([sys.executable, str(CLI), *map(str, args)], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=120)
+
+
+def git(*args, cwd):
+    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', *args],
+                   cwd=cwd, check=True, capture_output=True)
 
 
 @unittest.skipUnless(shutil.which('cc') or shutil.which('clang') or shutil.which('gcc'), 'needs a C compiler')
@@ -74,6 +82,40 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'Hello from shapes!\n')
         self.assertEqual(esh('check', project / 'src' / 'main.esh', cwd=self.dir).returncode, 0)
+
+    @unittest.skipUnless(shutil.which('git'), 'needs git')
+    def test_git_dependencies_and_lock(self):
+        home = self.dir / 'home'
+        esh('new', 'shapes', '--lib', cwd=self.dir)
+        library = self.dir / 'shapes'
+        source = library / 'src' / 'shapes' / 'shapes.esh'
+        git('init', '-q', cwd=library)
+        git('add', '-A', cwd=library)
+        git('commit', '-qm', 'one', cwd=library)
+        git('tag', 'v1.0', cwd=library)
+        source.write_text(source.read_text().replace('Hello from', 'Hi from'))
+        git('commit', '-qam', 'two', cwd=library)
+
+        esh('new', 'app', cwd=self.dir)
+        project = self.dir / 'app'
+        (project / 'src' / 'main.esh').write_text('import shapes.greeting\nfunc main() { print(greeting()) }\n')
+        url = library.as_uri()
+        added = esh('add', 'shapes', 'github:nobody/x', cwd=project, home=home)
+        self.assertNotEqual(added.returncode, 0)
+        self.assertNotIn('shapes', (project / 'esh.toml').read_text().split('[dependencies]')[1].split('#')[0])
+
+        manifest = project / 'esh.toml'
+        manifest.write_text(manifest.read_text().replace(
+            '[dependencies]', f'[dependencies]\nshapes = {{ git = "{url}", tag = "v1.0" }}'))
+        pinned = esh('run', cwd=project, home=home)
+        self.assertEqual(pinned.stdout, 'Hello from shapes!\n', pinned.stderr)
+        lock = (project / 'esh.lock').read_text()
+        self.assertIn('ref = "v1.0"', lock)
+
+        manifest.write_text(manifest.read_text().replace(', tag = "v1.0"', ''))
+        latest = esh('run', cwd=project, home=home)
+        self.assertEqual(latest.stdout, 'Hi from shapes!\n', latest.stderr)
+        self.assertEqual(esh('fetch', '--update', cwd=project, home=home).returncode, 0)
 
     def test_templates_and_single_files(self):
         self.assertEqual(esh('new', 'desk', '--gui', cwd=self.dir).returncode, 0)

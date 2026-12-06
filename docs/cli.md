@@ -32,6 +32,8 @@ confirm everything is in place.
 | `esh build [--release] [file.esh]` | Build into `target/debug` or `target/release` |
 | `esh run [--release] [file.esh] [-- args]` | Build and run |
 | `esh test [filter]` | Build and run `tests/*.esh`; compare stdout with `tests/<name>.out` |
+| `esh add <name> <source>` | Add a dependency (`../path`, `github:owner/repo@v1.0`) |
+| `esh fetch [--update]` | Download git dependencies; `--update` moves them to the newest matching commit |
 | `esh clean` | Remove `target/` |
 | `esh emit-c [file.esh]` | Print the generated C |
 | `esh std` | List standard library packages |
@@ -68,7 +70,10 @@ links = []              # extra libraries, e.g. ["m"]
 paths = []              # extra package roots inside the project
 
 [dependencies]
-shapes = "../shapes"    # local path dependencies (a registry comes later)
+shapes = "../shapes"                            # local path
+geometry = "github:owner/geometry@v1.2"         # GitHub at a tag, branch, or commit
+widgets = "github:owner/widgets"                # GitHub default branch
+mathx = { git = "https://gitlab.com/o/mathx.git", branch = "main" }   # any git host
 ```
 
 - `src/` is the package root: package `geometry.shapes` lives in
@@ -78,6 +83,29 @@ shapes = "../shapes"    # local path dependencies (a registry comes later)
 - **Profiles:** debug builds use `-O0 -g`; `--release` uses `-O2`.
 - Libraries requested by packages with `link "SDL2"` are linked
   automatically.
+
+## Dependencies from GitHub
+
+There is no central package registry; **a GitHub repository is a package**.
+Any repository with an `esh.toml` and a `src/` directory (usually a `lib`
+project) can be used:
+
+```sh
+esh add geometry github:owner/geometry@v1.2
+esh run          # fetches automatically on first use
+```
+
+- Repositories are cloned once into `~/.esh/git/` (override with
+  `ESH_HOME`) and shared between projects.
+- `esh.lock` records the exact commit of every git dependency. Commit it, so
+  everyone builds the same code; builds work offline once fetched.
+- `esh fetch --update` moves dependencies to the newest commit matching their
+  tag/branch and rewrites the lock file.
+- Private repositories work with your normal git credentials (SSH keys or a
+  credential helper). Use `{ git = "git@github.com:owner/repo.git" }` for SSH.
+- To publish a library: push it to GitHub and tag releases (`git tag v1.0 &&
+  git push --tags`). Others depend on `github:you/library@v1.0`.
+- Dependencies of dependencies are fetched too.
 
 ## Updating
 
@@ -93,6 +121,6 @@ anything.
 
 ## Not yet
 
-A package registry, `esh fmt`, `esh doc`, an LSP, cross-compilation targets,
+A central package registry (GitHub repositories serve this role for now), `esh fmt`, `esh doc`, an LSP, cross-compilation targets,
 and prebuilt binaries are planned. The tool is written in Python today, like
 the stage-zero compiler, and will move to ESH with it.
