@@ -15,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 
+__version__ = '0.1.0'
+
 # The directory that contains `std/`; package std.math lives in LIBRARY_ROOT/std/math.
 LIBRARY_ROOT = Path(__file__).resolve().parent.parent
 
@@ -878,10 +880,12 @@ class ConstInfo:
 
 
 class Compiler:
-    def __init__(self, modules, root, freestanding=False):
+    def __init__(self, modules, root, freestanding=False, library=False):
         self.modules = modules
         self.root = root
         self.freestanding = freestanding
+        # Libraries are checked without requiring func main().
+        self.library = library
         self.types = {}            # qualified name -> ('struct'|'enum'|'interface', info)
         self.values = {}           # qualified name -> ('func'|'const', info)
         self.package_types = {}    # package -> {simple name: qualified name}
@@ -2658,7 +2662,7 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             self.expect(value, info.typ)
 
         main_name = qualify(self.root.package, 'main')
-        if not self.freestanding:
+        if not self.freestanding and not self.library:
             entry = self.values.get(main_name)
             if entry is None or entry[0] != 'func':
                 raise CompileError(Token('eof', '', 1, 1), 'program requires func main()')
@@ -2740,7 +2744,7 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
         parts = ([runtime] + list(self.helpers.values()) + enum_definitions + type_definitions +
                  list_definitions + interface_definitions + externs + declarations + thunks + definitions)
         program = '\n'.join(part for part in parts if part)
-        if not self.freestanding:
+        if not self.freestanding and not self.library:
             program += f'\nint main(void) {{ {self.values[main_name][1].cname}(); return 0; }}'
         return program + '\n'
 
@@ -2906,11 +2910,11 @@ def compile_source(source: str, freestanding: bool = False, roots=()) -> str:
     return Compiler(loader.modules, root, freestanding).compile()
 
 
-def build_program(path: Path, freestanding: bool = False, roots=()):
+def build_program(path: Path, freestanding: bool = False, roots=(), library: bool = False):
     """Compile a root file plus its imports; return (C code, libraries to link)."""
     loader = Loader(roots)
     root = loader.load_root(path)
-    compiler = Compiler(loader.modules, root, freestanding)
+    compiler = Compiler(loader.modules, root, freestanding, library)
     return compiler.compile(), compiler.links
 
 
@@ -2920,6 +2924,7 @@ def compile_path(path: Path, freestanding: bool = False, roots=()) -> str:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='ESH stage-zero native compiler')
+    parser.add_argument('--version', action='version', version=f'esh {__version__}')
     parser.add_argument('command', choices=['check', 'emit-c', 'build', 'run'])
     parser.add_argument('source', type=Path)
     parser.add_argument('-o', '--output', type=Path)

@@ -1,0 +1,3 @@
+package std.collections
+
+# Generic containers: Stack<T>, Queue<T>, and HashMap<K, V>.

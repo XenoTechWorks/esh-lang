@@ -48,6 +48,16 @@ freestanding object files) through C11. Today it supports:
   too), `std.ui.window` for desktop windows via SDL2, `std.ui.image` screenshots
 
 ```sh
+./install.sh                      # Windows: .\install.ps1
+esh new hello && cd hello
+esh run                           # also: esh check, esh build --release, esh test
+esh update                        # update compiler + std
+```
+
+The `esh` command works like Cargo; see [docs/cli.md](docs/cli.md). The
+examples can also be run directly with the compiler:
+
+```sh
 python3 bootstrap/esh.py run examples/oop.esh
 python3 bootstrap/esh.py run examples/dod.esh
 python3 bootstrap/esh.py run examples/packages/app/Main.esh

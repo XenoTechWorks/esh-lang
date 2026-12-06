@@ -1,0 +1,15 @@
+#!/bin/sh
+# ʃ# toolchain launcher (Linux, macOS, BSD).
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+if [ -L "$0" ]; then
+    target=$(readlink "$0")
+    case "$target" in /*) ;; *) target="$here/$target" ;; esac
+    here=$(CDPATH= cd -- "$(dirname -- "$target")" && pwd -P)
+fi
+for python in python3 python; do
+    if command -v "$python" >/dev/null 2>&1; then
+        exec "$python" "$here/../cli/esh_cli.py" "$@"
+    fi
+done
+echo "esh: Python 3.10+ is required (python3 not found)" >&2
+exit 1
