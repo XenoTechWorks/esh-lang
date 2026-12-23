@@ -258,6 +258,21 @@ count.set(count.get() + 5)
 let other = move count         # count can no longer be used
 ```
 
+Moves work inside `if`, `match`, and loops. After branches rejoin, a value
+moved on every path is gone, and one moved on only some paths "may have been
+moved": using it is an error, and it is freed at the end of its block only if
+it was not moved (a hidden drop flag decides at run time). Inside a loop, a
+value from outside the loop may only be moved on a path that leaves the loop
+(`break` or `return`); otherwise the next iteration could use it again.
+
+```esh
+let items = List<i64>()
+if done { archive(move items) }     # items is freed here only if not archived
+for i in 0..10 {
+    if i == 3 { archive(move other); break }   # fine: the loop ends
+}
+```
+
 **Owning structs and `drop()`.** A struct that contains a `List`, `Box`, or
 another owning struct is itself owning: it moves instead of copying and its
 fields are freed when it goes away. A struct can also define a destructor:

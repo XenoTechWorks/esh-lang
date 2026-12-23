@@ -17,6 +17,9 @@
 - `install.sh` adds `esh` to PATH for Bash, Zsh, Fish and POSIX shells
 
 **Language**
+- `move` works inside `if`, `match`, and loops: values moved on some paths are
+  tracked as "may have been moved" and freed through drop flags; a loop may
+  only move an outside value on a path that leaves the loop
 - Borrow checking for views, like Rust's lifetimes: a `str` taken from an
   owned value (and any struct, list or Box holding one) cannot outlive its owner
   or be used after the owner is moved or changed; checked per field, with

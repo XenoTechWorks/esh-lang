@@ -299,7 +299,7 @@ pub struct Compiler {
     pub counter: usize,
     pub prelude: Vec<String>,
     pub moved: HashSet<String>,
-    pub moves_allowed: bool,
+    pub moves: crate::moves::MoveTracker,
     pub unsafe_depth: usize,
     pub module: ModRef,
     pub current_struct: Option<String>,
@@ -429,7 +429,7 @@ impl Compiler {
             counter: 0,
             prelude: Vec::new(),
             moved: HashSet::new(),
-            moves_allowed: true,
+            moves: crate::moves::MoveTracker::default(),
             unsafe_depth: 0,
             current_struct: None,
             type_subst: HashMap::new(),
@@ -926,6 +926,10 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
             Some(binding) if self.moved.contains(&binding.2) => {
                 fail(token, format!("owned value {} was already moved", repr(&token.text)))
             }
+            Some(binding) if self.moves.maybe.contains(&binding.2) => fail(
+                token,
+                format!("owned value {} may have been moved: it is moved on some path before this point", repr(&token.text)),
+            ),
             Some(binding) => Ok(binding),
         }
     }
@@ -1347,9 +1351,6 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                 fail(token, format!("unknown variable {}", repr(&token.text)))
             }
             Expr::Move(token, child) => {
-                if !self.moves_allowed {
-                    return fail(token, "moves inside control flow are not implemented yet");
-                }
                 let child_token = match child.as_ref() {
                     Expr::Name(t) => t,
                     _ => return fail(token, "move requires a named owned value"),
@@ -1363,7 +1364,7 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                 }
                 self.note_use(&name, child_token);
                 self.note_move(&name, token);
-                self.moved.insert(name.clone());
+                self.record_move(&name, token);
                 Ok((typ, name))
             }
             Expr::Borrow(token, child) => {

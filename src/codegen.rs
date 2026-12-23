@@ -24,10 +24,8 @@ impl Compiler {
                 if cname == "(*esh_self)" {
                     continue; // methods borrow self; the owner drops it
                 }
-                if let Some(code) = self.drop_code(typ, cname) {
-                    if !self.moved.contains(cname) {
-                        lines.push(code);
-                    }
+                if let Some(code) = self.guarded_drop(typ, cname) {
+                    lines.push(code);
                 }
             }
         }
@@ -35,8 +33,6 @@ impl Compiler {
     }
 
     pub fn nested(&mut self, nodes: &[Stmt], result: &str, is_loop: bool) -> CResult<(String, bool)> {
-        let moves_allowed = self.moves_allowed;
-        self.moves_allowed = false;
         if is_loop {
             self.loops.push(self.scopes.len());
         }
@@ -44,7 +40,6 @@ impl Compiler {
         if is_loop {
             self.loops.pop();
         }
-        self.moves_allowed = moves_allowed;
         outcome
     }
 
@@ -85,16 +80,24 @@ impl Compiler {
         if let Some((owner, mutable)) = self_binding {
             self.scopes.last_mut().unwrap().insert("self".into(), (owner, mutable, "(*esh_self)".into()));
         }
+        let mut lines: Vec<String> = Vec::new();
         if let Some(parameters) = parameters {
             for (token, typ) in parameters {
-                self.bind(token, typ, false)?;
+                let cname = self.bind(token, typ, false)?;
+                if self.is_owned(typ) {
+                    lines.push(format!("bool {} = true;", crate::moves::flag_name(&cname)));
+                }
             }
         }
-        let mut lines: Vec<String> = Vec::new();
         let mut returns = false;
+        // The block cannot fall through (return, break, or continue on every path).
+        let mut diverges = false;
         for node in nodes {
             if returns {
                 return fail(node.token(), "unreachable statement after return");
+            }
+            if diverges {
+                return fail(node.token(), "unreachable statement after break or continue");
             }
             self.prelude = Vec::new();
             let start = lines.len();
@@ -120,6 +123,9 @@ impl Compiler {
                     self.note_flow(&cname, origins);
                     let ctype = self.c_type(&typ);
                     lines.push(format!("{} {} = {};", ctype, cname, code));
+                    if self.is_owned(&typ) {
+                        lines.push(format!("bool {} = true;", crate::moves::flag_name(&cname)));
+                    }
                 }
                 Stmt::Assign { .. } => {
                     let line = self.assignment(node)?;
@@ -167,6 +173,7 @@ impl Compiler {
                     }
                     lines.push(format!("return {};", code));
                     returns = true;
+                    diverges = true;
                 }
                 Stmt::Break(token) | Stmt::Continue(token) => {
                     let keyword = if matches!(node, Stmt::Break(_)) { "break" } else { "continue" };
@@ -174,6 +181,12 @@ impl Compiler {
                         Some(&start) => start,
                         None => return fail(token, format!("{} outside of a loop", keyword)),
                     };
+                    if keyword == "break" {
+                        self.note_break();
+                    } else {
+                        self.check_back_edge()?;
+                    }
+                    diverges = true;
                     let drops = self.drop_scopes(loop_start);
                     lines.extend(drops);
                     lines.push(format!("{};", keyword));
@@ -184,6 +197,7 @@ impl Compiler {
                     self.unsafe_depth -= 1;
                     let (body, body_returns) = outcome?;
                     returns = body_returns;
+                    diverges = self.moves.diverged;
                     self.prelude = Vec::new();
                     lines.push(format!("{{\n{}\n}}", body));
                 }
@@ -191,15 +205,31 @@ impl Compiler {
                     let (typ, condition) = self.expression(condition)?;
                     self.require(token, &typ, "bool")?;
                     let condition_steps = std::mem::take(&mut self.prelude);
+                    let before = self.move_state();
                     let (yes_code, yes_returns) = self.nested(yes, result, false)?;
+                    let mut rejoin = Vec::new();
+                    if !self.moves.diverged {
+                        rejoin.push(self.move_state());
+                    }
+                    self.set_move_state(before.clone());
                     self.prelude = condition_steps;
                     lines.push(format!("if ({}) {{\n{}\n}}", condition, yes_code));
                     if !no.is_empty() {
                         let saved = std::mem::take(&mut self.prelude);
                         let (no_code, no_returns) = self.nested(no, result, false)?;
+                        if !self.moves.diverged {
+                            rejoin.push(self.move_state());
+                        }
                         self.prelude = saved;
                         lines.push(format!("else {{\n{}\n}}", no_code));
                         returns = yes_returns && no_returns;
+                    } else {
+                        rejoin.push(before);
+                    }
+                    if rejoin.is_empty() {
+                        diverges = true;
+                    } else {
+                        self.set_move_state(crate::moves::merge(&rejoin));
                     }
                 }
                 Stmt::While { token, condition, body } => {
@@ -207,7 +237,17 @@ impl Compiler {
                     let (typ, condition) = self.expression(condition)?;
                     self.require(token, &typ, "bool")?;
                     let condition_steps = std::mem::take(&mut self.prelude);
-                    let (body_code, _) = self.nested(body, result, true)?;
+                    let after_condition = self.move_state();
+                    self.enter_loop();
+                    let body = self.nested(body, result, true);
+                    let body = body.and_then(|outcome| {
+                        if !self.moves.diverged {
+                            self.check_back_edge()?;
+                        }
+                        Ok(outcome)
+                    });
+                    self.exit_loop(after_condition);
+                    let (body_code, _) = body?;
                     if let (Some(bc), Some(start)) = (self.bc.as_mut(), loop_start) {
                         bc.end_loop(start);
                     }
@@ -227,6 +267,7 @@ impl Compiler {
                     let (line, match_returns) = self.match_stmt(node, result)?;
                     lines.push(line);
                     returns = match_returns;
+                    diverges = self.moves.diverged;
                 }
                 Stmt::Expr { token, value: expr } => {
                     if let Expr::Call { token: call_token, args, .. } = expr {
@@ -277,11 +318,12 @@ impl Compiler {
             let prelude = std::mem::take(&mut self.prelude);
             lines.splice(start..start, prelude);
         }
-        if !returns {
+        if !returns && !diverges {
             let from = self.scopes.len() - 1;
             let drops = self.drop_scopes(from);
             lines.extend(drops);
         }
+        self.moves.diverged = returns || diverges;
         Ok((lines.join("\n"), returns))
     }
 
@@ -369,16 +411,22 @@ impl Compiler {
         let end_name = self.temp(&start_type, &stop_code);
         let outer_steps = std::mem::take(&mut self.prelude);
         self.scopes.push(OrderedMap::default());
+        let entry = self.move_state();
+        self.enter_loop();
         let loop_start = self.bc.as_mut().map(|bc| bc.begin_loop());
         let outcome = (|| -> CResult<(String, String)> {
             let cname = self.bind(name, &start_type, false)?;
             let (code, _) = self.nested(body, result, true)?;
+            if !self.moves.diverged {
+                self.check_back_edge()?;
+            }
             Ok((cname, code))
         })();
         if let (Some(bc), Some(start)) = (self.bc.as_mut(), loop_start) {
             bc.end_loop(start);
         }
         self.scopes.pop();
+        self.exit_loop(entry);
         self.prelude = outer_steps;
         let (cname, code) = outcome?;
         Ok(format!("for ({} {c} = {}; {c} < {}; {c}++) {{\n{}\n}}", ctype, start_code, end_name, code, c = cname))
@@ -398,6 +446,8 @@ impl Compiler {
         let mut seen: HashSet<String> = HashSet::new();
         let mut compiled_arms = Vec::new();
         let mut arm_returns = Vec::new();
+        let before = self.move_state();
+        let mut rejoin = Vec::new();
         for arm in arms {
             let resolved = self.find_type(&arm.enum_name, &arm.enum_name.text)?;
             if resolved.as_deref() != Some(value_type.as_str()) {
@@ -410,8 +460,12 @@ impl Compiler {
                 return fail(&arm.variant, format!("duplicate match arm {}.{}", value_type, arm.variant.text));
             }
             seen.insert(arm.variant.text.clone());
+            self.set_move_state(before.clone());
             self.prelude = condition_steps.clone();
             let (arm_code, does_return) = self.nested(&arm.body, result, false)?;
+            if !self.moves.diverged {
+                rejoin.push(self.move_state());
+            }
             compiled_arms.push((arm.variant.text.clone(), arm_code));
             arm_returns.push(does_return);
         }
@@ -431,6 +485,9 @@ impl Compiler {
                 arm_code
             ));
         }
+        // Every arm left (return, break, or continue): the match does not fall through.
+        self.moves.diverged = rejoin.is_empty();
+        self.set_move_state(if rejoin.is_empty() { before } else { crate::moves::merge(&rejoin) });
         branches.push("else { esh_fail(\"invalid enum value\"); }".into());
         Ok((branches.join("\n"), arm_returns.iter().all(|&r| r)))
     }
@@ -994,6 +1051,7 @@ impl Compiler {
         self.type_subst = subst;
         self.current_struct = owner.clone();
         self.moved = HashSet::new();
+        self.moves = crate::moves::MoveTracker::default();
         let mut names = Vec::new();
         for (i, (_, t)) in params.iter().enumerate() {
             names.push(format!("{} esh_v{}", self.c_type(t), self.counter + i + 1));

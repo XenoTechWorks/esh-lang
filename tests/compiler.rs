@@ -140,7 +140,11 @@ const REJECTIONS: &[(&str, &str)] = &[
     ("func take(values: List<i64>) {} func main() { let values = List<i64>(); take(values) }", "use move"),
     ("func main() { let values = List<i64>(); let moved = move values; print(values.len()) }", "already moved"),
     ("func main() { let value = 1; let other = move value }", "does not own resources"),
-    ("func main() { let values = List<i64>(); if true { let moved = move values } }", "moves inside control flow"),
+    ("func main() { let values = List<i64>(); if true { let moved = move values }\nprint(values.len()) }", "may have been moved"),
+    ("func take(v: List<i64>) {} func main() { let values = List<i64>(); if true { take(move values) } else { take(move values) }\nprint(values.len()) }", "already moved"),
+    ("func take(v: List<i64>) {} func main() { let values = List<i64>(); for i in 0..3 { take(move values) } }", "is moved inside a loop"),
+    ("func take(v: List<i64>) {} func main() { let values = List<i64>(); let mut i = 0; while i < 3 { i = i + 1; if i == 2 { take(move values); continue } } }", "is moved inside a loop"),
+    ("func main() { while true { break; print(1) } }", "unreachable statement after break"),
     ("func make() -> List<i64> { return List<i64>() } func main() { print(make().len()) }", "must be stored"),
     ("func size(values: &List<i64>) -> i64 { return values.len() } func main() { let values = List<i64>(); size(values) }", "cannot be copied"),
     ("func main() { let values = List<i64>(); let view = &values }", "cannot be stored"),
@@ -944,5 +948,70 @@ func main() {
 }
 "#,
         "hello\nhello world!\nhello world!\nhello world!\n12\n13\nL\nR!\nstatic\n",
+    );
+}
+
+#[test]
+fn moves_in_control_flow() {
+    // Drop flags: each value is dropped exactly once, on whichever path it was not moved.
+    expect_output(
+        r#"struct Noisy {
+    id: i64
+    mut func drop() { print(f"drop {self.id}") }
+}
+func take(n: Noisy) { print(f"take {n.id}") }
+func pick(flag: bool) {
+    let a = Noisy(id: 1)
+    if flag { take(move a) }
+    print("end of pick")
+}
+func choose(kind: i64) {
+    let b = Noisy(id: 2)
+    let c = Noisy(id: 3)
+    if kind == 0 {
+        take(move b)
+    } else if kind == 1 {
+        take(move c)
+    } else {
+        take(move b)
+        take(move c)
+    }
+}
+func search() {
+    let d = Noisy(id: 4)
+    for i in 0..5 {
+        if i == 2 {
+            take(move d)
+            break
+        }
+    }
+    print("after loop")
+}
+func early(flag: bool) -> i64 {
+    let e = Noisy(id: 5)
+    if flag {
+        take(move e)
+        return 1
+    }
+    print("kept e")
+    return 0
+}
+func main() {
+    pick(true)
+    pick(false)
+    choose(0)
+    choose(1)
+    choose(2)
+    search()
+    print(early(true))
+    print(early(false))
+}
+"#,
+        "take 1\ndrop 1\nend of pick\nend of pick\ndrop 1\n\
+         take 2\ndrop 2\ndrop 3\n\
+         take 3\ndrop 3\ndrop 2\n\
+         take 2\ndrop 2\ntake 3\ndrop 3\n\
+         take 4\ndrop 4\nafter loop\n\
+         take 5\ndrop 5\n1\nkept e\ndrop 5\n0\n",
     );
 }
