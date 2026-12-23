@@ -294,6 +294,10 @@ fn overlaps(a: &str, b: &str) -> bool {
 }
 
 fn quote(name: &str) -> String {
+    if name.starts_with("#value") {
+        // A temporary kept so a method could be called on it (`f().as_str()`).
+        return "the temporary value".to_string();
+    }
     format!("'{}'", name)
 }
 

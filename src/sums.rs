@@ -161,7 +161,10 @@ impl Compiler {
         self.consume_sum(receiver, token, typ)?;
         let value = self.sum_once(typ, code);
         let saved = std::mem::take(&mut self.prelude);
-        let (_, default_code) = self.expect(default, &part)?;
+        self.lazy_depth += 1;
+        let default_result = self.expect(default, &part);
+        self.lazy_depth -= 1;
+        let (_, default_code) = default_result?;
         let default_steps = std::mem::replace(&mut self.prelude, saved);
         let error_drop = if option {
             String::new()

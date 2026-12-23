@@ -1,0 +1,21 @@
+import std.text.*
+func make(n: i64) -> String { return String.from_i64(n) }
+func nums() -> List<i64> {
+    let mut l = List<i64>()
+    l.add(4)
+    l.add(5)
+    return l
+}
+func main() {
+    print(make(42).len())
+    print(make(7).as_str())
+    print(nums().len())
+    let mut total = 0
+    for i in 0..3 {
+        total = total + make(i * 100).len()
+        if make(i).len() == 1 { total = total + 1 }
+    }
+    print(total)
+    let v = make(99).as_str()
+    print(v)
+}

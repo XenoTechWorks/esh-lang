@@ -322,6 +322,13 @@ pub struct Compiler {
     pub node_types: HashMap<*const Expr, String>,
     /// Receiver types of method calls in the current statement.
     pub receiver_types: HashMap<*const Expr, String>,
+    /// Owned temporaries stored so a method can be called on them
+    /// (`f().len()`): the receiver expression and its hidden local.
+    pub stored_receivers: HashMap<*const Expr, String>,
+    /// Above zero while compiling code that may run several times or not at
+    /// all (a `while` condition, the right side of `&&`, `||`, `??`): no
+    /// temporaries can be stored there.
+    pub lazy_depth: usize,
     pub view_types: HashMap<String, bool>,
     /// Declaration token of each local, by C name.
     pub decl_tokens: HashMap<String, Token>,
@@ -461,6 +468,8 @@ impl Compiler {
             bc: None,
             node_types: HashMap::new(),
             receiver_types: HashMap::new(),
+            stored_receivers: HashMap::new(),
+            lazy_depth: 0,
             view_types: HashMap::new(),
             decl_tokens: HashMap::new(),
             current_result: "void".into(),
@@ -1338,6 +1347,19 @@ impl Compiler {
             return Ok(place);
         }
         let (typ, code) = self.expression(node)?;
+        let storable = (self.is_struct(&typ) && self.owned_struct(&typ)) || is_list(&typ);
+        if storable && self.lazy_depth == 0 && !self.scopes.is_empty() {
+            // Keep the value in a hidden local until the end of the block, so a
+            // method can be called on it (and views into it stay valid).
+            self.counter += 1;
+            let token = node.token().clone();
+            let hidden = Token::new("name", &format!("#value{}", self.counter), token.line, token.column, token.source.clone());
+            let cname = self.bind(&hidden, &typ, false)?;
+            let ctype = self.c_type(&typ);
+            self.prelude.push(format!("{} {} = {};", ctype, cname, code));
+            self.stored_receivers.insert(node as *const Expr, hidden.text.clone());
+            return Ok(Place { typ, code: cname, mutable: false, root: Some(hidden), lvalue: LValue::Yes });
+        }
         Ok(Place { typ, code, mutable: false, root: None, lvalue: LValue::No })
     }
 
@@ -1639,7 +1661,10 @@ impl Compiler {
             let (lt, lc) = self.expression(left)?;
             self.require(token, &lt, "bool")?;
             let saved = std::mem::take(&mut self.prelude);
-            let (rt, rc) = self.expression(right)?;
+            self.lazy_depth += 1;
+            let right_result = self.expression(right);
+            self.lazy_depth -= 1;
+            let (rt, rc) = right_result?;
             self.require(token, &rt, "bool")?;
             let right_steps = std::mem::replace(&mut self.prelude, saved);
             self.counter += 1;
@@ -2273,7 +2298,7 @@ impl Compiler {
         }
         if is_box(&typ) {
             if root.is_none() {
-                return fail(token, "an owned Box must be stored before calling methods");
+                return fail(token, "an owned Box must be stored in a variable before calling methods here (a `while` condition or the right side of `&&`, `||` or `??` may run several times or not at all)");
             }
             let inner = inner_type(&typ).to_string();
             if name == "get" {
@@ -2338,7 +2363,7 @@ impl Compiler {
             let borrowed = is_borrowed_list(&typ);
             let list_type = if borrowed { typ[1..].to_string() } else { typ.clone() };
             if !borrowed && root.is_none() {
-                return fail(token, "an owned list must be stored before calling methods");
+                return fail(token, "an owned list must be stored in a variable before calling methods here (a `while` condition or the right side of `&&`, `||` or `??` may run several times or not at all)");
             }
             let element = list_element(&list_type).to_string();
             let count = match name {
@@ -2437,7 +2462,7 @@ impl Compiler {
             self.use_method(&info);
             self.check_private(token, &struct_name, &info)?;
             if !borrowed && root.is_none() && self.owned_struct(&struct_name) {
-                return fail(token, "an owned value must be stored before calling methods");
+                return fail(token, "an owned value must be stored in a variable before calling methods here (a `while` condition or the right side of `&&`, `||` or `??` may run several times or not at all)");
             }
             let (is_static, is_mut) = {
                 let d = &info.borrow().decl;

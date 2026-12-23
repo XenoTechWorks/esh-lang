@@ -243,7 +243,10 @@ impl Compiler {
                 }
                 Stmt::While { token, condition, body } => {
                     let loop_start = self.bc.as_mut().map(|bc| bc.begin_loop());
-                    let (typ, condition) = self.expression(condition)?;
+                    self.lazy_depth += 1;
+                    let condition_result = self.expression(condition);
+                    self.lazy_depth -= 1;
+                    let (typ, condition) = condition_result?;
                     self.require(token, &typ, "bool")?;
                     let condition_steps = std::mem::take(&mut self.prelude);
                     let after_condition = self.move_state();

@@ -98,7 +98,13 @@ impl Compiler {
             }),
             Expr::Field(token, base) => self.place_path(base).map(|(binding, path)| (binding, format!("{}.{}", path, token.text))),
             Expr::Index(_, base, _) => self.place_path(base),
-            _ => None,
+            _ => {
+                let name = self.stored_receivers.get(&(node as *const Expr))?;
+                self.lookup_local(name).map(|binding| {
+                    let path = binding.2.clone();
+                    (binding, path)
+                })
+            }
         }
     }
 

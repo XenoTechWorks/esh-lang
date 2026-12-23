@@ -48,6 +48,9 @@
   uses clock`), and `with clock = &fake { ... }` swaps it for a block (restored
   on every way out; the provider stays borrowed). Tests swap services to stop
   time or fake files without passing them through every call
+- Methods can be called on owned results directly (`make().len()`,
+  `date.iso().as_str()`): the value is kept until the end of the block, and
+  views into it are borrow checked like any local
 - Structs may have no fields
 - Methods of a generic type are compiled only when called, so `Holder<String>`
   works even if one of its methods would copy a T
