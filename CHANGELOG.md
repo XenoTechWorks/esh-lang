@@ -91,6 +91,9 @@
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
   base32, base32hex, base58 and Z85 in `std.encoding`
+- New packages `std.search` (BM25 full-text index with highlighting) and
+  `std.geo` (great-circle distances, bearings, geohashes)
+- `std.collections`: `Trie` and `IntervalSet`
 - New package `std.image`: PNG encoder and decoder (all color types and bit
   depths, CRC-checked), PPM and BMP, and simple drawing
 - `std.math`: `Complex`, `fft`/`ifft` for any length (radix-2 and Bluestein),

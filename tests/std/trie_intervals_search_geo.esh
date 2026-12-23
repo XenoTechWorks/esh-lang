@@ -1,0 +1,130 @@
+import std.collections.*
+import std.search.*
+import std.geo.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func joined(values: &List<String>) -> String {
+    let mut out = String.from("[")
+    for i in 0..values.len() {
+        if i > 0 { out.push(" ") }
+        out.push(values[i].as_str())
+    }
+    out.push("]")
+    return out
+}
+
+func main() {
+    # trie
+    let mut words = Trie.new()
+    for word in ["car", "cart", "cat", "dog", "do", "carton", ""] { words.set(word, word.len()) }
+    print(words.len())
+    print(words.get("cart") ?? -1)
+    print(words.get("ca") ?? -1)
+    print(words.set("cat", 99) ?? -1)
+    say(joined(&words.with_prefix("car")))
+    say(joined(&words.complete("c", 2)))
+    say(joined(&words.keys()))
+    print(words.count_prefix("ca"))
+    print(words.has_prefix("cx"))
+    print(words.longest_prefix_of("cartwheel") ?? "-")
+    print(words.longest_prefix_of("xyz") ?? "-")
+    let mut found = String.new()
+    for prefix in words.prefixes_of("cartons") {
+        found.push("'")
+        found.push(prefix)
+        found.push("' ")
+    }
+    say(move found)
+    print(words.remove("cart") ?? -1)
+    print(words.remove("cart").is_none())
+    say(joined(&words.with_prefix("car")))
+    print(words.len())
+
+    # interval set
+    let mut busy = IntervalSet.new()
+    busy.add(9, 12)
+    busy.add(11, 14)
+    busy.add(16, 18)
+    busy.add(14, 15)
+    say(busy.to_text())
+    busy.remove(10, 11)
+    say(busy.to_text())
+    print(busy.contains(10))
+    print(busy.contains(12))
+    print(busy.covers(11, 15))
+    print(busy.overlaps(15, 16))
+    print(busy.total())
+    say(busy.complement(8, 20).to_text())
+    print(busy.first_gap(9, 2) ?? -1)
+    print(busy.first_gap(11, 3) ?? -1)
+    let other = IntervalSet.of(12, 17)
+    say(busy.intersect(&other).to_text())
+    say(busy.union_with(&other).to_text())
+    say(busy.difference(&other).to_text())
+    print(busy.range_index(17))
+    busy.clear()
+    say(busy.to_text())
+
+    # search
+    let mut index = SearchIndex.new()
+    index.ignore_word("the")
+    index.ignore_word("a")
+    index.add("The quick brown fox jumps over the lazy dog")
+    index.add("A quick guide to foxes and dogs")
+    index.add("Brown bread, brown rice, and brown sugar")
+    index.add("Lazy Sunday afternoon")
+    index.add("Dog training: the quick way")
+    print(index.documents())
+    print(index.vocabulary())
+    print(index.document_frequency("Quick"))
+    for query in ["quick dog", "brown", "lazy fox", "the", "nothing here"] {
+        let mut line = String.from(query)
+        line.push(" ->")
+        for hit in index.search(query, 3) {
+            line.push(" ")
+            line.push_i64(hit.doc)
+            line.push(":")
+            line.push_f64(hit.score, 3)
+        }
+        say(move line)
+    }
+    let mut both = String.from("all quick dog ->")
+    for hit in index.search_all("quick dog", 10) {
+        both.push(" ")
+        both.push_i64(hit.doc)
+    }
+    say(move both)
+    print(index.remove(0))
+    print(index.remove(0))
+    print(index.search("fox", 5).len())
+    say(highlight("The quick brown fox jumps over the lazy dog", "fox dog", "<b>", "</b>", 0))
+    say(highlight("Once upon a time there was a quick brown fox that lived in a very large forest far away", "fox", "[", "]", 30))
+
+    # geo
+    let paris = LatLon.of(48.8566, 2.3522)
+    let london = LatLon.of(51.5074, -0.1278)
+    let mut line = String.new()
+    line.push_f64(paris.distance_to(london) / 1000.0, 2)
+    line.push(" km, bearing ")
+    line.push_f64(paris.bearing_to(london), 2)
+    say(move line)
+    say(paris.midpoint(london).to_text(4))
+    say(paris.destination(90.0, 100000.0).to_text(4))
+    say(paris.to_dms())
+    say(LatLon.of(-33.8688, 151.2093).to_dms())
+    say(LatLon.of(10.0, 190.0).to_text(1))
+    say(geohash_encode(paris, 7))
+    say(geohash_encode(LatLon.of(57.64911, 10.40744), 11))
+    let cell = geohash_decode("ezs42") ?? GeoBox.everything()
+    say(cell.center().to_text(3))
+    print(geohash_decode("ezs4a").is_none())
+    say(joined(&geohash_neighbors("u09tvw")))
+    let area = GeoBox.around(paris, 10000.0)
+    print(area.contains(LatLon.of(48.9, 2.4)))
+    print(area.contains(london))
+    let pacific = GeoBox(south: -10.0, west: 170.0, north: 10.0, east: 190.0)
+    print(pacific.contains(LatLon.of(0.0, -175.0)))
+    print(pacific.contains(LatLon.of(0.0, 160.0)))
+}

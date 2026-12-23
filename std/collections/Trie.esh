@@ -1,0 +1,231 @@
+package std.collections
+
+import std.text.*
+
+# A prefix tree from strings to i64 values, kept in sorted byte order.
+#
+#     let mut words = Trie.new()
+#     words.set("car", 1)
+#     words.set("cart", 2)
+#     words.set("cat", 3)
+#     print(words.get("cart") ?? 0)                 # 2
+#     words.with_prefix("car")                     # ["car", "cart"]
+#     words.longest_prefix_of("cartwheel") ?? ""   # "cart"
+#
+# Lookups take time proportional to the key length (times the number of
+# distinct next bytes at each step). Removed keys leave their nodes behind
+# for reuse; `len` counts only present keys.
+struct Trie {
+    # Node 0 is the root. Children form a sorted sibling list.
+    priv bytes: List<i64>
+    priv first_child: List<i64>
+    priv next_sibling: List<i64>
+    priv present: List<bool>
+    priv values: List<i64>
+    # Present keys in the subtree, for prefix counts and pruned walks.
+    priv below: List<i64>
+    priv count: i64
+
+    static func new() -> Trie {
+        let mut trie = Trie(bytes: List<i64>(), first_child: List<i64>(), next_sibling: List<i64>(),
+                            present: List<bool>(), values: List<i64>(), below: List<i64>(), count: 0)
+        trie.bytes.add(-1)
+        trie.first_child.add(-1)
+        trie.next_sibling.add(-1)
+        trie.present.add(false)
+        trie.values.add(0)
+        trie.below.add(0)
+        return trie
+    }
+
+    func len() -> i64 { return self.count }
+    func is_empty() -> bool { return self.count == 0 }
+
+    # The child of `node` for `byte`, or -1.
+    priv func step(node: i64, byte: i64) -> i64 {
+        let mut child = self.first_child.get(node)
+        while child >= 0 {
+            let at = self.bytes.get(child)
+            if at == byte { return child }
+            if at > byte { return -1 }
+            child = self.next_sibling.get(child)
+        }
+        return -1
+    }
+
+    # The node for `key`, or -1.
+    priv func locate(key: str) -> i64 {
+        let mut node = 0
+        for byte in key {
+            node = self.step(node, byte)
+            if node < 0 { return -1 }
+        }
+        return node
+    }
+
+    # The child for `byte`, created in sorted position if missing.
+    priv mut func child_for(node: i64, byte: i64) -> i64 {
+        let mut previous = -1
+        let mut child = self.first_child.get(node)
+        while child >= 0 && self.bytes.get(child) < byte {
+            previous = child
+            child = self.next_sibling.get(child)
+        }
+        if child >= 0 && self.bytes.get(child) == byte { return child }
+        self.bytes.add(byte)
+        self.first_child.add(-1)
+        self.next_sibling.add(child)
+        self.present.add(false)
+        self.values.add(0)
+        self.below.add(0)
+        let created = self.bytes.len() - 1
+        if previous < 0 { self.first_child.set(node, created) } else { self.next_sibling.set(previous, created) }
+        return created
+    }
+
+    # Sets the value for `key`; returns the previous value if there was one.
+    mut func set(key: str, value: i64) -> Option<i64> {
+        let mut path = List<i64>()
+        let mut node = 0
+        path.add(0)
+        for byte in key {
+            node = self.child_for(node, byte)
+            path.add(node)
+        }
+        if self.present.get(node) {
+            let old = self.values.get(node)
+            self.values.set(node, value)
+            return Some(old)
+        }
+        self.present.set(node, true)
+        self.values.set(node, value)
+        for at in path { self.below.set(at, self.below.get(at) + 1) }
+        self.count = self.count + 1
+        return None
+    }
+
+    func get(key: str) -> Option<i64> {
+        let node = self.locate(key)
+        if node < 0 || !self.present.get(node) { return None }
+        return Some(self.values.get(node))
+    }
+
+    func contains(key: str) -> bool {
+        let node = self.locate(key)
+        return node >= 0 && self.present.get(node)
+    }
+
+    # Removes `key`; returns its value if it was present.
+    mut func remove(key: str) -> Option<i64> {
+        let mut path = List<i64>()
+        let mut node = 0
+        path.add(0)
+        for byte in key {
+            node = self.step(node, byte)
+            if node < 0 { return None }
+            path.add(node)
+        }
+        if !self.present.get(node) { return None }
+        self.present.set(node, false)
+        for at in path { self.below.set(at, self.below.get(at) - 1) }
+        self.count = self.count - 1
+        return Some(self.values.get(node))
+    }
+
+    # Whether any key starts with `prefix`.
+    func has_prefix(prefix: str) -> bool {
+        let node = self.locate(prefix)
+        return node >= 0 && self.below.get(node) > 0
+    }
+
+    # How many keys start with `prefix`.
+    func count_prefix(prefix: str) -> i64 {
+        let node = self.locate(prefix)
+        if node < 0 { return 0 }
+        return self.below.get(node)
+    }
+
+    # Keys starting with `prefix`, in sorted order.
+    func with_prefix(prefix: str) -> List<String> {
+        let mut out = List<String>()
+        let node = self.locate(prefix)
+        if node < 0 { return out }
+        return self.collect(node, prefix, -1)
+    }
+
+    # At most `limit` keys starting with `prefix`, in sorted order (autocomplete).
+    func complete(prefix: str, limit: i64) -> List<String> {
+        let node = self.locate(prefix)
+        if node < 0 { return List<String>() }
+        return self.collect(node, prefix, limit)
+    }
+
+    # Every key, in sorted order.
+    func keys() -> List<String> { return self.collect(0, "", -1) }
+
+    # Keys under `node` (whose key is `prefix`), up to `limit` (-1 for all).
+    priv func collect(node: i64, prefix: str, limit: i64) -> List<String> {
+        let mut out = List<String>()
+        # Iterative depth-first walk: the stack holds nodes, the key is
+        # rebuilt from the recorded depth of each node.
+        let mut stack = List<i64>()
+        let mut depths = List<i64>()
+        let mut key = String.from(prefix)
+        let base = prefix.len()
+        stack.add(node)
+        depths.add(0)
+        while stack.len() > 0 {
+            let current = stack.pop()
+            let depth = depths.pop()
+            if current != node {
+                key.truncate(base + depth - 1)
+                key.push_byte(self.bytes.get(current))
+            }
+            if self.present.get(current) {
+                if limit >= 0 && out.len() >= limit { return out }
+                out.add(key.copy())
+            }
+            # Push children in reverse so the smallest comes off first.
+            let mut children = List<i64>()
+            let mut child = self.first_child.get(current)
+            while child >= 0 {
+                if self.below.get(child) > 0 { children.add(child) }
+                child = self.next_sibling.get(child)
+            }
+            let mut k = children.len() - 1
+            while k >= 0 {
+                stack.add(children.get(k))
+                depths.add(depth + 1)
+                k = k - 1
+            }
+        }
+        return out
+    }
+
+    # The longest key that is a prefix of `text`.
+    func longest_prefix_of(text: str) -> Option<str> {
+        let mut node = 0
+        let mut best = -1
+        if self.present.get(0) { best = 0 }
+        for i in 0..text.len() {
+            node = self.step(node, text.byte_at(i))
+            if node < 0 { break }
+            if self.present.get(node) { best = i + 1 }
+        }
+        if best < 0 { return None }
+        return Some(text.slice(0, best))
+    }
+
+    # Every key that is a prefix of `text`, shortest first.
+    func prefixes_of(text: str) -> List<str> {
+        let mut out = List<str>()
+        let mut node = 0
+        if self.present.get(0) { out.add(text.slice(0, 0)) }
+        for i in 0..text.len() {
+            node = self.step(node, text.byte_at(i))
+            if node < 0 { break }
+            if self.present.get(node) { out.add(text.slice(0, i + 1)) }
+        }
+        return out
+    }
+}

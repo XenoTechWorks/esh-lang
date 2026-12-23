@@ -1,0 +1,228 @@
+package std.collections
+
+import std.text.*
+
+# A set of i64 values stored as sorted, disjoint half-open ranges
+# [start, end). Adjacent and overlapping ranges are merged.
+#
+#     let mut busy = IntervalSet.new()
+#     busy.add(9, 12)
+#     busy.add(11, 14)                 # merged into [9, 14)
+#     busy.remove(10, 11)              # [9, 10) [11, 14)
+#     print(busy.contains(10))         # false
+#     let free = busy.complement(8, 18)   # [8, 9) [10, 11) [14, 18)
+#
+# Membership and lookups are binary searches; add and remove are linear
+# in the number of ranges.
+struct IntervalSet {
+    priv starts: List<i64>
+    priv ends: List<i64>
+
+    static func new() -> IntervalSet { return IntervalSet(starts: List<i64>(), ends: List<i64>()) }
+
+    static func of(start: i64, end: i64) -> IntervalSet {
+        let mut set = IntervalSet.new()
+        set.add(start, end)
+        return set
+    }
+
+    func copy() -> IntervalSet { return IntervalSet(starts: self.starts.copy(), ends: self.ends.copy()) }
+
+    # Number of disjoint ranges.
+    func ranges() -> i64 { return self.starts.len() }
+    func is_empty() -> bool { return self.starts.len() == 0 }
+    func start_of(index: i64) -> i64 { return self.starts.get(index) }
+    func end_of(index: i64) -> i64 { return self.ends.get(index) }
+
+    # Smallest and largest-plus-one member; panics when empty.
+    func lowest() -> i64 { return self.starts.get(0) }
+    func highest() -> i64 { return self.ends.get(self.ends.len() - 1) }
+
+    # Number of values covered.
+    func total() -> i64 {
+        let mut sum = 0
+        for i in 0..self.starts.len() { sum = sum + self.ends.get(i) - self.starts.get(i) }
+        return sum
+    }
+
+    # Index of the first range whose end is > value (may be ranges()).
+    priv func first_ending_after(value: i64) -> i64 {
+        let mut low = 0
+        let mut high = self.ends.len()
+        while low < high {
+            let middle = (low + high) / 2
+            if self.ends.get(middle) > value { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+
+    func contains(value: i64) -> bool {
+        let at = self.first_ending_after(value)
+        return at < self.starts.len() && self.starts.get(at) <= value
+    }
+
+    # Whether every value in [start, end) is in the set.
+    func covers(start: i64, end: i64) -> bool {
+        if start >= end { return true }
+        let at = self.first_ending_after(start)
+        return at < self.starts.len() && self.starts.get(at) <= start && self.ends.get(at) >= end
+    }
+
+    # Whether any value in [start, end) is in the set.
+    func overlaps(start: i64, end: i64) -> bool {
+        if start >= end { return false }
+        let at = self.first_ending_after(start)
+        return at < self.starts.len() && self.starts.get(at) < end
+    }
+
+    # The range containing value, as its index, or -1.
+    func range_index(value: i64) -> i64 {
+        let at = self.first_ending_after(value)
+        if at < self.starts.len() && self.starts.get(at) <= value { return at }
+        return -1
+    }
+
+    mut func add(start: i64, end: i64) {
+        if start >= end { return }
+        let mut new_starts = List<i64>()
+        let mut new_ends = List<i64>()
+        let mut low = start
+        let mut high = end
+        let mut placed = false
+        for i in 0..self.starts.len() {
+            let s = self.starts.get(i)
+            let e = self.ends.get(i)
+            if e < low {
+                new_starts.add(s)
+                new_ends.add(e)
+            } else if s > high {
+                if !placed {
+                    new_starts.add(low)
+                    new_ends.add(high)
+                    placed = true
+                }
+                new_starts.add(s)
+                new_ends.add(e)
+            } else {
+                # Overlapping or touching: absorb.
+                low = low.min(s)
+                high = high.max(e)
+            }
+        }
+        if !placed {
+            new_starts.add(low)
+            new_ends.add(high)
+        }
+        self.starts = move new_starts
+        self.ends = move new_ends
+    }
+
+    mut func remove(start: i64, end: i64) {
+        if start >= end { return }
+        let mut new_starts = List<i64>()
+        let mut new_ends = List<i64>()
+        for i in 0..self.starts.len() {
+            let s = self.starts.get(i)
+            let e = self.ends.get(i)
+            if e <= start || s >= end {
+                new_starts.add(s)
+                new_ends.add(e)
+                continue
+            }
+            if s < start {
+                new_starts.add(s)
+                new_ends.add(start)
+            }
+            if e > end {
+                new_starts.add(end)
+                new_ends.add(e)
+            }
+        }
+        self.starts = move new_starts
+        self.ends = move new_ends
+    }
+
+    mut func insert(value: i64) { self.add(value, value + 1) }
+    mut func erase(value: i64) { self.remove(value, value + 1) }
+
+    mut func clear() {
+        self.starts = List<i64>()
+        self.ends = List<i64>()
+    }
+
+    func union_with(other: &IntervalSet) -> IntervalSet {
+        let mut out = self.copy()
+        for i in 0..other.starts.len() { out.add(other.starts.get(i), other.ends.get(i)) }
+        return out
+    }
+
+    # Values in both sets (a linear merge).
+    func intersect(other: &IntervalSet) -> IntervalSet {
+        let mut out = IntervalSet.new()
+        let mut i = 0
+        let mut j = 0
+        while i < self.starts.len() && j < other.starts.len() {
+            let low = self.starts.get(i).max(other.starts.get(j))
+            let high = self.ends.get(i).min(other.ends.get(j))
+            if low < high {
+                out.starts.add(low)
+                out.ends.add(high)
+            }
+            if self.ends.get(i) < other.ends.get(j) { i = i + 1 } else { j = j + 1 }
+        }
+        return out
+    }
+
+    # Values in this set but not in `other`.
+    func difference(other: &IntervalSet) -> IntervalSet {
+        let mut out = self.copy()
+        for i in 0..other.starts.len() { out.remove(other.starts.get(i), other.ends.get(i)) }
+        return out
+    }
+
+    # Values in [start, end) that are not in the set (the gaps).
+    func complement(start: i64, end: i64) -> IntervalSet {
+        let mut out = IntervalSet.of(start, end)
+        for i in 0..self.starts.len() { out.remove(self.starts.get(i), self.ends.get(i)) }
+        return out
+    }
+
+    # The first gap of at least `length` values starting at or after `from`
+    # (for example a free time slot), or None.
+    func first_gap(from: i64, length: i64) -> Option<i64> {
+        let mut candidate = from
+        let mut at = self.first_ending_after(from)
+        while at < self.starts.len() {
+            if self.starts.get(at) - candidate >= length { return Some(candidate) }
+            candidate = candidate.max(self.ends.get(at))
+            at = at + 1
+        }
+        return Some(candidate)
+    }
+
+    func equals(other: &IntervalSet) -> bool {
+        if self.starts.len() != other.starts.len() { return false }
+        for i in 0..self.starts.len() {
+            if self.starts.get(i) != other.starts.get(i) || self.ends.get(i) != other.ends.get(i) { return false }
+        }
+        return true
+    }
+
+    # "[1, 5) [7, 9)", or "{}" when empty.
+    func to_text() -> String {
+        let mut out = String.new()
+        if self.starts.len() == 0 {
+            out.push("{}")
+            return out
+        }
+        for i in 0..self.starts.len() {
+            if i > 0 { out.push(" ") }
+            out.push("[")
+            out.push_i64(self.starts.get(i))
+            out.push(", ")
+            out.push_i64(self.ends.get(i))
+            out.push(")")
+        }
+        return out
+    }
+}

@@ -1,0 +1,269 @@
+package std.geo
+
+import std.math.*
+import std.text.*
+
+# Geographic coordinates on a spherical Earth: distances, bearings,
+# destinations, and geohashes.
+#
+#     let paris = LatLon.of(48.8566, 2.3522)
+#     let london = LatLon.of(51.5074, -0.1278)
+#     print(paris.distance_to(london) / 1000.0)   # about 343.6 km
+#     print(geohash_encode(paris, 7).as_str())      # "u09tvw0"
+#     let cell = geohash_decode("u09tvw0") ?? GeoBox.everything()
+#
+# Distances use the haversine formula with the mean Earth radius
+# (6,371,008.8 m); errors against the ellipsoid stay under about 0.5%.
+
+const EARTH_RADIUS: f64 = 6371008.8
+
+struct LatLon {
+    lat: f64
+    lon: f64
+
+    # Latitude is clamped to [-90, 90]; longitude is wrapped into [-180, 180).
+    static func of(lat: f64, lon: f64) -> LatLon {
+        return LatLon(lat: lat.max(-90.0).min(90.0), lon: wrap_longitude(lon))
+    }
+
+    # Great-circle distance in meters.
+    func distance_to(other: LatLon) -> f64 {
+        let phi1 = radians(self.lat)
+        let phi2 = radians(other.lat)
+        let dphi = phi2 - phi1
+        let dlambda = radians(other.lon - self.lon)
+        let s1 = sin(dphi / 2.0)
+        let s2 = sin(dlambda / 2.0)
+        let h = s1 * s1 + cos(phi1) * cos(phi2) * s2 * s2
+        return 2.0 * EARTH_RADIUS * asin(sqrt(h.min(1.0)))
+    }
+
+    # Initial bearing toward `other`, degrees clockwise from north in [0, 360).
+    func bearing_to(other: LatLon) -> f64 {
+        let phi1 = radians(self.lat)
+        let phi2 = radians(other.lat)
+        let dlambda = radians(other.lon - self.lon)
+        let y = sin(dlambda) * cos(phi2)
+        let x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dlambda)
+        let angle = degrees(atan2(y, x))
+        return fmod(angle + 360.0, 360.0)
+    }
+
+    # The point reached after `meters` along the initial `bearing` (degrees).
+    func destination(bearing: f64, meters: f64) -> LatLon {
+        let delta = meters / EARTH_RADIUS
+        let theta = radians(bearing)
+        let phi1 = radians(self.lat)
+        let lambda1 = radians(self.lon)
+        let phi2 = asin(sin(phi1) * cos(delta) + cos(phi1) * sin(delta) * cos(theta))
+        let lambda2 = lambda1 + atan2(sin(theta) * sin(delta) * cos(phi1), cos(delta) - sin(phi1) * sin(phi2))
+        return LatLon.of(degrees(phi2), degrees(lambda2))
+    }
+
+    # The point halfway along the great circle.
+    func midpoint(other: LatLon) -> LatLon { return self.interpolate(other, 0.5) }
+
+    # The point a `fraction` of the way along the great circle.
+    func interpolate(other: LatLon, fraction: f64) -> LatLon {
+        let phi1 = radians(self.lat)
+        let lambda1 = radians(self.lon)
+        let phi2 = radians(other.lat)
+        let lambda2 = radians(other.lon)
+        let delta = self.distance_to(other) / EARTH_RADIUS
+        if delta < 1.0e-12 { return self }
+        let a = sin((1.0 - fraction) * delta) / sin(delta)
+        let b = sin(fraction * delta) / sin(delta)
+        let x = a * cos(phi1) * cos(lambda1) + b * cos(phi2) * cos(lambda2)
+        let y = a * cos(phi1) * sin(lambda1) + b * cos(phi2) * sin(lambda2)
+        let z = a * sin(phi1) + b * sin(phi2)
+        return LatLon.of(degrees(atan2(z, sqrt(x * x + y * y))), degrees(atan2(y, x)))
+    }
+
+    # Signed distance in meters from the great circle through a and b
+    # (positive to the right of the path from a to b).
+    func cross_track(a: LatLon, b: LatLon) -> f64 {
+        let d13 = a.distance_to(self) / EARTH_RADIUS
+        let theta13 = radians(a.bearing_to(self))
+        let theta12 = radians(a.bearing_to(b))
+        return asin(sin(d13) * sin(theta13 - theta12)) * EARTH_RADIUS
+    }
+
+    # "48.856600, 2.352200"
+    func to_text(places: i64) -> String {
+        let mut out = String.new()
+        out.push_f64(self.lat, places)
+        out.push(", ")
+        out.push_f64(self.lon, places)
+        return out
+    }
+
+    # "48°51′23.8″N 2°21′7.9″E"
+    func to_dms() -> String {
+        let mut out = dms(self.lat.abs())
+        if self.lat >= 0.0 { out.push("N ") } else { out.push("S ") }
+        out.push(dms(self.lon.abs()).as_str())
+        if self.lon >= 0.0 { out.push("E") } else { out.push("W") }
+        return out
+    }
+}
+
+# A latitude/longitude rectangle (a geohash cell, or a search area).
+struct GeoBox {
+    south: f64
+    west: f64
+    north: f64
+    east: f64
+
+    static func everything() -> GeoBox { return GeoBox(south: -90.0, west: -180.0, north: 90.0, east: 180.0) }
+
+    # The box around `center` reaching at least `meters` in every direction.
+    static func around(center: LatLon, meters: f64) -> GeoBox {
+        let dlat = degrees(meters / EARTH_RADIUS)
+        let south = (center.lat - dlat).max(-90.0)
+        let north = (center.lat + dlat).min(90.0)
+        let widest = cos(radians(south.abs().max(north.abs())))
+        if widest < 1.0e-9 || dlat >= 90.0 { return GeoBox(south: south, west: -180.0, north: north, east: 180.0) }
+        let dlon = (dlat / widest).min(180.0)
+        return GeoBox(south: south, west: center.lon - dlon, north: north, east: center.lon + dlon)
+    }
+
+    func center() -> LatLon { return LatLon(lat: (self.south + self.north) / 2.0, lon: (self.west + self.east) / 2.0) }
+
+    func contains(point: LatLon) -> bool {
+        if point.lat < self.south || point.lat > self.north { return false }
+        if self.east - self.west >= 360.0 { return true }
+        # The box may cross the antimeridian.
+        let offset = fmod(point.lon - self.west + 720.0, 360.0)
+        return offset <= self.east - self.west
+    }
+}
+
+func wrap_longitude(lon: f64) -> f64 {
+    if lon >= -180.0 && lon < 180.0 { return lon }
+    return fmod(fmod(lon + 180.0, 360.0) + 360.0, 360.0) - 180.0
+}
+
+func dms(value: f64) -> String {
+    let total_tenths = round(value * 36000.0).to_i64()
+    let whole = total_tenths / 36000
+    let minutes = (total_tenths / 600) % 60
+    let tenths = total_tenths % 600
+    let mut out = String.new()
+    out.push_i64(whole)
+    out.push("°")
+    out.push_i64(minutes)
+    out.push("′")
+    out.push_i64(tenths / 10)
+    out.push(".")
+    out.push_i64(tenths % 10)
+    out.push("″")
+    return out
+}
+
+# ----- geohash -----------------------------------------------------------------
+
+const GEOHASH_ALPHABET: str = "0123456789bcdefghjkmnpqrstuvwxyz"
+
+# The geohash of a point with `precision` characters (1-22).
+func geohash_encode(point: LatLon, precision: i64) -> String {
+    let mut south = -90.0
+    let mut north = 90.0
+    let mut west = -180.0
+    let mut east = 180.0
+    let mut out = String.new()
+    let mut even = true
+    let mut bits = 0
+    let mut value = 0
+    while out.len() < precision.max(1).min(22) {
+        if even {
+            let middle = (west + east) / 2.0
+            if point.lon >= middle {
+                value = value * 2 + 1
+                west = middle
+            } else {
+                value = value * 2
+                east = middle
+            }
+        } else {
+            let middle = (south + north) / 2.0
+            if point.lat >= middle {
+                value = value * 2 + 1
+                south = middle
+            } else {
+                value = value * 2
+                north = middle
+            }
+        }
+        even = !even
+        bits = bits + 1
+        if bits == 5 {
+            out.push_byte(GEOHASH_ALPHABET.byte_at(value))
+            bits = 0
+            value = 0
+        }
+    }
+    return out
+}
+
+# The cell a geohash names, or None for invalid characters.
+func geohash_decode(hash: str) -> Option<GeoBox> {
+    if hash.len() == 0 { return None }
+    let mut south = -90.0
+    let mut north = 90.0
+    let mut west = -180.0
+    let mut east = 180.0
+    let mut even = true
+    for byte in hash {
+        let mut lowered = byte
+        if byte >= 65 && byte <= 90 { lowered = byte + 32 }
+        let index = find(GEOHASH_ALPHABET, char_text(lowered).as_str())
+        if index < 0 { return None }
+        let mut bit = 4
+        while bit >= 0 {
+            let on = (index >> bit) & 1 == 1
+            if even {
+                let middle = (west + east) / 2.0
+                if on { west = middle } else { east = middle }
+            } else {
+                let middle = (south + north) / 2.0
+                if on { south = middle } else { north = middle }
+            }
+            even = !even
+            bit = bit - 1
+        }
+    }
+    return Some(GeoBox(south: south, west: west, north: north, east: east))
+}
+
+func char_text(byte: i64) -> String {
+    let mut out = String.new()
+    if byte < 128 { out.push_byte(byte) } else { out.push("!") }
+    return out
+}
+
+# The eight neighbouring cells of a geohash, clockwise from north
+# (N, NE, E, SE, S, SW, W, NW), with the same precision.
+func geohash_neighbors(hash: str) -> List<String> {
+    let mut out = List<String>()
+    let cell = geohash_decode(hash) ?? GeoBox.everything()
+    let height = cell.north - cell.south
+    let width = cell.east - cell.west
+    let center = cell.center()
+    let dlat = [1.0, 1.0, 0.0, -1.0, -1.0, -1.0, 0.0, 1.0]
+    let dlon = [0.0, 1.0, 1.0, 1.0, 0.0, -1.0, -1.0, -1.0]
+    for k in 0..8 {
+        let mut lat = center.lat + dlat[k] * height
+        let mut lon = center.lon + dlon[k] * width
+        # Past a pole: stay in the polar row on the far side.
+        if lat > 90.0 {
+            lat = 180.0 - lat
+            lon = lon + 180.0
+        }
+        if lat < -90.0 {
+            lat = -180.0 - lat
+            lon = lon + 180.0
+        }
+        out.add(geohash_encode(LatLon.of(lat, lon), hash.len()))
+    }
+    return out
+}

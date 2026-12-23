@@ -77,7 +77,7 @@ The standard library is ordinary ESH source in `std/`:
 | `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
 | `std.io` | `write_out`, `write_line`, `write_i64`, `eprint`, `flush`, `read_line`, `prompt`, `confirm`, `prompt_i64`, buffered `Stdin` reader | hosted |
 | `std.process` | `exit`, `abort`, `run`, `succeeds`, `capture` (stdout + exit code), `output_of`, `shell_quote` | hosted |
-| `std.collections` | `Stack<T>`, `Queue<T>`, `Deque<T>`, `HashMap<K, V>` (get, set, add, remove, keys, values), `HashSet<T>` (union, intersection, difference), `Heap<T>` (priority queue), `BitSet`, `LruCache<K, V>` | all (needs heap hooks when freestanding) |
+| `std.collections` | `Stack<T>`, `Queue<T>`, `Deque<T>`, `HashMap<K, V>` (get, set, add, remove, keys, values), `HashSet<T>` (union, intersection, difference), `Heap<T>` (priority queue), `BitSet`, `Trie` (prefix search, autocomplete, longest prefix), `IntervalSet` (merged ranges: union, intersection, gaps, free slots), `LruCache<K, V>` | all (needs heap hooks when freestanding) |
 | `std.fs` | `read_text`, `write_text`, `append_text`, `exists`, `file_size`, `remove`, `rename`, `copy_file`, `read_bytes`, `write_bytes`; `InputFile` (buffered lines/bytes) and `OutputFile` (create/append), both close on drop | hosted |
 | `std.env` | `arg_count`, `arg`, `args`, `has_flag`, `option_or` (`--name v` / `--name=v`), `var_or`, `has_var`, `os`, `home_dir`, `temp_dir` | hosted |
 | `std.path` | `join`, `parent`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `component`, `normalize` | all |
@@ -105,6 +105,8 @@ The standard library is ordinary ESH source in `std/`:
 | `std.sketch` | `BloomFilter`, `HyperLogLog` (mergeable distinct counts), `CountMinSketch` | hosted |
 | `std.shell` | `split_words` (POSIX quoting rules), `quote`, `quote_all` | all |
 | `std.image` | `Image` and `Rgba`: drawing (lines, rectangles, circles, alpha blending), crop, resize, PNG read and write (every color type and bit depth), PPM, BMP | hosted |
+| `std.search` | `SearchIndex`: inverted index with BM25 ranking, `search` (any word), `search_all` (every word), stop words, removal; `tokenize`, `highlight` | all |
+| `std.geo` | `LatLon`: haversine distance, bearing, destination, midpoint, cross-track distance, DMS text; `GeoBox`; geohash encode, decode and neighbours | hosted |
 | `std.markdown` | `to_html`: CommonMark headings, lists, quotes, fences, emphasis, links, images; raw HTML is escaped | all |
 | `std.fuzzy` | `levenshtein`, `damerau_levenshtein`, `hamming`, `lcs_length`, `jaro_winkler`, `fuzzy_score`, `fuzzy_rank`, `closest`, `soundex` | all |
 | `std.stats` | `Summary` (one-pass, mergeable), `quantile`, `iqr`, `mode`, `correlation`, `rank_correlation`, `linear_fit`, `Histogram`, `z_scores`, `normal_cdf` | hosted |

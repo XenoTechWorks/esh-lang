@@ -1,0 +1,294 @@
+package std.search
+
+import std.collections.*
+import std.math.*
+import std.text.*
+
+# Full-text search: an inverted index ranked with BM25.
+#
+#     let mut index = SearchIndex.new()
+#     let a = index.add("The quick brown fox")
+#     let b = index.add("A quick guide to foxes and dogs")
+#     for hit in index.search("quick fox", 10) {
+#         print(hit.doc)                 # a first: it has both words
+#     }
+#     index.search_all("quick dogs", 10)  # only documents with every word
+#
+# Words are runs of ASCII letters and digits (and any non-ASCII bytes),
+# compared lowercased. Document ids are the order of `add`, from 0.
+
+struct Hit {
+    doc: i64
+    score: f64
+}
+
+struct SearchIndex {
+    # Word -> term id.
+    priv terms: Trie
+    # Postings: a linked list per term, newest document last.
+    priv head: List<i64>
+    priv tail: List<i64>
+    priv frequency: List<i64>
+    priv post_doc: List<i64>
+    priv post_count: List<i64>
+    priv post_next: List<i64>
+    priv lengths: List<i64>
+    priv removed: List<bool>
+    priv live: i64
+    priv live_length: i64
+    priv stop_words: Trie
+    # BM25 parameters.
+    priv k1: f64
+    priv b: f64
+
+    static func new() -> SearchIndex {
+        return SearchIndex(terms: Trie.new(), head: List<i64>(), tail: List<i64>(), frequency: List<i64>(),
+                           post_doc: List<i64>(), post_count: List<i64>(), post_next: List<i64>(),
+                           lengths: List<i64>(), removed: List<bool>(), live: 0, live_length: 0,
+                           stop_words: Trie.new(), k1: 1.2, b: 0.75)
+    }
+
+    # Words that are neither indexed nor searched ("the", "a", ...).
+    mut func ignore_word(word: str) {
+        let lowered = lower(word)
+        self.stop_words.set(lowered.as_str(), 0)
+    }
+
+    # Changes the BM25 parameters (defaults k1 = 1.2, b = 0.75).
+    mut func tune(k1: f64, b: f64) {
+        self.k1 = k1
+        self.b = b
+    }
+
+    func documents() -> i64 { return self.live }
+    func vocabulary() -> i64 { return self.terms.len() }
+
+    # How many live documents contain `word`.
+    func document_frequency(word: str) -> i64 {
+        let lowered = lower(word)
+        let term = self.terms.get(lowered.as_str()) ?? -1
+        if term < 0 { return 0 }
+        return self.frequency.get(term)
+    }
+
+    # Indexes a document; returns its id.
+    mut func add(text: str) -> i64 {
+        let doc = self.lengths.len()
+        let words = tokenize(text)
+        let mut counts = HashMap<i64, i64>.new()
+        let mut order = List<i64>()
+        let mut length = 0
+        for i in 0..words.len() {
+            if self.stop_words.contains(words[i].as_str()) { continue }
+            length = length + 1
+            let mut term = self.terms.get(words[i].as_str()) ?? -1
+            if term < 0 {
+                term = self.head.len()
+                self.terms.set(words[i].as_str(), term)
+                self.head.add(-1)
+                self.tail.add(-1)
+                self.frequency.add(0)
+            }
+            if !counts.contains(term) { order.add(term) }
+            counts.add(term, 1)
+        }
+        for term in order {
+            self.post_doc.add(doc)
+            self.post_count.add(counts.get(term) ?? 0)
+            self.post_next.add(-1)
+            let posting = self.post_doc.len() - 1
+            let last = self.tail.get(term)
+            if last < 0 { self.head.set(term, posting) } else { self.post_next.set(last, posting) }
+            self.tail.set(term, posting)
+            self.frequency.set(term, self.frequency.get(term) + 1)
+        }
+        self.lengths.add(length)
+        self.removed.add(false)
+        self.live = self.live + 1
+        self.live_length = self.live_length + length
+        return doc
+    }
+
+    # Drops a document from results and statistics.
+    mut func remove(doc: i64) -> bool {
+        if doc < 0 || doc >= self.removed.len() || self.removed.get(doc) { return false }
+        self.removed.set(doc, true)
+        self.live = self.live - 1
+        self.live_length = self.live_length - self.lengths.get(doc)
+        # Document frequencies drop for every term the document had.
+        for term in 0..self.head.len() {
+            let mut posting = self.head.get(term)
+            while posting >= 0 {
+                if self.post_doc.get(posting) == doc {
+                    self.frequency.set(term, self.frequency.get(term) - 1)
+                    break
+                }
+                posting = self.post_next.get(posting)
+            }
+        }
+        return true
+    }
+
+    # Distinct known query terms, in query order.
+    priv func query_terms(query: str) -> List<i64> {
+        let mut out = List<i64>()
+        let words = tokenize(query)
+        for i in 0..words.len() {
+            if self.stop_words.contains(words[i].as_str()) { continue }
+            let term = self.terms.get(words[i].as_str()) ?? -1
+            if !out.contains(term) { out.add(term) }
+        }
+        return out
+    }
+
+    # Documents matching any query word, best first; ties by id.
+    func search(query: str, limit: i64) -> List<Hit> { return self.ranked(query, limit, false) }
+
+    # Documents containing every query word, best first.
+    func search_all(query: str, limit: i64) -> List<Hit> { return self.ranked(query, limit, true) }
+
+    # The BM25 score of one document for a query (0 when nothing matches).
+    func score(query: str, doc: i64) -> f64 {
+        if doc < 0 || doc >= self.removed.len() || self.removed.get(doc) { return 0.0 }
+        let mut total = 0.0
+        for term in self.query_terms(query) {
+            if term < 0 { continue }
+            let mut posting = self.head.get(term)
+            while posting >= 0 {
+                if self.post_doc.get(posting) == doc { total = total + self.term_score(term, doc, self.post_count.get(posting)) }
+                posting = self.post_next.get(posting)
+            }
+        }
+        return total
+    }
+
+    priv func term_score(term: i64, doc: i64, count: i64) -> f64 {
+        let n = self.live.to_f64()
+        let df = self.frequency.get(term).to_f64()
+        let idf = log(1.0 + (n - df + 0.5) / (df + 0.5))
+        let mut average = 1.0
+        if self.live > 0 { average = (self.live_length.to_f64() / n).max(1.0e-9) }
+        let tf = count.to_f64()
+        let norm = self.k1 * (1.0 - self.b + self.b * self.lengths.get(doc).to_f64() / average)
+        return idf * tf * (self.k1 + 1.0) / (tf + norm)
+    }
+
+    priv func ranked(query: str, limit: i64, require_all: bool) -> List<Hit> {
+        let terms = self.query_terms(query)
+        let mut scores = HashMap<i64, f64>.new()
+        let mut matched = HashMap<i64, i64>.new()
+        let mut docs = List<i64>()
+        let mut known = 0
+        for term in terms {
+            if term < 0 { continue }
+            known = known + 1
+            let mut posting = self.head.get(term)
+            while posting >= 0 {
+                let doc = self.post_doc.get(posting)
+                if !self.removed.get(doc) {
+                    if !scores.contains(doc) {
+                        docs.add(doc)
+                        scores.set(doc, 0.0)
+                    }
+                    scores.set(doc, (scores.get(doc) ?? 0.0) + self.term_score(term, doc, self.post_count.get(posting)))
+                    matched.add(doc, 1)
+                }
+                posting = self.post_next.get(posting)
+            }
+        }
+        let mut hits = List<Hit>()
+        if require_all && known < terms.len() { return hits }
+        for doc in docs {
+            if require_all && (matched.get(doc) ?? 0) < known { continue }
+            hits.add(Hit(doc: doc, score: scores.get(doc) ?? 0.0))
+        }
+        # Insertion sort by score (descending), then id; results are short
+        # after the limit, so sort fully only what we keep.
+        let mut sorted = List<Hit>()
+        for hit in hits {
+            let mut at = sorted.len()
+            while at > 0 && better(hit, sorted.get(at - 1)) { at = at - 1 }
+            if limit >= 0 && at >= limit { continue }
+            sorted.insert(at, hit)
+            if limit >= 0 && sorted.len() > limit { sorted.pop() }
+        }
+        return sorted
+    }
+}
+
+func better(a: Hit, b: Hit) -> bool {
+    if a.score != b.score { return a.score > b.score }
+    return a.doc < b.doc
+}
+
+# Lowercased words of a text.
+func tokenize(text: str) -> List<String> {
+    let mut out = List<String>()
+    let mut word = String.new()
+    for byte in text {
+        if is_alnum(byte) || byte >= 128 {
+            if byte >= 65 && byte <= 90 { word.push_byte(byte + 32) } else { word.push_byte(byte) }
+        } else if word.len() > 0 {
+            out.add(move word)
+            word = String.new()
+        }
+    }
+    if word.len() > 0 { out.add(move word) }
+    return out
+}
+
+# A short excerpt of `text` around the first query word, with matches
+# wrapped in `open` and `close` (for example "<b>" and "</b>").
+func highlight(text: str, query: str, open: str, close: str, width: i64) -> String {
+    let words = tokenize(query)
+    let mut out = String.new()
+    # Find word boundaries in the text and mark matches.
+    let mut first_match = -1
+    let mut i = 0
+    let mut marks = List<i64>()
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        if is_alnum(byte) || byte >= 128 {
+            let start = i
+            while i < text.len() && (is_alnum(text.byte_at(i)) || text.byte_at(i) >= 128) { i = i + 1 }
+            let lowered = lower(text.slice(start, i))
+            for k in 0..words.len() {
+                if words[k].equals(&lowered) {
+                    marks.add(start)
+                    marks.add(i)
+                    if first_match < 0 { first_match = start }
+                    break
+                }
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    let mut from = 0
+    let mut to = text.len()
+    if width > 0 && text.len() > width {
+        from = (first_match.max(0) - width / 3).max(0)
+        to = (from + width).min(text.len())
+        # Do not cut words or UTF-8 sequences.
+        while from > 0 && (is_alnum(text.byte_at(from - 1)) || text.byte_at(from) >= 128) { from = from - 1 }
+        while to < text.len() && (is_alnum(text.byte_at(to)) || text.byte_at(to) >= 128) { to = to + 1 }
+    }
+    if from > 0 { out.push("...") }
+    let mut at = from
+    let mut m = 0
+    while m + 1 < marks.len() && marks.get(m) < from { m = m + 2 }
+    while at < to {
+        if m + 1 < marks.len() && marks.get(m) == at && marks.get(m + 1) <= to {
+            out.push(open)
+            out.push(text.slice(at, marks.get(m + 1)))
+            out.push(close)
+            at = marks.get(m + 1)
+            m = m + 2
+            continue
+        }
+        out.push_byte(text.byte_at(at))
+        at = at + 1
+    }
+    if to < text.len() { out.push("...") }
+    return out
+}
