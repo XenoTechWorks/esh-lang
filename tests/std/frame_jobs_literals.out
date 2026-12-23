@@ -1,0 +1,87 @@
+10
+a, b, c
+12
+┌────────┬────────┬───────┐
+│ 名前   │ lang   │ stars │
+├────────┼────────┼───────┤
+│ 日本語 │ C      │   120 │
+│ café   │ ESH 👍 │     7 │
+└────────┴────────┴───────┘
+
+6
+4
+fig
+true
+62.25
+4.833333333333333
+┌────────┬─────────┬────────┬─────┐
+│ region │ product │ amount │ qty │
+├────────┼─────────┼────────┼─────┤
+│ east   │ apple   │     30 │   2 │
+│ north  │ apple   │   12.5 │   3 │
+│ north  │ apple   │    7.5 │   5 │
+│ south  │ apple   │   4.25 │   8 │
+└────────┴─────────┴────────┴─────┘
+
+region,qty
+south,10
+south,8
+north,5
+
+region,product,amount,qty
+north,apple,12.5,3
+south,pear,8,10
+
+┌────────┬───────┐
+│ region │ sum   │
+├────────┼───────┤
+│ east   │    30 │
+│ north  │    20 │
+│ south  │ 12.25 │
+└────────┴───────┘
+
+region,distinct
+north,2
+south,2
+east,1
+
+product,mean
+apple,4.5
+pear,10
+fig,1
+
+region,max
+north,12.5
+south,8
+east,30
+
+north|south|east
+region,product,manager,qty_2
+north,apple,ana,1
+south,pear,bo,2
+south,pear,cy,3
+north,fig,ana,1
+south,apple,bo,2
+south,apple,cy,3
+north,apple,ana,1
+
+region,product,amount,qty,note
+north,apple,12.5,99,new
+south,pear,8,10,new
+
+true
+lint fetch build unit-test docs ship 
+wave 0: lint fetch
+wave 1: build docs
+wave 2: unit-test
+wave 3: ship
+13
+fetch build unit-test ship 
+16
+13
+13
+4
+3
+2
+dependency cycle: build -> unit-test -> ship -> fetch -> build
+-1

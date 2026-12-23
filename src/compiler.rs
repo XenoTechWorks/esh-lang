@@ -1148,6 +1148,13 @@ impl Compiler {
         if matches!(node, Expr::ArrayLiteral(..) | Expr::ArrayRepeat(..)) && is_array(expected) {
             return self.array_value(node, Some(&array_parts(expected).0));
         }
+        if let Expr::ArrayLiteral(token, items) = node {
+            if let Some(list_type) = expected.strip_prefix('&') {
+                if is_list(list_type) {
+                    return self.borrowed_list_literal(token, items, list_type);
+                }
+            }
+        }
         if let Expr::Call { token, .. } = node {
             if token.text == "Box" && is_box(expected) {
                 return self.box_value(node, Some(inner_type(expected)));
@@ -1230,6 +1237,42 @@ impl Compiler {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// `f(["a", "b"])` where `f` takes `&List<str>`: the items go into a hidden
+    /// list that lives until the end of the block and is borrowed.
+    fn borrowed_list_literal(&mut self, token: &Token, items: &[Expr], list_type: &str) -> CResult<Typed> {
+        // `expected` is already a resolved type.
+        let list_type = list_type.to_string();
+        let element = list_element(&list_type).to_string();
+        if !self.is_copyable(&element) {
+            return fail(
+                token,
+                format!("a [..] literal can stand for a &List<{}> only with copyable items; build the list first", element),
+            );
+        }
+        if self.lazy_depth > 0 || self.scopes.is_empty() {
+            return fail(
+                token,
+                "store this list in a variable first (a `while` condition or the right side of `&&`, `||` or `??` may run several times or not at all)",
+            );
+        }
+        self.check_type(token, &list_type, false)?;
+        let mut codes = Vec::with_capacity(items.len());
+        for item in items {
+            codes.push(self.expect(item, &element)?.1);
+        }
+        self.counter += 1;
+        let hidden = Token::new("name", &format!("#list{}", self.counter), token.line, token.column, token.source.clone());
+        let cname = self.bind(&hidden, &list_type, false)?;
+        let ctype = self.c_type(&list_type);
+        let new = self.list_function(&element, "new");
+        let add = self.list_function(&element, "add");
+        self.prelude.push(format!("{} {} = {}();", ctype, cname, new));
+        for code in codes {
+            self.prelude.push(format!("{}(&{}, {});", add, cname, code));
+        }
+        Ok((format!("&{}", list_type), format!("&{}", cname)))
     }
 
     pub fn box_value(&mut self, node: &Expr, element: Option<&str>) -> CResult<Typed> {

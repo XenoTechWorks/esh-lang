@@ -1,0 +1,141 @@
+import std.frame.*
+import std.jobs.*
+import std.table.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func total(values: &List<i64>) -> i64 {
+    let mut sum = 0
+    for v in values { sum = sum + v }
+    return sum
+}
+
+func main() {
+    # [..] literals where a &List<T> is expected
+    print(total([1, 2, 3, 4]))
+    say(join(["a", "b", "c"], ", "))
+    let mut grid = List<List<i64>>()
+    for r in 0..3 {
+        let mut row = List<i64>()
+        for c in 0..3 { row.add(r * 3 + c) }
+        grid.add(move row)
+    }
+    let mut diagonal = 0
+    for r in 0..grid.len() {
+        let mut c = 0
+        for value in grid[r] {
+            if c == r { diagonal = diagonal + value }
+            c = c + 1
+        }
+    }
+    print(diagonal)
+
+    # tables measure display width
+    let mut table = Table.new(["名前", "lang", "stars"])
+    table.align(2, Align.Right)
+    table.row(["日本語", "C", "120"])
+    table.row(["café", "ESH 👍", "7"])
+    say(table.render(Style.Box))
+
+    # frame
+    let csv = "region,product,amount,qty\nnorth,apple,12.5,3\nsouth,pear,8,10\nnorth,fig,n/a,1\neast,apple,30,2\nsouth,apple,4.25,8\nnorth,apple,7.5,5\n"
+    let fallback = Frame.new(["none"])
+    let sales = Frame.from_csv(csv) ?? fallback.copy()
+    print(sales.rows())
+    print(sales.columns())
+    print(sales.get(2, "product"))
+    print(sales.number(2, "amount").is_none())
+    print(sales.sum("amount"))
+    print(sales.mean("qty"))
+    say(sales.where_equals("product", "apple").sort_by("amount", Order.Descending).to_table())
+    say(sales.where_number("qty", Compare.AtLeast, 5.0).select(["region", "qty"]).to_csv())
+    say(sales.where_contains("product", "p").head(2).to_csv())
+    say(sales.group_by("region", "amount", Aggregate.Sum).sort_by("sum", Order.Descending).to_table())
+    say(sales.group_by("region", "product", Aggregate.CountDistinct).to_csv())
+    say(sales.group_by("product", "qty", Aggregate.Mean).to_csv())
+    say(sales.group_by("region", "amount", Aggregate.Max).to_csv())
+    let mut names = List<String>()
+    names = sales.distinct("region")
+    say(join_strings(&names))
+    let mut managers = Frame.new(["region", "manager", "qty"])
+    managers.add_row(["north", "ana", "1"])
+    managers.add_row(["south", "bo", "2"])
+    managers.add_row(["south", "cy", "3"])
+    let joined = sales.join(&managers, "region", "region")
+    say(joined.select(["region", "product", "manager", "qty_2"]).to_csv())
+    let mut edited = sales.head(2)
+    edited.set(0, "qty", "99")
+    edited.add_column("note", "new")
+    say(edited.to_csv())
+    print(Frame.from_csv("a,b\n1,2,3\n").is_none())
+
+    # jobs
+    let mut plan = JobGraph.new()
+    let fetch = plan.add("fetch", 3, 0)
+    let lint = plan.add("lint", 1, 5)
+    let build = plan.add("build", 5, 0)
+    let unit = plan.add("unit-test", 4, 1)
+    let docs = plan.add("docs", 2, 0)
+    let ship = plan.add("ship", 1, 0)
+    plan.depends(build, fetch)
+    plan.depends(unit, build)
+    plan.depends(docs, fetch)
+    plan.depends(ship, unit)
+    plan.depends(ship, docs)
+    plan.depends(ship, lint)
+    match plan.order() {
+        Ok(order) => {
+            let mut line = String.new()
+            for job in order {
+                line.push(plan.name(job))
+                line.push(" ")
+            }
+            say(move line)
+        }
+        Err(problem) => { say(move problem) }
+    }
+    match plan.waves() {
+        Ok(waves) => {
+            for w in 0..waves.len() {
+                let mut line = String.from("wave ")
+                line.push_i64(w)
+                line.push(":")
+                for job in waves[w] {
+                    line.push(" ")
+                    line.push(plan.name(job))
+                }
+                say(move line)
+            }
+        }
+        Err(problem) => { say(move problem) }
+    }
+    print(plan.critical_length())
+    let mut path = String.new()
+    for job in plan.critical_path() {
+        path.push(plan.name(job))
+        path.push(" ")
+    }
+    say(move path)
+    print(plan.schedule_length(1))
+    print(plan.schedule_length(2))
+    print(plan.schedule_length(10))
+    print(plan.find("docs"))
+    print(plan.needs_of(ship).len())
+    print(plan.needed_by(fetch).len())
+    plan.depends(fetch, ship)
+    match plan.order() {
+        Ok(order) => { print("no cycle?") }
+        Err(problem) => { say(move problem) }
+    }
+    print(plan.critical_length())
+}
+
+func join_strings(values: &List<String>) -> String {
+    let mut out = String.new()
+    for i in 0..values.len() {
+        if i > 0 { out.push("|") }
+        out.push(values[i].as_str())
+    }
+    return out
+}

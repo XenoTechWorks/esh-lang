@@ -1,0 +1,531 @@
+package std.frame
+
+import std.csv.*
+import std.table.*
+import std.text.*
+
+# Small in-memory data tables: load CSV, filter, sort, group, join, and
+# print. Every cell is text; numeric operations parse on the way.
+#
+#     let sales = Frame.from_csv(text) ?? Frame.new(["region", "amount"])
+#     let big = sales.where_number("amount", Compare.AtLeast, 100.0)
+#     let totals = big.group_by("region", "amount", Aggregate.Sum)
+#     print(totals.sort_by("sum", Order.Descending).to_table().as_str())
+#
+# Operations return new frames and leave the original unchanged.
+
+enum Compare { Equal, NotEqual, Less, AtMost, Greater, AtLeast }
+enum Order { Ascending, Descending }
+enum Aggregate { Count, Sum, Mean, Min, Max, First, CountDistinct }
+
+struct Frame {
+    priv names: List<String>
+    # Row-major cells.
+    priv cells: List<String>
+    priv row_count: i64
+
+    static func new(columns: &List<str>) -> Frame {
+        let mut names = List<String>()
+        for name in columns { names.add(String.from(name)) }
+        return Frame(names: move names, cells: List<String>(), row_count: 0)
+    }
+
+    # The first record is the header; None for malformed CSV or ragged rows.
+    static func from_csv(text: str) -> Option<Frame> {
+        let records = parse(text)?
+        if records.len() == 0 { return None }
+        let mut names = List<String>()
+        for k in 0..records[0].len() { names.add(records[0][k].copy()) }
+        let width = names.len()
+        let mut frame = Frame(names: move names, cells: List<String>(), row_count: 0)
+        for r in 1..records.len() {
+            # A trailing blank line parses as one empty field.
+            if records[r].len() == 1 && records[r][0].len() == 0 && width > 1 { continue }
+            if records[r].len() != width { return None }
+            for k in 0..width { frame.cells.add(records[r][k].copy()) }
+            frame.row_count = frame.row_count + 1
+        }
+        return Some(move frame)
+    }
+
+    priv func empty_like() -> Frame {
+        let mut names = List<String>()
+        for k in 0..self.names.len() { names.add(self.names[k].copy()) }
+        return Frame(names: move names, cells: List<String>(), row_count: 0)
+    }
+
+    priv mut func copy_row_from(other: &Frame, row: i64) {
+        let width = other.names.len()
+        for k in 0..width { self.cells.add(other.cells[row * width + k].copy()) }
+        self.row_count = self.row_count + 1
+    }
+
+    func copy() -> Frame {
+        let mut out = self.empty_like()
+        for r in 0..self.row_count { out.copy_row_from(&self, r) }
+        return out
+    }
+
+    func rows() -> i64 { return self.row_count }
+    func columns() -> i64 { return self.names.len() }
+    func column_name(index: i64) -> str { return self.names[index].as_str() }
+
+    func column_names() -> List<str> {
+        let mut out = List<str>()
+        for k in 0..self.names.len() { out.add(self.names[k].as_str()) }
+        return out
+    }
+
+    # The index of a column, or -1.
+    func column(name: str) -> i64 {
+        for k in 0..self.names.len() {
+            if self.names[k].equals_str(name) { return k }
+        }
+        return -1
+    }
+
+    priv func need(name: str) -> i64 {
+        let index = self.column(name)
+        if index < 0 { panic("no such column in the frame") }
+        return index
+    }
+
+    # Missing cells are blank; extra cells are an error.
+    mut func add_row(values: &List<str>) {
+        if values.len() > self.names.len() { panic("row has more cells than the frame has columns") }
+        for k in 0..self.names.len() {
+            if k < values.len() { self.cells.add(String.from(values.get(k))) } else { self.cells.add(String.new()) }
+        }
+        self.row_count = self.row_count + 1
+    }
+
+    func get(row: i64, column: str) -> str {
+        return self.cells[row * self.names.len() + self.need(column)].as_str()
+    }
+
+    func at(row: i64, column: i64) -> str { return self.cells[row * self.names.len() + column].as_str() }
+
+    # The cell as a number, or None when it is not one.
+    func number(row: i64, column: str) -> Option<f64> {
+        let text = trim(self.get(row, column))
+        if !is_number(text.as_str()) { return None }
+        return Some(parse_f64_or(text.as_str(), 0.0))
+    }
+
+    mut func set(row: i64, column: str, value: str) {
+        let index = row * self.names.len() + self.need(column)
+        self.cells[index] = String.from(value)
+    }
+
+    # Adds a column filled with `value`.
+    mut func add_column(name: str, value: str) {
+        let width = self.names.len()
+        let mut cells = List<String>()
+        for r in 0..self.row_count {
+            for k in 0..width { cells.add(self.cells[r * width + k].copy()) }
+            cells.add(String.from(value))
+        }
+        self.names.add(String.from(name))
+        self.cells = move cells
+    }
+
+    # ----- selecting -----------------------------------------------------------
+
+    func where_equals(column: str, value: str) -> Frame {
+        let index = self.need(column)
+        let mut out = self.empty_like()
+        for r in 0..self.row_count {
+            if self.at(r, index) == value { out.copy_row_from(&self, r) }
+        }
+        return out
+    }
+
+    func where_contains(column: str, part: str) -> Frame {
+        let index = self.need(column)
+        let mut out = self.empty_like()
+        for r in 0..self.row_count {
+            if find(self.at(r, index), part) >= 0 { out.copy_row_from(&self, r) }
+        }
+        return out
+    }
+
+    # Rows whose cell is a number satisfying the comparison (others are dropped).
+    func where_number(column: str, how: Compare, value: f64) -> Frame {
+        let index = self.need(column)
+        let mut out = self.empty_like()
+        for r in 0..self.row_count {
+            let text = trim(self.at(r, index))
+            if !is_number(text.as_str()) { continue }
+            let cell = parse_f64_or(text.as_str(), 0.0)
+            let mut keep = false
+            if how == Compare.Equal { keep = cell == value }
+            if how == Compare.NotEqual { keep = cell != value }
+            if how == Compare.Less { keep = cell < value }
+            if how == Compare.AtMost { keep = cell <= value }
+            if how == Compare.Greater { keep = cell > value }
+            if how == Compare.AtLeast { keep = cell >= value }
+            if keep { out.copy_row_from(&self, r) }
+        }
+        return out
+    }
+
+    # Only the named columns, in the given order.
+    func select(columns: &List<str>) -> Frame {
+        let mut indexes = List<i64>()
+        for name in columns { indexes.add(self.need(name)) }
+        let mut out = Frame.new(columns)
+        let width = self.names.len()
+        for r in 0..self.row_count {
+            for index in indexes { out.cells.add(self.cells[r * width + index].copy()) }
+            out.row_count = out.row_count + 1
+        }
+        return out
+    }
+
+    func head(count: i64) -> Frame {
+        let mut out = self.empty_like()
+        for r in 0..count.min(self.row_count) { out.copy_row_from(&self, r) }
+        return out
+    }
+
+    # Distinct values of a column, in first-seen order.
+    func distinct(column: str) -> List<String> {
+        let index = self.need(column)
+        let mut seen = HashText.new()
+        let mut out = List<String>()
+        for r in 0..self.row_count {
+            let value = self.at(r, index)
+            if seen.insert(value) { out.add(String.from(value)) }
+        }
+        return out
+    }
+
+    # ----- ordering ---------------------------------------------------------------
+
+    # A stable sort by one column: numerically when at least half of the
+    # non-blank cells are numbers (other cells then sort last, like "n/a"),
+    # as text otherwise. Blank cells always sort last.
+    func sort_by(column: str, order: Order) -> Frame {
+        let index = self.need(column)
+        let mut filled = 0
+        let mut numbers = 0
+        for r in 0..self.row_count {
+            let text = trim(self.at(r, index))
+            if text.len() > 0 { filled = filled + 1 }
+            if is_number(text.as_str()) { numbers = numbers + 1 }
+        }
+        let numeric = numbers > 0 && numbers * 2 >= filled
+        # Merge sort over row indexes.
+        let mut rows = List<i64>()
+        for r in 0..self.row_count { rows.add(r) }
+        let mut width = 1
+        while width < rows.len() {
+            let mut merged = List<i64>()
+            let mut start = 0
+            while start < rows.len() {
+                let middle = (start + width).min(rows.len())
+                let end = (start + 2 * width).min(rows.len())
+                let mut i = start
+                let mut j = middle
+                while i < middle || j < end {
+                    let mut take_left = j >= end
+                    if i < middle && j < end {
+                        take_left = self.compare_rows(rows.get(j), rows.get(i), index, numeric, order) >= 0
+                    }
+                    if take_left {
+                        merged.add(rows.get(i))
+                        i = i + 1
+                    } else {
+                        merged.add(rows.get(j))
+                        j = j + 1
+                    }
+                }
+                start = end
+            }
+            rows = move merged
+            width = width * 2
+        }
+        let mut out = self.empty_like()
+        for r in rows { out.copy_row_from(&self, r) }
+        return out
+    }
+
+    # Positive when row a sorts after row b.
+    priv func compare_rows(a: i64, b: i64, index: i64, numeric: bool, order: Order) -> i64 {
+        let left = trim(self.at(a, index))
+        let right = trim(self.at(b, index))
+        # Blanks (and, in a numeric column, non-numbers) last in either order.
+        let left_missing = left.len() == 0 || (numeric && !is_number(left.as_str()))
+        let right_missing = right.len() == 0 || (numeric && !is_number(right.as_str()))
+        if left_missing || right_missing {
+            if left_missing && right_missing { return 0 }
+            if left_missing { return 1 }
+            return -1
+        }
+        let mut result = 0
+        if numeric {
+            let x = parse_f64_or(left.as_str(), 0.0)
+            let y = parse_f64_or(right.as_str(), 0.0)
+            if x < y { result = -1 }
+            if x > y { result = 1 }
+        } else {
+            result = compare(left.as_str(), right.as_str())
+        }
+        if order == Order.Descending { return -result }
+        return result
+    }
+
+    # ----- grouping and joining ---------------------------------------------------
+
+    # One row per distinct key (first-seen order) with the aggregate of
+    # `value_column` in a column named count, sum, mean, min, max, first or
+    # distinct. Non-numeric cells are skipped by Sum, Mean, Min and Max.
+    func group_by(key_column: str, value_column: str, how: Aggregate) -> Frame {
+        let key = self.need(key_column)
+        let value = self.need(value_column)
+        let mut groups = HashText.new()
+        let mut keys = List<String>()
+        let mut counts = List<i64>()
+        let mut sums = List<f64>()
+        let mut numbers = List<i64>()
+        let mut lows = List<f64>()
+        let mut highs = List<f64>()
+        let mut firsts = List<String>()
+        let mut distinct_seen = HashText.new()
+        let mut distinct_counts = List<i64>()
+        for r in 0..self.row_count {
+            let name = self.at(r, key)
+            let mut g = groups.index_of(name)
+            if g < 0 {
+                groups.insert(name)
+                g = keys.len()
+                keys.add(String.from(name))
+                counts.add(0)
+                sums.add(0.0)
+                numbers.add(0)
+                lows.add(0.0)
+                highs.add(0.0)
+                firsts.add(String.from(self.at(r, value)))
+                distinct_counts.add(0)
+            }
+            counts.set(g, counts.get(g) + 1)
+            let mut pair = String.new()
+            pair.push_i64(g)
+            pair.push(":")
+            pair.push(self.at(r, value))
+            if distinct_seen.insert(pair.as_str()) { distinct_counts.set(g, distinct_counts.get(g) + 1) }
+            let text = trim(self.at(r, value))
+            if is_number(text.as_str()) {
+                let x = parse_f64_or(text.as_str(), 0.0)
+                if numbers.get(g) == 0 {
+                    lows.set(g, x)
+                    highs.set(g, x)
+                } else {
+                    lows.set(g, lows.get(g).min(x))
+                    highs.set(g, highs.get(g).max(x))
+                }
+                sums.set(g, sums.get(g) + x)
+                numbers.set(g, numbers.get(g) + 1)
+            }
+        }
+        let mut label = "count"
+        if how == Aggregate.Sum { label = "sum" }
+        if how == Aggregate.Mean { label = "mean" }
+        if how == Aggregate.Min { label = "min" }
+        if how == Aggregate.Max { label = "max" }
+        if how == Aggregate.First { label = "first" }
+        if how == Aggregate.CountDistinct { label = "distinct" }
+        let mut out = Frame.new([key_column, label])
+        for g in 0..keys.len() {
+            let mut cell = String.new()
+            if how == Aggregate.Count {
+                cell.push_i64(counts.get(g))
+            } else if how == Aggregate.CountDistinct {
+                cell.push_i64(distinct_counts.get(g))
+            } else if how == Aggregate.First {
+                cell.push(firsts[g].as_str())
+            } else if numbers.get(g) > 0 {
+                let mut result = sums.get(g)
+                if how == Aggregate.Mean { result = sums.get(g) / numbers.get(g).to_f64() }
+                if how == Aggregate.Min { result = lows.get(g) }
+                if how == Aggregate.Max { result = highs.get(g) }
+                cell = number_text(result)
+            }
+            out.add_row([keys[g].as_str(), cell.as_str()])
+        }
+        return out
+    }
+
+    # Inner join on equal key cells: every column of this frame, then the
+    # other frame's columns except its key (renamed with "_2" on a clash).
+    func join(other: &Frame, key_column: str, other_key: str) -> Frame {
+        let key = self.need(key_column)
+        let their_key = other.need(other_key)
+        let mut names = List<String>()
+        for k in 0..self.names.len() { names.add(self.names[k].copy()) }
+        for k in 0..other.names.len() {
+            if k == their_key { continue }
+            let mut name = other.names[k].copy()
+            if self.column(name.as_str()) >= 0 { name.push("_2") }
+            names.add(move name)
+        }
+        let mut out = Frame(names: move names, cells: List<String>(), row_count: 0)
+        # Index the other frame's keys.
+        let mut index = HashText.new()
+        let mut first_row = List<i64>()
+        let mut next_row = List<i64>()
+        let mut last_row = List<i64>()
+        for r in 0..other.row_count {
+            next_row.add(-1)
+            let value = other.at(r, their_key)
+            let slot = index.index_of(value)
+            if slot < 0 {
+                index.insert(value)
+                first_row.add(r)
+                last_row.add(r)
+            } else {
+                next_row.set(last_row.get(slot), r)
+                last_row.set(slot, r)
+            }
+        }
+        let width = self.names.len()
+        for r in 0..self.row_count {
+            let slot = index.index_of(self.at(r, key))
+            if slot < 0 { continue }
+            let mut match_row = first_row.get(slot)
+            while match_row >= 0 {
+                for k in 0..width { out.cells.add(self.cells[r * width + k].copy()) }
+                for k in 0..other.names.len() {
+                    if k != their_key { out.cells.add(String.from(other.at(match_row, k))) }
+                }
+                out.row_count = out.row_count + 1
+                match_row = next_row.get(match_row)
+            }
+        }
+        return out
+    }
+
+    # Sum of a column's numeric cells.
+    func sum(column: str) -> f64 {
+        let index = self.need(column)
+        let mut total = 0.0
+        for r in 0..self.row_count {
+            let text = trim(self.at(r, index))
+            if is_number(text.as_str()) { total = total + parse_f64_or(text.as_str(), 0.0) }
+        }
+        return total
+    }
+
+    # Mean of a column's numeric cells (0 when there are none).
+    func mean(column: str) -> f64 {
+        let index = self.need(column)
+        let mut total = 0.0
+        let mut count = 0
+        for r in 0..self.row_count {
+            let text = trim(self.at(r, index))
+            if is_number(text.as_str()) {
+                total = total + parse_f64_or(text.as_str(), 0.0)
+                count = count + 1
+            }
+        }
+        if count == 0 { return 0.0 }
+        return total / count.to_f64()
+    }
+
+    # ----- output --------------------------------------------------------------------
+
+    func to_csv() -> String {
+        let mut writer = CsvWriter.new()
+        for k in 0..self.names.len() { writer.field(self.names[k].as_str()) }
+        writer.end_row()
+        for r in 0..self.row_count {
+            for k in 0..self.names.len() { writer.field(self.at(r, k)) }
+            writer.end_row()
+        }
+        return String.from(writer.as_str())
+    }
+
+    # A box-drawn table; numeric columns are right-aligned.
+    func to_table() -> String {
+        let mut table = Table.new(&self.column_names())
+        for k in 0..self.names.len() {
+            let mut numeric = self.row_count > 0
+            for r in 0..self.row_count {
+                let text = trim(self.at(r, k))
+                if text.len() > 0 && !is_number(text.as_str()) { numeric = false }
+            }
+            if numeric { table.align(k, Align.Right) }
+        }
+        let width = self.names.len()
+        for r in 0..self.row_count {
+            let mut row = List<str>()
+            for k in 0..width { row.add(self.at(r, k)) }
+            table.row(&row)
+        }
+        return table.render(Style.Box)
+    }
+}
+
+# Shortest text for a number: integers without ".0", others with up to 6
+# decimals and no trailing zeros.
+func number_text(value: f64) -> String {
+    let mut out = String.new()
+    if value.abs() < 1.0e15 && value == value.to_i64().to_f64() {
+        out.push_i64(value.to_i64())
+        return out
+    }
+    out.push_f64(value, 6)
+    let mut end = out.len()
+    while end > 0 && out.byte_at(end - 1) == 48 { end = end - 1 }
+    if end > 0 && out.byte_at(end - 1) == 46 { end = end - 1 }
+    out.truncate(end)
+    return out
+}
+
+# A set of strings with insertion indexes (the frame's grouping index).
+struct HashText {
+    priv slots: List<i64>
+    priv texts: List<String>
+    priv hashes: List<u64>
+
+    static func new() -> HashText {
+        let mut slots = List<i64>()
+        for k in 0..16 { slots.add(-1) }
+        return HashText(slots: move slots, texts: List<String>(), hashes: List<u64>())
+    }
+
+    func index_of(text: str) -> i64 {
+        let hash = text.hash()
+        let mask = self.slots.len() - 1
+        let mut at = (hash & mask.to_u64()).to_i64()
+        while true {
+            let entry = self.slots.get(at)
+            if entry < 0 { return -1 }
+            if self.hashes.get(entry) == hash && self.texts[entry].equals_str(text) { return entry }
+            at = (at + 1) & mask
+        }
+        return -1
+    }
+
+    # Adds the text; false when it was already present.
+    mut func insert(text: str) -> bool {
+        if self.index_of(text) >= 0 { return false }
+        if (self.texts.len() + 1) * 4 > self.slots.len() * 3 {
+            let mut bigger = List<i64>()
+            for k in 0..self.slots.len() * 2 { bigger.add(-1) }
+            self.slots = move bigger
+            for entry in 0..self.texts.len() { self.place(entry) }
+        }
+        self.texts.add(String.from(text))
+        self.hashes.add(text.hash())
+        self.place(self.texts.len() - 1)
+        return true
+    }
+
+    priv mut func place(entry: i64) {
+        let mask = self.slots.len() - 1
+        let mut at = (self.hashes.get(entry) & mask.to_u64()).to_i64()
+        while self.slots.get(at) >= 0 { at = (at + 1) & mask }
+        self.slots.set(at, entry)
+    }
+}

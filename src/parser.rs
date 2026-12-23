@@ -837,6 +837,24 @@ fn for_each(token: Token, name: Token, items: Expr, body: Vec<Stmt>) -> Stmt {
     let mut statements = Vec::new();
     let items = if is_place(&items) {
         items
+    } else if let Expr::Index(bracket, base, index) = &items {
+        if is_place(base) {
+            // `for x in rows[i]`: walk the element in place (an owned element
+            // cannot be copied out); the index is fixed before the loop.
+            let fixed = hidden("at");
+            statements.push(Stmt::Let {
+                token: token.clone(),
+                name: fixed.clone(),
+                mutable: false,
+                annotation: None,
+                value: (**index).clone(),
+            });
+            Expr::Index(bracket.clone(), base.clone(), Box::new(Expr::Name(fixed)))
+        } else {
+            let holder = hidden("items");
+            statements.push(Stmt::Let { token: token.clone(), name: holder.clone(), mutable: false, annotation: None, value: items });
+            Expr::Name(holder)
+        }
     } else {
         let holder = hidden("items");
         statements.push(Stmt::Let { token: token.clone(), name: holder.clone(), mutable: false, annotation: None, value: items });

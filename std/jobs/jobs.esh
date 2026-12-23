@@ -1,0 +1,334 @@
+package std.jobs
+
+import std.text.*
+
+# Planning jobs that depend on each other: a run order that respects
+# dependencies and priorities, parallel waves, cycle reports, and the
+# critical path.
+#
+#     let mut plan = JobGraph.new()
+#     let fetch = plan.add("fetch", 3, 10)          # name, duration, priority
+#     let build = plan.add("build", 5, 0)
+#     let test = plan.add("test", 4, 0)
+#     plan.depends(build, fetch)                    # build needs fetch
+#     plan.depends(test, build)
+#     match plan.order() { Ok(order) => ..., Err(cycle) => print(cycle.as_str()) }
+#     print(plan.critical_length())                 # 12
+#
+# Among jobs that are ready, higher priority runs first, then the order
+# they were added in.
+
+struct JobGraph {
+    priv names: List<String>
+    priv durations: List<i64>
+    priv priorities: List<i64>
+    # Edges: needs[k] must finish before job owner[k] starts.
+    priv owner: List<i64>
+    priv needs: List<i64>
+
+    static func new() -> JobGraph {
+        return JobGraph(names: List<String>(), durations: List<i64>(), priorities: List<i64>(),
+                        owner: List<i64>(), needs: List<i64>())
+    }
+
+    # Adds a job; returns its id.
+    mut func add(name: str, duration: i64, priority: i64) -> i64 {
+        if duration < 0 { panic("a job duration cannot be negative") }
+        self.names.add(String.from(name))
+        self.durations.add(duration)
+        self.priorities.add(priority)
+        return self.names.len() - 1
+    }
+
+    # `job` cannot start before `needed` has finished.
+    mut func depends(job: i64, needed: i64) {
+        if job < 0 || needed < 0 || job >= self.names.len() || needed >= self.names.len() { panic("unknown job id") }
+        for k in 0..self.owner.len() {
+            if self.owner.get(k) == job && self.needs.get(k) == needed { return }
+        }
+        self.owner.add(job)
+        self.needs.add(needed)
+    }
+
+    func len() -> i64 { return self.names.len() }
+    func name(job: i64) -> str { return self.names[job].as_str() }
+
+    # The id of the job with this name, or -1.
+    func find(name: str) -> i64 {
+        for k in 0..self.names.len() {
+            if self.names[k].equals_str(name) { return k }
+        }
+        return -1
+    }
+
+    # Jobs that `job` directly needs.
+    func needs_of(job: i64) -> List<i64> {
+        let mut out = List<i64>()
+        for k in 0..self.owner.len() {
+            if self.owner.get(k) == job { out.add(self.needs.get(k)) }
+        }
+        return out
+    }
+
+    # Jobs that directly need `job`.
+    func needed_by(job: i64) -> List<i64> {
+        let mut out = List<i64>()
+        for k in 0..self.owner.len() {
+            if self.needs.get(k) == job { out.add(self.owner.get(k)) }
+        }
+        return out
+    }
+
+    # Adjacency in compressed form: for each job, the jobs that need it.
+    priv func dependents() -> List<i64> {
+        let n = self.names.len()
+        let mut starts = List<i64>()
+        for k in 0..n + 1 { starts.add(0) }
+        for k in 0..self.needs.len() { starts.set(self.needs.get(k) + 1, starts.get(self.needs.get(k) + 1) + 1) }
+        for k in 0..n { starts.set(k + 1, starts.get(k + 1) + starts.get(k)) }
+        let mut fill = starts.copy()
+        let mut out = List<i64>()
+        for k in 0..self.needs.len() { out.add(0) }
+        for k in 0..self.needs.len() {
+            let from = self.needs.get(k)
+            out.set(fill.get(from), self.owner.get(k))
+            fill.set(from, fill.get(from) + 1)
+        }
+        # Prefix offsets first, then the targets.
+        let mut combined = starts.copy()
+        combined.extend(&out)
+        return combined
+    }
+
+    # A run order (job ids); Err names a dependency cycle.
+    func order() -> Result<List<i64>, String> {
+        let n = self.names.len()
+        let graph = self.dependents()
+        let mut waiting = List<i64>()
+        for k in 0..n { waiting.add(0) }
+        for k in 0..self.owner.len() { waiting.set(self.owner.get(k), waiting.get(self.owner.get(k)) + 1) }
+        # A binary heap of ready jobs: higher priority, then lower id.
+        let mut heap = ReadyQueue.new(&self.priorities)
+        for k in 0..n {
+            if waiting.get(k) == 0 { heap.push(k) }
+        }
+        let mut out = List<i64>()
+        while heap.len() > 0 {
+            let job = heap.pop()
+            out.add(job)
+            for k in graph.get(job)..graph.get(job + 1) {
+                let next = graph.get(n + 1 + k)
+                waiting.set(next, waiting.get(next) - 1)
+                if waiting.get(next) == 0 { heap.push(next) }
+            }
+        }
+        if out.len() < n { return Err(self.describe_cycle(&waiting)) }
+        return Ok(move out)
+    }
+
+    # Groups of jobs that can run at the same time: every job's needs are
+    # in earlier waves. Err names a cycle.
+    func waves() -> Result<List<List<i64>>, String> {
+        let n = self.names.len()
+        let order = self.order()?
+        let mut level = List<i64>()
+        for k in 0..n { level.add(0) }
+        let mut deepest = -1
+        for job in order {
+            let mut depth = 0
+            for needed in self.needs_of(job) { depth = depth.max(level.get(needed) + 1) }
+            level.set(job, depth)
+            deepest = deepest.max(depth)
+        }
+        let mut out = List<List<i64>>()
+        for d in 0..deepest + 1 {
+            let mut wave = List<i64>()
+            for job in order {
+                if level.get(job) == d { wave.add(job) }
+            }
+            out.add(move wave)
+        }
+        return Ok(move out)
+    }
+
+    # Earliest start time of every job with unlimited workers (-1 entries
+    # when there is a cycle).
+    func earliest_starts() -> List<i64> {
+        let n = self.names.len()
+        let mut starts = List<i64>()
+        for k in 0..n { starts.add(-1) }
+        match self.order() {
+            Ok(order) => {
+                for job in order {
+                    let mut start = 0
+                    for needed in self.needs_of(job) { start = start.max(starts.get(needed) + self.durations.get(needed)) }
+                    starts.set(job, start)
+                }
+            }
+            Err(problem) => {}
+        }
+        return starts
+    }
+
+    # The shortest possible total time with unlimited workers (-1 with a cycle).
+    func critical_length() -> i64 {
+        let starts = self.earliest_starts()
+        let mut total = 0
+        for k in 0..starts.len() {
+            if starts.get(k) < 0 { return -1 }
+            total = total.max(starts.get(k) + self.durations.get(k))
+        }
+        return total
+    }
+
+    # One longest chain of dependent jobs, first to last.
+    func critical_path() -> List<i64> {
+        let starts = self.earliest_starts()
+        let mut out = List<i64>()
+        let total = self.critical_length()
+        if total < 0 || self.names.len() == 0 { return out }
+        # Start from a job that finishes last, walk back through needs that
+        # finish exactly when it starts.
+        let mut current = -1
+        for k in 0..starts.len() {
+            if current < 0 && starts.get(k) + self.durations.get(k) == total { current = k }
+        }
+        while current >= 0 {
+            out.add(current)
+            let mut previous = -1
+            for needed in self.needs_of(current) {
+                if previous < 0 && starts.get(needed) + self.durations.get(needed) == starts.get(current) { previous = needed }
+            }
+            current = previous
+        }
+        out.reverse()
+        return out
+    }
+
+    # Simulates `workers` running jobs in priority order as soon as their
+    # needs finish; returns the total time (-1 with a cycle).
+    func schedule_length(workers: i64) -> i64 {
+        if workers < 1 { panic("schedule_length needs at least one worker") }
+        let n = self.names.len()
+        let mut waiting = List<i64>()
+        for k in 0..n { waiting.add(0) }
+        for k in 0..self.owner.len() { waiting.set(self.owner.get(k), waiting.get(self.owner.get(k)) + 1) }
+        let graph = self.dependents()
+        let mut ready = ReadyQueue.new(&self.priorities)
+        for k in 0..n {
+            if waiting.get(k) == 0 { ready.push(k) }
+        }
+        let mut running_job = List<i64>()
+        let mut running_end = List<i64>()
+        let mut now = 0
+        let mut done = 0
+        while done < n {
+            while ready.len() > 0 && running_job.len() < workers {
+                let job = ready.pop()
+                running_job.add(job)
+                running_end.add(now + self.durations.get(job))
+            }
+            if running_job.len() == 0 { return -1 }
+            # Finish everything that ends first.
+            let mut soonest = running_end.get(0)
+            for k in 1..running_end.len() { soonest = soonest.min(running_end.get(k)) }
+            now = soonest
+            let mut k = 0
+            while k < running_job.len() {
+                if running_end.get(k) == now {
+                    let job = running_job.remove(k)
+                    let ignored = running_end.remove(k)
+                    done = done + 1
+                    for e in graph.get(job)..graph.get(job + 1) {
+                        let next = graph.get(n + 1 + e)
+                        waiting.set(next, waiting.get(next) - 1)
+                        if waiting.get(next) == 0 { ready.push(next) }
+                    }
+                } else {
+                    k = k + 1
+                }
+            }
+        }
+        return now
+    }
+
+    # "a -> b -> c -> a" for one cycle among the jobs still waiting.
+    priv func describe_cycle(waiting: &List<i64>) -> String {
+        # Walk needs among stuck jobs until a job repeats.
+        let mut start = -1
+        for k in 0..waiting.len() {
+            if start < 0 && waiting.get(k) > 0 { start = k }
+        }
+        let mut path = List<i64>()
+        let mut seen_at = List<i64>()
+        for k in 0..waiting.len() { seen_at.add(-1) }
+        let mut current = start
+        while seen_at.get(current) < 0 {
+            seen_at.set(current, path.len())
+            path.add(current)
+            let mut next = -1
+            for needed in self.needs_of(current) {
+                if next < 0 && waiting.get(needed) > 0 { next = needed }
+            }
+            current = next
+        }
+        let mut out = String.from("dependency cycle: ")
+        # The cycle runs from the repeated job back to itself; print it in
+        # "needed before" order.
+        let mut k = path.len() - 1
+        while k >= seen_at.get(current) {
+            out.push(self.names[path.get(k)].as_str())
+            out.push(" -> ")
+            k = k - 1
+        }
+        out.push(self.names[path.get(path.len() - 1)].as_str())
+        return out
+    }
+}
+
+# Ready jobs: higher priority first, then lower id.
+struct ReadyQueue {
+    priv items: List<i64>
+    priv priorities: List<i64>
+
+    static func new(priorities: &List<i64>) -> ReadyQueue {
+        return ReadyQueue(items: List<i64>(), priorities: priorities.copy())
+    }
+
+    func len() -> i64 { return self.items.len() }
+
+    priv func before(a: i64, b: i64) -> bool {
+        if self.priorities.get(a) != self.priorities.get(b) { return self.priorities.get(a) > self.priorities.get(b) }
+        return a < b
+    }
+
+    mut func push(job: i64) {
+        self.items.add(job)
+        let mut at = self.items.len() - 1
+        while at > 0 {
+            let parent = (at - 1) / 2
+            if !self.before(self.items.get(at), self.items.get(parent)) { break }
+            self.items.swap(at, parent)
+            at = parent
+        }
+    }
+
+    mut func pop() -> i64 {
+        let top = self.items.get(0)
+        let last = self.items.pop()
+        if self.items.len() == 0 { return top }
+        self.items.set(0, last)
+        let mut at = 0
+        while true {
+            let left = 2 * at + 1
+            let right = left + 1
+            let mut best = at
+            if left < self.items.len() && self.before(self.items.get(left), self.items.get(best)) { best = left }
+            if right < self.items.len() && self.before(self.items.get(right), self.items.get(best)) { best = right }
+            if best == at { break }
+            self.items.swap(at, best)
+            at = best
+        }
+        return top
+    }
+}

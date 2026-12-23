@@ -1,6 +1,7 @@
 package std.table
 
 import std.text.*
+import std.unicode.*
 
 # Text tables for terminals and logs: columns sized to their contents,
 # per-column alignment, and plain, box-drawing or Markdown borders.
@@ -11,8 +12,8 @@ import std.text.*
 #     table.row(["isora", "ESH", "7"])
 #     print(table.render(Style.Box).as_str())
 #
-# Widths count UTF-8 characters, so accented letters line up; wide
-# characters (CJK, emoji) take one column each here.
+# Widths are terminal columns (std.unicode): accented letters take one,
+# CJK characters and emoji two, combining marks none, so columns line up.
 
 enum Align { Left, Right, Center }
 enum Style { Plain, Ascii, Box, Markdown }
@@ -54,8 +55,8 @@ struct Table {
     priv func widths() -> List<i64> {
         let mut out = List<i64>()
         for c in 0..self.header.len() {
-            let mut width = char_count(self.header[c].as_str())
-            for r in 0..self.row_count { width = width.max(char_count(self.cell(r, c))) }
+            let mut width = text_width(self.header[c].as_str())
+            for r in 0..self.row_count { width = width.max(text_width(self.cell(r, c))) }
             out.add(width)
         }
         return out
@@ -138,7 +139,7 @@ struct Table {
 
 # `text` padded to `width` columns (no trailing spaces when `trim_end`).
 func pad(text: str, width: i64, how: Align, trim_end: bool) -> String {
-    let gap = (width - char_count(text)).max(0)
+    let gap = (width - text_width(text)).max(0)
     let mut left = 0
     if how == Align.Right { left = gap }
     if how == Align.Center { left = gap / 2 }

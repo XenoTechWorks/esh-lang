@@ -101,6 +101,8 @@ The standard library is ordinary ESH source in `std/`:
 | `std.yaml` | `parse_yaml`: YAML 1.2 configuration into a `JsonDoc` (block and flow collections, every scalar style, block scalars with chomping, anchors, aliases, merge keys); one document | all |
 | `std.unicode` | `text_width` and `char_width` (terminal columns: wide CJK and emoji, zero-width marks), `fit_width`, `pad_width`, `center_width`, `uppercase`, `lowercase`, `titlecase`, `is_letter`, `code_points`, `reverse_text` | all |
 | `std.dotenv` | `parse_dotenv`: `.env` files with quoting, multi-line values, `${NAME:-default}` expansion; `DotEnv` get, set, write back | all |
+| `std.frame` | `Frame`: CSV-backed data tables with `where_equals`, `where_number`, `where_contains`, `select`, stable `sort_by`, `group_by` (count, sum, mean, min, max, first, distinct), `join`, `distinct`, `to_csv`, `to_table` | all |
+| `std.jobs` | `JobGraph`: dependency-respecting run order with priorities, parallel `waves`, cycle reports, `critical_length`, `critical_path`, `schedule_length(workers)` | all |
 | `std.decimal` | `Decimal`: exact decimals of any size (`parse`, `add`, `sub`, `mul`, `div` and `rescale` with seven `Rounding` modes, `allocate`, `to_grouped`) | all |
 | `std.ratelimit` | `TokenBucket`, `SlidingWindow`, `Backoff` (exponential with full jitter), `CircuitBreaker`; all take the time as an argument | all |
 | `std.glob` | `glob_match` (`*`, `**`, `?`, classes; `/` separates), `fnmatch` (POSIX, matches glibc), `filter_paths`, `literal_prefix` | all |
@@ -119,7 +121,7 @@ The standard library is ordinary ESH source in `std/`:
 | `std.diff` | `diff_lists` (Myers), `unified_diff` (applies with `patch`), `distance`, `similarity` | all |
 | `std.matrix` | `Matrix`: arithmetic, `transpose`, `pow`, `determinant`, `inverse`, `solve`, `least_squares`, `rank`; `polyfit` | hosted |
 | `std.template` | `Template.compile` (Mustache-style variables, sections, inverted sections, lists), `render`, `escape_html` | all |
-| `std.table` | `Table`: aligned columns rendered plain, ASCII, box-drawing or Markdown | all |
+| `std.table` | `Table`: columns aligned by terminal width (CJK and emoji count two), rendered plain, ASCII, box-drawing or Markdown | all |
 | `std.color` | `Rgb`: hex, HSL, HSV, `mix`, `lighten`, `luminance`, `contrast_ratio`, terminal colors | hosted |
 | `std.ui` | `Canvas`, `Font`, `Theme`, `Input`, `Ui` immediate-mode widgets | all |
 | `std.ui.window` | `Window` (SDL2): events, present a canvas | hosted, links SDL2 |
@@ -340,8 +342,11 @@ is still used is an error. Owned struct fields can be replaced the same way
 
 **Looping and list methods.** `for x in items` walks a list, an array, or the
 bytes of a `str`, copying each element (for owned elements, loop over
-`0..items.len()` and use `items[i]` in place). Changing the list inside the
-loop is safe: every access is bounds checked. Built-in methods for every list:
+`0..items.len()` and use `items[i]` in place). An element of a list of lists
+works too: `for x in rows[i]` walks that row in place. Changing the list
+inside the loop is safe: every access is bounds checked. Where a function
+takes `&List<T>` of copyable items, a literal can be passed directly:
+`join(["a", "b"], ", ")`. Built-in methods for every list:
 `is_empty`, `reverse`, `truncate(n)`; for copyable elements: `first`, `last`
 (Options), `copy`, `extend(&other)`, `fill(value)`; with `==`: `contains`,
 `index_of` (Option), `count`, `dedup` (drops repeats next to each other); for

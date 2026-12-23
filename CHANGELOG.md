@@ -91,6 +91,10 @@
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
   base32, base32hex, base58 and Z85 in `std.encoding`
+- A `[..]` literal can be passed where a `&List<T>` of copyable items is
+  expected, and `for x in rows[i]` walks a list element in place
+- New packages `std.frame` (query CSV-backed tables) and `std.jobs` (job
+  dependency planning); `std.table` aligns by display width
 - Constant arrays: `const TABLE: [i64; N] = [...]` is a read-only lookup table
   stored once as static data
 - New packages `std.unicode` (terminal widths, Unicode case mapping, letters;
