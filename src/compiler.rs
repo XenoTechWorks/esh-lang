@@ -1148,7 +1148,12 @@ impl Compiler {
         if matches!(node, Expr::ArrayLiteral(..) | Expr::ArrayRepeat(..)) && is_array(expected) {
             return self.array_value(node, Some(&array_parts(expected).0));
         }
-        if let Expr::ArrayLiteral(token, items) = node {
+        // `[a, b]` or `&[a, b]` where a `&List<T>` is expected.
+        let literal = match node {
+            Expr::Borrow(_, child) if matches!(child.as_ref(), Expr::ArrayLiteral(..)) => child.as_ref(),
+            _ => node,
+        };
+        if let Expr::ArrayLiteral(token, items) = literal {
             if let Some(list_type) = expected.strip_prefix('&') {
                 if is_list(list_type) {
                     return self.borrowed_list_literal(token, items, list_type);

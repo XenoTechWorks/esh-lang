@@ -83,7 +83,7 @@ The standard library is ordinary ESH source in `std/`:
 | `std.path` | `join`, `parent`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `component`, `normalize` | all |
 | `std.time` | `now_ms`, `now_seconds`, `monotonic_ns`, `elapsed_ns`, `sleep_ms`, `now_utc`, `today`; `Date`, `DateTime` (UTC calendar, ISO 8601), `parse_date`, `format_duration`; the `clock` service with `SystemClock` and `FixedClock` | hosted |
 | `std.random` | `Random`: seeded or fresh; `int`, `below`, `next_f64`, `float`, `chance`, `coin`, `gaussian`, `normal`, `exponential`, `permutation`, `shuffled`, `sample`, `weighted`, `split` | hosted |
-| `std.hash` | `fnv1a_64`, `mix64`, `combine`, `crc32` and `Crc32`, `adler32`, `sha256` and incremental `Sha256`, `sha512`, `sha1`, `md5` (with incremental forms), `hmac_sha256`/`512`/`1`, `pbkdf2_sha256`, `constant_time_equals`, `Blake2b` (keyed or not), `Sha3` (224-512) and SHAKE128/256 | all |
+| `std.hash` | `fnv1a_64`, `mix64`, `combine`, `crc32` and `Crc32`, `adler32`, `xxh32`, `xxh64` and `Xxh64`, `sha256` and incremental `Sha256`, `sha512`, `sha1`, `md5` (with incremental forms), `hmac_sha256`/`512`/`1`, `pbkdf2_sha256`, `constant_time_equals`, `Blake2b` (keyed or not), `Sha3` (224-512) and SHAKE128/256 | all |
 | `std.encoding` | `hex_encode`/`hex_decode`, `base64_encode`/`base64_decode` (standard and URL-safe), `url_encode`, `form_encode`, `url_decode` ; base32, base32hex, base58, Z85 | all |
 | `std.json` | `JsonWriter` (compact or pretty), `JsonReader` (streaming pull parser, strict RFC 8259), `quote`, `unescape`, `is_valid`, `JsonDoc` (a tree: `parse`, `find("a.b[2]")`, typed getters, editing, `to_json`) | hosted |
 | `std.csv` | `parse`, `parse_with` (any separator), `parse_line`, `format_field`, `format_row`, `CsvWriter` | all |
@@ -96,13 +96,14 @@ The standard library is ordinary ESH source in `std/`:
 | `std.semver` | `Version` (parse, compare by precedence, bump), `satisfies` with `^ ~ = < <= > >= x *` ranges | all |
 | `std.uuid` | `Uuid`: `random` (version 4), `from_random`, `parse`, `to_string`, `version` | hosted for `random` |
 | `std.ini` | `Ini`: `parse`, `get`, `get_i64`, `get_f64`, `get_bool`, `set`, `remove`, `section_names`, `to_text` | all |
-| `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
+| `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `lz4_compress`, `lz4_decompress` (LZ4 frames, readable by the lz4 tool), `lz4_compress_block`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
 | `std.toml` | `parse_toml`: TOML 1.0 into a `JsonDoc` (tables, arrays of tables, inline tables, all string and number forms) | all |
 | `std.yaml` | `parse_yaml`: YAML 1.2 configuration into a `JsonDoc` (block and flow collections, every scalar style, block scalars with chomping, anchors, aliases, merge keys); one document | all |
 | `std.unicode` | `text_width` and `char_width` (terminal columns: wide CJK and emoji, zero-width marks), `fit_width`, `pad_width`, `center_width`, `uppercase`, `lowercase`, `titlecase`, `is_letter`, `code_points`, `reverse_text` | all |
 | `std.dotenv` | `parse_dotenv`: `.env` files with quoting, multi-line values, `${NAME:-default}` expansion; `DotEnv` get, set, write back | all |
 | `std.frame` | `Frame`: CSV-backed data tables with `where_equals`, `where_number`, `where_contains`, `select`, stable `sort_by`, `group_by` (count, sum, mean, min, max, first, distinct), `join`, `distinct`, `to_csv`, `to_table` | all |
 | `std.jobs` | `JobGraph`: dependency-respecting run order with priorities, parallel `waves`, cycle reports, `critical_length`, `critical_path`, `schedule_length(workers)` | all |
+| `std.qr` | `QrCode.encode` (versions 1-40, four ECC levels, numeric, alphanumeric or byte mode, best mask), `to_text`, `to_compact_text`, `to_image`, `to_svg` | hosted |
 | `std.decimal` | `Decimal`: exact decimals of any size (`parse`, `add`, `sub`, `mul`, `div` and `rescale` with seven `Rounding` modes, `allocate`, `to_grouped`) | all |
 | `std.ratelimit` | `TokenBucket`, `SlidingWindow`, `Backoff` (exponential with full jitter), `CircuitBreaker`; all take the time as an argument | all |
 | `std.glob` | `glob_match` (`*`, `**`, `?`, classes; `/` separates), `fnmatch` (POSIX, matches glibc), `filter_paths`, `literal_prefix` | all |

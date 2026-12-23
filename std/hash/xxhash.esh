@@ -1,0 +1,179 @@
+package std.hash
+
+# xxHash: very fast non-cryptographic hashes (XXH32 and XXH64), the
+# checksums used by LZ4 and Zstandard frames.
+#
+#     print(xxh32(&bytes, 0))                     # u32 value in a u64
+#     print(xxh64_text("hello", 0))
+#     let mut h = Xxh64.new(0)
+#     h.update(&chunk)                             # incremental
+#     print(h.digest())
+
+const XXH32_P1: u64 = 2654435761
+const XXH32_P2: u64 = 2246822519
+const XXH32_P3: u64 = 3266489917
+const XXH32_P4: u64 = 668265263
+const XXH32_P5: u64 = 374761393
+
+const XXH64_P1: u64 = 11400714785074694791
+const XXH64_P2: u64 = 14029467366897019727
+const XXH64_P3: u64 = 1609587929392839161
+const XXH64_P4: u64 = 9650029242287828579
+const XXH64_P5: u64 = 2870177450012600261
+
+func mul32(a: u64, b: u64) -> u64 { return a.wrapping_mul(b) & 0xFFFFFFFF }
+func add32(a: u64, b: u64) -> u64 { return a.wrapping_add(b) & 0xFFFFFFFF }
+func rotl32(value: u64, amount: u64) -> u64 { return ((value << amount) | (value >> (32 - amount))) & 0xFFFFFFFF }
+
+func le32_at(data: &List<i64>, at: i64) -> u64 {
+    return (data.get(at) | (data.get(at + 1) << 8) | (data.get(at + 2) << 16) | (data.get(at + 3) << 24)).to_u64()
+}
+
+func le64_at(data: &List<i64>, at: i64) -> u64 { return le32_at(data, at) | (le32_at(data, at + 4) << 32) }
+
+func xxh32_round(accumulator: u64, lane: u64) -> u64 {
+    return mul32(rotl32(add32(accumulator, mul32(lane, XXH32_P2)), 13), XXH32_P1)
+}
+
+# XXH32 of bytes with a seed (0 to 2^32-1).
+func xxh32(data: &List<i64>, seed: u64) -> u64 { return xxh32_range(data, 0, data.len(), seed) }
+
+func xxh32_text(text: str, seed: u64) -> u64 {
+    let mut bytes = List<i64>()
+    for byte in text { bytes.add(byte) }
+    return xxh32(&bytes, seed)
+}
+
+# XXH32 of data[start..end].
+func xxh32_range(data: &List<i64>, start: i64, end: i64, seed: u64) -> u64 {
+    let length = end - start
+    let mut at = start
+    let mut hash: u64 = 0
+    if length >= 16 {
+        let mut v1 = add32(add32(seed, XXH32_P1), XXH32_P2)
+        let mut v2 = add32(seed, XXH32_P2)
+        let mut v3 = seed & 0xFFFFFFFF
+        let mut v4 = (seed.wrapping_sub(XXH32_P1)) & 0xFFFFFFFF
+        while at + 16 <= end {
+            v1 = xxh32_round(v1, le32_at(data, at))
+            v2 = xxh32_round(v2, le32_at(data, at + 4))
+            v3 = xxh32_round(v3, le32_at(data, at + 8))
+            v4 = xxh32_round(v4, le32_at(data, at + 12))
+            at = at + 16
+        }
+        hash = add32(add32(rotl32(v1, 1), rotl32(v2, 7)), add32(rotl32(v3, 12), rotl32(v4, 18)))
+    } else {
+        hash = add32(seed, XXH32_P5)
+    }
+    hash = add32(hash, length.to_u64() & 0xFFFFFFFF)
+    while at + 4 <= end {
+        hash = mul32(rotl32(add32(hash, mul32(le32_at(data, at), XXH32_P3)), 17), XXH32_P4)
+        at = at + 4
+    }
+    while at < end {
+        hash = mul32(rotl32(add32(hash, mul32(data.get(at).to_u64(), XXH32_P5)), 11), XXH32_P1)
+        at = at + 1
+    }
+    hash = mul32(hash ^ (hash >> 15), XXH32_P2)
+    hash = mul32(hash ^ (hash >> 13), XXH32_P3)
+    return hash ^ (hash >> 16)
+}
+
+func xxh64_round(accumulator: u64, lane: u64) -> u64 {
+    return accumulator.wrapping_add(lane.wrapping_mul(XXH64_P2)).rotate_left(31).wrapping_mul(XXH64_P1)
+}
+
+func xxh64_merge(hash: u64, value: u64) -> u64 {
+    return (hash ^ xxh64_round(0, value)).wrapping_mul(XXH64_P1).wrapping_add(XXH64_P4)
+}
+
+func xxh64(data: &List<i64>, seed: u64) -> u64 {
+    let mut state = Xxh64.new(seed)
+    state.update(data)
+    return state.digest()
+}
+
+func xxh64_text(text: str, seed: u64) -> u64 {
+    let mut bytes = List<i64>()
+    for byte in text { bytes.add(byte) }
+    return xxh64(&bytes, seed)
+}
+
+# Incremental XXH64.
+struct Xxh64 {
+    priv v1: u64
+    priv v2: u64
+    priv v3: u64
+    priv v4: u64
+    priv seed: u64
+    priv total: u64
+    # Up to 31 bytes not yet consumed by a 32-byte stripe.
+    priv buffer: List<i64>
+
+    static func new(seed: u64) -> Xxh64 {
+        return Xxh64(v1: seed.wrapping_add(XXH64_P1).wrapping_add(XXH64_P2), v2: seed.wrapping_add(XXH64_P2),
+                     v3: seed, v4: seed.wrapping_sub(XXH64_P1), seed: seed, total: 0, buffer: List<i64>())
+    }
+
+    mut func update(data: &List<i64>) {
+        self.total = self.total.wrapping_add(data.len().to_u64())
+        let mut at = 0
+        # Fill a partial stripe first.
+        if self.buffer.len() > 0 {
+            while self.buffer.len() < 32 && at < data.len() {
+                self.buffer.add(data.get(at))
+                at = at + 1
+            }
+            if self.buffer.len() < 32 { return }
+            let stripe = self.buffer.copy()
+            self.stripe(&stripe, 0)
+            self.buffer.clear()
+        }
+        while at + 32 <= data.len() {
+            self.stripe(data, at)
+            at = at + 32
+        }
+        while at < data.len() {
+            self.buffer.add(data.get(at))
+            at = at + 1
+        }
+    }
+
+    priv mut func stripe(data: &List<i64>, at: i64) {
+        self.v1 = xxh64_round(self.v1, le64_at(data, at))
+        self.v2 = xxh64_round(self.v2, le64_at(data, at + 8))
+        self.v3 = xxh64_round(self.v3, le64_at(data, at + 16))
+        self.v4 = xxh64_round(self.v4, le64_at(data, at + 24))
+    }
+
+    func digest() -> u64 {
+        let mut hash: u64 = 0
+        if self.total >= 32 {
+            hash = self.v1.rotate_left(1).wrapping_add(self.v2.rotate_left(7)).wrapping_add(self.v3.rotate_left(12)).wrapping_add(self.v4.rotate_left(18))
+            hash = xxh64_merge(hash, self.v1)
+            hash = xxh64_merge(hash, self.v2)
+            hash = xxh64_merge(hash, self.v3)
+            hash = xxh64_merge(hash, self.v4)
+        } else {
+            hash = self.seed.wrapping_add(XXH64_P5)
+        }
+        hash = hash.wrapping_add(self.total)
+        let rest = self.buffer.copy()
+        let mut at = 0
+        while at + 8 <= rest.len() {
+            hash = (hash ^ xxh64_round(0, le64_at(&rest, at))).rotate_left(27).wrapping_mul(XXH64_P1).wrapping_add(XXH64_P4)
+            at = at + 8
+        }
+        if at + 4 <= rest.len() {
+            hash = (hash ^ le32_at(&rest, at).wrapping_mul(XXH64_P1)).rotate_left(23).wrapping_mul(XXH64_P2).wrapping_add(XXH64_P3)
+            at = at + 4
+        }
+        while at < rest.len() {
+            hash = (hash ^ rest.get(at).to_u64().wrapping_mul(XXH64_P5)).rotate_left(11).wrapping_mul(XXH64_P1)
+            at = at + 1
+        }
+        hash = (hash ^ (hash >> 33)).wrapping_mul(XXH64_P2)
+        hash = (hash ^ (hash >> 29)).wrapping_mul(XXH64_P3)
+        return hash ^ (hash >> 32)
+    }
+}

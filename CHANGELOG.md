@@ -91,7 +91,9 @@
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
   base32, base32hex, base58 and Z85 in `std.encoding`
-- A `[..]` literal can be passed where a `&List<T>` of copyable items is
+- New package `std.qr` (QR code generator); `std.compress` gains LZ4 frames
+  and blocks; `std.hash` gains XXH32 and XXH64
+- A `[..]` (or `&[..]`) literal can be passed where a `&List<T>` of copyable items is
   expected, and `for x in rows[i]` walks a list element in place
 - New packages `std.frame` (query CSV-backed tables) and `std.jobs` (job
   dependency planning); `std.table` aligns by display width
