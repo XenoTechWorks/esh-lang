@@ -1,0 +1,193 @@
+package std.ini
+
+import std.text.*
+
+# INI configuration files:
+#
+#     ; comment                # also "#"
+#     name = top-level value
+#     [server]
+#     host = example.com
+#     port = 8080
+#     quoted = "  spaces kept  "
+#
+#     let config = Ini.parse(text) ?? Ini.empty()
+#     print(config.get("server", "host") ?? "localhost")
+#     print(config.get_i64("server", "port") ?? 80)
+#
+# Keys before any section belong to the section "". Section and key names
+# are matched without regard to ASCII case. A later duplicate key wins.
+
+struct Ini {
+    priv sections: List<String>
+    priv keys: List<String>
+    priv values: List<String>
+    priv error_line: i64
+
+    static func empty() -> Ini {
+        return Ini(sections: List<String>(), keys: List<String>(), values: List<String>(), error_line: 0)
+    }
+
+    # Parses a whole file; Err holds the number of the first malformed line.
+    static func parse(text: str) -> Result<Ini, i64> {
+        let mut ini = Ini.empty()
+        let mut section = String.new()
+        let mut number = 0
+        for raw in lines(text) {
+            number = number + 1
+            let line = trim_view(raw)
+            if line.len() == 0 || line.starts_with(";") || line.starts_with("#") { continue }
+            if line.starts_with("[") {
+                if !line.ends_with("]") { return Err(number) }
+                section = String.from(trim_view(line.slice(1, line.len() - 1)))
+                continue
+            }
+            let equals = find(line, "=")
+            if equals <= 0 { return Err(number) }
+            let key = trim_view(line.slice(0, equals))
+            let value = unquote(trim_view(line.slice(equals + 1, line.len())))
+            ini.set(section.as_str(), key, value)
+        }
+        return Ok(move ini)
+    }
+
+    # Index of section.key, or -1.
+    priv func index_of(section: str, key: str) -> i64 {
+        let mut i = self.keys.len() - 1
+        while i >= 0 {
+            if equals_ignore_case(self.sections[i].as_str(), section) && equals_ignore_case(self.keys[i].as_str(), key) {
+                return i
+            }
+            i = i - 1
+        }
+        return -1
+    }
+
+    func has(section: str, key: str) -> bool { return self.index_of(section, key) >= 0 }
+
+    func get(section: str, key: str) -> Option<str> {
+        let at = self.index_of(section, key)
+        if at < 0 { return None }
+        return Some(self.values[at].as_str())
+    }
+
+    func get_or(section: str, key: str, fallback: str) -> str {
+        let at = self.index_of(section, key)
+        if at < 0 { return fallback }
+        return self.values[at].as_str()
+    }
+
+    func get_i64(section: str, key: str) -> Option<i64> {
+        let text = self.get(section, key)?
+        if !is_integer(text) { return None }
+        return Some(parse_i64_or(text, 0))
+    }
+
+    func get_f64(section: str, key: str) -> Option<f64> {
+        let text = self.get(section, key)?
+        if !is_number(text) { return None }
+        return Some(parse_f64_or(text, 0.0))
+    }
+
+    # true/yes/on/1 and false/no/off/0, any case.
+    func get_bool(section: str, key: str) -> Option<bool> {
+        let text = self.get(section, key)?
+        for word in ["true", "yes", "on", "1"] {
+            if equals_ignore_case(text, word) { return Some(true) }
+        }
+        for word in ["false", "no", "off", "0"] {
+            if equals_ignore_case(text, word) { return Some(false) }
+        }
+        return None
+    }
+
+    # Sets (or replaces) a value.
+    mut func set(section: str, key: str, value: str) {
+        let at = self.index_of(section, key)
+        if at >= 0 {
+            self.values[at] = String.from(value)
+            return
+        }
+        self.sections.add(String.from(section))
+        self.keys.add(String.from(key))
+        self.values.add(String.from(value))
+    }
+
+    mut func remove(section: str, key: str) -> bool {
+        let at = self.index_of(section, key)
+        if at < 0 { return false }
+        self.sections.remove(at)
+        self.keys.remove(at)
+        self.values.remove(at)
+        return true
+    }
+
+    # Section names in first-seen order ("" for top-level keys, if any).
+    func section_names() -> List<str> {
+        let mut out = List<str>()
+        for i in 0..self.sections.len() {
+            let name = self.sections[i].as_str()
+            let mut seen = false
+            for j in 0..out.len() {
+                if equals_ignore_case(out.get(j), name) { seen = true }
+            }
+            if !seen { out.add(name) }
+        }
+        return out
+    }
+
+    # Keys of one section, in order.
+    func keys_in(section: str) -> List<str> {
+        let mut out = List<str>()
+        for i in 0..self.keys.len() {
+            if equals_ignore_case(self.sections[i].as_str(), section) { out.add(self.keys[i].as_str()) }
+        }
+        return out
+    }
+
+    func len() -> i64 { return self.keys.len() }
+
+    # The file as text: top-level keys first, then each section.
+    func to_text() -> String {
+        let mut out = String.new()
+        let names = self.section_names()
+        for name in names {
+            if name.len() > 0 {
+                if out.len() > 0 { out.push("\n") }
+                out.push("[")
+                out.push(name)
+                out.push("]\n")
+            }
+            for i in 0..self.keys.len() {
+                if equals_ignore_case(self.sections[i].as_str(), name) {
+                    out.push(self.keys[i].as_str())
+                    out.push(" = ")
+                    let value = self.values[i].as_str()
+                    if needs_quotes(value) {
+                        out.push("\"")
+                        out.push(value)
+                        out.push("\"")
+                    } else {
+                        out.push(value)
+                    }
+                    out.push("\n")
+                }
+            }
+        }
+        return out
+    }
+}
+
+# A value without surrounding double quotes, if it has them.
+func unquote(value: str) -> str {
+    if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+        return value.slice(1, value.len() - 1)
+    }
+    return value
+}
+
+func needs_quotes(value: str) -> bool {
+    if value.len() == 0 { return false }
+    let edges = is_space(value.byte_at(0)) || is_space(value.byte_at(value.len() - 1))
+    return edges || value.starts_with("\"") || value.starts_with(";") || value.starts_with("#")
+}

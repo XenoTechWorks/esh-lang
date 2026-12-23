@@ -2553,6 +2553,35 @@ impl Compiler {
             arity(0)?;
             return Ok((target.to_string(), format!("(({}){})", scalar_c(target).unwrap(), code)));
         }
+        // Bit patterns of floats, for binary formats and hashing.
+        if name == "to_bits" && is_float(typ) {
+            arity(0)?;
+            let (float, int, result) = if typ == "f64" { ("double", "uint64_t", "u64") } else { ("float", "uint32_t", "u32") };
+            return Ok((result.into(), format!("((union {{ {} f; {} u; }}){{ .f = ({}) }}).u", float, int, code)));
+        }
+        if (name == "bits_to_f64" && typ == "u64") || (name == "bits_to_f32" && typ == "u32") {
+            arity(0)?;
+            let (float, int, result) = if typ == "u64" { ("double", "uint64_t", "f64") } else { ("float", "uint32_t", "f32") };
+            return Ok((result.into(), format!("((union {{ {} f; {} u; }}){{ .u = ({}) }}).f", float, int, code)));
+        }
+        if (name == "rotate_left" || name == "rotate_right") && is_int(typ) && !is_signed(typ) {
+            arity(1)?;
+            let bits = int_bits(typ);
+            let (_, amount) = self.expect(&arguments[0], "i64")?;
+            let ct = scalar_c(typ).unwrap();
+            let (first, second) = if name == "rotate_left" { ("<<", ">>") } else { (">>", "<<") };
+            // The amount is taken modulo the width; no undefined shifts.
+            let helper = format!("esh_{}_{}", if name == "rotate_left" { "rotl" } else { "rotr" }, typ);
+            if !self.drop_functions.contains(&helper) {
+                let signature = format!("static {ct} {h}({ct} v, int64_t amount)", ct = ct, h = helper);
+                let body = format!(
+                    "unsigned n = (unsigned)(amount & {m});\n    return n ? ({ct})((v {first} n) | (v {second} ({bits} - n))) : v;",
+                    m = bits - 1, ct = ct, first = first, second = second, bits = bits
+                );
+                self.drop_functions.insert(helper.clone(), Some((format!("{};", signature), format!("{} {{\n    {}\n}}", signature, body))));
+            }
+            return Ok((typ.to_string(), format!("{}({}, {})", helper, code, amount)));
+        }
         if name == "abs" && (!is_int(typ) || is_signed(typ)) {
             arity(0)?;
             if is_float(typ) {

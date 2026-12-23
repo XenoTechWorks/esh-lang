@@ -87,6 +87,15 @@ The standard library is ordinary ESH source in `std/`:
 | `std.encoding` | `hex_encode`/`hex_decode`, `base64_encode`/`base64_decode` (standard and URL-safe), `url_encode`, `form_encode`, `url_decode` | all |
 | `std.json` | `JsonWriter` (compact or pretty), `JsonReader` (streaming pull parser, strict RFC 8259), `quote`, `unescape`, `is_valid` | hosted |
 | `std.csv` | `parse`, `parse_with` (any separator), `parse_line`, `format_field`, `format_row`, `CsvWriter` | all |
+| `std.regex` | `Regex.compile` (linear-time; classes, `\d \w \s \b`, groups, alternation, greedy and lazy repetition), `is_match`, `matches_all`, `find`, `find_all`, `count`, `replace_all`, `split`, `escape` | all |
+| `std.bigint` | `BigInt`: `parse`, `add`, `sub`, `mul`, `div`, `rem`, `pow`, `gcd`, `factorial`, `compare`, `to_i64`, `to_string` | all |
+| `std.geometry` | `Vec2`, `Vec3`, `Rect`, `Circle`, `Segment`, `Transform` (2D affine), `polygon_area`, `polygon_contains`, `convex_hull` | hosted |
+| `std.graph` | `Graph` (directed or undirected, weighted): BFS, DFS, `shortest_path`, `shortest_paths` (Dijkstra), `topological_order`, `has_cycle`, `components`, `spanning_tree_weight`; `UnionFind` | all |
+| `std.bytes` | `ByteWriter` and `ByteReader`: integers in either byte order, floats, LEB128 varints (zigzag for signed), length-prefixed strings | all |
+| `std.args` | `ArgParser`: flags and options (long, short, grouped, `--name=value`, `--`), defaults, generated help; `ParsedArgs` | all |
+| `std.semver` | `Version` (parse, compare by precedence, bump), `satisfies` with `^ ~ = < <= > >= x *` ranges | all |
+| `std.uuid` | `Uuid`: `random` (version 4), `from_random`, `parse`, `to_string`, `version` | hosted for `random` |
+| `std.ini` | `Ini`: `parse`, `get`, `get_i64`, `get_f64`, `get_bool`, `set`, `remove`, `section_names`, `to_text` | all |
 | `std.ui` | `Canvas`, `Font`, `Theme`, `Input`, `Ui` immediate-mode widgets | all |
 | `std.ui.window` | `Window` (SDL2): events, present a canvas | hosted, links SDL2 |
 | `std.ui.image` | `save_bmp`, `save_ppm` | hosted |

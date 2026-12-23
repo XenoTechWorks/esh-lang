@@ -59,6 +59,9 @@
   after they were moved; the old value is freed if it is still there
 - `&make()` borrows an owned result (kept until the end of the block)
 - `<`, `<=`, `>`, `>=` compare `str` values byte by byte
+- `x.to_bits()` and `bits.bits_to_f64()` (and f32/u32) reinterpret float
+  bits; `rotate_left` and `rotate_right` on unsigned integers
+- Fixed: `f().is_some()` on an owned Option or Result leaked the value
 - Structs may have no fields
 - Methods of a generic type are compiled only when called, so `Holder<String>`
   works even if one of its methods would copy a T
@@ -74,6 +77,12 @@
 - `str.as_ptr()` and, inside `unsafe`, `Ptr<u8>.as_str()`
 
 **Standard library**
+- New packages: `std.regex` (linear-time regular expressions), `std.bigint`
+  (arbitrary-precision integers), `std.geometry` (vectors, shapes,
+  transforms, convex hull), `std.graph` (searches, shortest paths,
+  topological order, spanning trees, union-find), `std.bytes` (binary
+  readers and writers), `std.args` (command-line parsing with help text),
+  `std.semver`, `std.uuid`, and `std.ini`
 - `std.collections`: `HashMap` gains `get` (an Option), `remove`, `take`,
   `add` (for counting), `keys`, `values`, `clear`, `with_capacity`; new
   `HashSet`, `Heap` (priority queue), `Deque`, and `BitSet`

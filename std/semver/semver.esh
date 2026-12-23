@@ -1,0 +1,307 @@
+package std.semver
+
+import std.text.*
+
+# Semantic versions (semver.org): MAJOR.MINOR.PATCH with an optional
+# pre-release ("-beta.2") and build metadata ("+abc", ignored for ordering).
+#
+#     let v = Version.parse("1.4.2-rc.1") ?? Version.of(0, 0, 0)
+#     print(v.compare(&Version.of(1, 4, 2)) < 0)       # pre-releases come first
+#     print(satisfies(&v, "^1.2"))                      # true
+
+struct Version {
+    major: i64
+    minor: i64
+    patch: i64
+    pre: String
+    build: String
+
+    static func of(major: i64, minor: i64, patch: i64) -> Version {
+        return Version(major: major, minor: minor, patch: patch, pre: String.new(), build: String.new())
+    }
+
+    # Strict parsing: three numbers without leading zeros, then optional
+    # "-pre" and "+build" made of dot-separated [0-9A-Za-z-] identifiers. A
+    # leading "v" is allowed.
+    static func parse(text: str) -> Option<Version> {
+        let mut rest = without_prefix(text, "v")
+        let mut build = String.new()
+        let plus = find(rest, "+")
+        if plus >= 0 {
+            let meta = rest.slice(plus + 1, rest.len())
+            if !valid_identifiers(meta, false) { return None }
+            build = String.from(meta)
+            rest = rest.slice(0, plus)
+        }
+        let mut pre = String.new()
+        let dash = find(rest, "-")
+        if dash >= 0 {
+            let tag = rest.slice(dash + 1, rest.len())
+            if !valid_identifiers(tag, true) { return None }
+            pre = String.from(tag)
+            rest = rest.slice(0, dash)
+        }
+        let parts = split(rest, ".")
+        if parts.len() != 3 { return None }
+        let major = number_part(parts.get(0))?
+        let minor = number_part(parts.get(1))?
+        let patch = number_part(parts.get(2))?
+        return Some(Version(major: major, minor: minor, patch: patch, pre: move pre, build: move build))
+    }
+
+    func is_prerelease() -> bool { return self.pre.len() > 0 }
+
+    # The first version of this release: its lowest possible pre-release
+    # ("2.0.0-0"), used as an exclusive upper bound so that "^1.2" does not
+    # admit "2.0.0-beta".
+    func lowest() -> Version {
+        return Version(major: self.major, minor: self.minor, patch: self.patch, pre: String.from("0"), build: String.new())
+    }
+
+    func copy() -> Version {
+        return Version(major: self.major, minor: self.minor, patch: self.patch, pre: self.pre.copy(),
+                       build: self.build.copy())
+    }
+
+    # Precedence order: negative, zero, or positive. Build metadata is ignored.
+    func compare(other: &Version) -> i64 {
+        if self.major != other.major { return sign(self.major - other.major) }
+        if self.minor != other.minor { return sign(self.minor - other.minor) }
+        if self.patch != other.patch { return sign(self.patch - other.patch) }
+        return compare_pre(self.pre.as_str(), other.pre.as_str())
+    }
+
+    func equals(other: &Version) -> bool { return self.compare(other) == 0 }
+
+    func next_major() -> Version { return Version.of(self.major + 1, 0, 0) }
+    func next_minor() -> Version { return Version.of(self.major, self.minor + 1, 0) }
+
+    # The release this pre-release leads up to, or the next patch.
+    func next_patch() -> Version {
+        if self.is_prerelease() { return Version.of(self.major, self.minor, self.patch) }
+        return Version.of(self.major, self.minor, self.patch + 1)
+    }
+
+    func to_string() -> String {
+        let mut out = String.new()
+        out.push_i64(self.major)
+        out.push(".")
+        out.push_i64(self.minor)
+        out.push(".")
+        out.push_i64(self.patch)
+        if self.pre.len() > 0 {
+            out.push("-")
+            out.push(self.pre.as_str())
+        }
+        if self.build.len() > 0 {
+            out.push("+")
+            out.push(self.build.as_str())
+        }
+        return out
+    }
+}
+
+# Whether `version` meets every comparator in `range` (separated by spaces
+# or commas): "=1.2.3", ">1.0", ">=1.0.0", "<2", "<=2.1", "^1.2" (same
+# major, or same minor under 1.0), "~1.2" (same minor), "1.2.x" or "*".
+# Pre-releases only match comparators that name the same major.minor.patch
+# with a pre-release, as in npm and Cargo.
+func satisfies(version: &Version, range: str) -> bool {
+    let normalized = replace(range, ",", " ")
+    let comparators = words(normalized.as_str())
+    if comparators.len() == 0 { return false }
+    let mut pre_allowed = !version.is_prerelease()
+    for comparator in comparators {
+        let result = check(version, comparator)
+        match result {
+            Some(allows_pre) => {
+                if allows_pre { pre_allowed = true }
+            }
+            None => { return false }
+        }
+    }
+    return pre_allowed
+}
+
+# None when `version` fails the comparator; otherwise whether the
+# comparator names `version`'s release with a pre-release tag.
+func check(version: &Version, comparator: str) -> Option<bool> {
+    let mut operator = ""
+    let mut rest = comparator
+    for candidate in [">=", "<=", ">", "<", "=", "^", "~"] {
+        if rest.starts_with(candidate) {
+            operator = candidate
+            rest = rest.slice(candidate.len(), rest.len())
+            break
+        }
+    }
+    if rest == "*" || rest == "x" || rest == "X" {
+        return Some(false)
+    }
+    let partial = Partial.parse(rest)?
+    let low = partial.low()
+    let same_release = version.major == low.major && version.minor == low.minor && version.patch == low.patch && low.is_prerelease()
+    let order = version.compare(&low)
+    let mut ok = false
+    if operator == ">=" {
+        ok = order >= 0
+    } else if operator == ">" {
+        if partial.count < 3 {
+            ok = version.compare(&partial.upper_wildcard()) >= 0
+        } else {
+            ok = order > 0
+        }
+    } else if operator == "<" {
+        ok = order < 0
+    } else if operator == "<=" {
+        if partial.count < 3 {
+            ok = version.compare(&partial.upper_wildcard()) < 0
+        } else {
+            ok = order <= 0
+        }
+    } else if operator == "^" {
+        let upper = partial.upper_caret()
+        ok = order >= 0 && version.compare(&upper) < 0
+    } else if operator == "~" {
+        let upper = partial.upper_tilde()
+        ok = order >= 0 && version.compare(&upper) < 0
+    } else {
+        # "=" or none: an exact version, or every version a partial one covers.
+        if partial.count == 3 {
+            ok = order == 0
+        } else {
+            let upper = partial.upper_wildcard()
+            ok = order >= 0 && version.compare(&upper) < 0
+        }
+    }
+    if !ok { return None }
+    return Some(same_release)
+}
+
+# A version that may leave out the minor and patch ("1", "1.2", "1.2.x").
+struct Partial {
+    major: i64
+    minor: i64
+    patch: i64
+    count: i64
+    pre: String
+
+    static func parse(text: str) -> Option<Partial> {
+        let mut core = text
+        let mut pre = String.new()
+        let dash = find(core, "-")
+        if dash >= 0 {
+            pre = String.from(core.slice(dash + 1, core.len()))
+            core = core.slice(0, dash)
+        }
+        let parts = split(core, ".")
+        if parts.len() < 1 || parts.len() > 3 { return None }
+        let mut numbers = [0, 0, 0]
+        let mut count = 0
+        for i in 0..parts.len() {
+            let part = parts.get(i)
+            if part == "x" || part == "X" || part == "*" { break }
+            numbers[i] = number_part(part)?
+            count = count + 1
+        }
+        return Some(Partial(major: numbers[0], minor: numbers[1], patch: numbers[2], count: count, pre: move pre))
+    }
+
+    # The smallest version the partial version covers.
+    func low() -> Version {
+        return Version(major: self.major, minor: self.minor, patch: self.patch, pre: self.pre.copy(), build: String.new())
+    }
+
+    # Just past every version "1.2.x" or "1" covers.
+    func upper_wildcard() -> Version {
+        if self.count <= 0 { return Version.of(9223372036854775807, 0, 0) }
+        if self.count == 1 { return Version.of(self.major + 1, 0, 0).lowest() }
+        if self.count == 2 { return Version.of(self.major, self.minor + 1, 0).lowest() }
+        return Version.of(self.major, self.minor, self.patch + 1).lowest()
+    }
+
+    # ^: the left-most non-zero part may not change.
+    func upper_caret() -> Version {
+        if self.major > 0 || self.count == 1 { return Version.of(self.major + 1, 0, 0).lowest() }
+        if self.minor > 0 || self.count == 2 { return Version.of(0, self.minor + 1, 0).lowest() }
+        return Version.of(0, 0, self.patch + 1).lowest()
+    }
+
+    # ~: the minor may not change (the major, when only it is given).
+    func upper_tilde() -> Version {
+        if self.count == 1 { return Version.of(self.major + 1, 0, 0).lowest() }
+        return Version.of(self.major, self.minor + 1, 0).lowest()
+    }
+}
+
+func sign(value: i64) -> i64 {
+    if value < 0 { return -1 }
+    if value > 0 { return 1 }
+    return 0
+}
+
+# A decimal number without a leading zero (unless it is "0").
+func number_part(text: str) -> Option<i64> {
+    if text.len() == 0 || text.len() > 18 { return None }
+    if text.len() > 1 && text.byte_at(0) == 48 { return None }
+    let mut value = 0
+    for byte in text {
+        if !is_digit(byte) { return None }
+        value = value * 10 + byte - 48
+    }
+    return Some(value)
+}
+
+# Dot-separated non-empty identifiers of [0-9A-Za-z-]; for pre-release tags,
+# numeric identifiers may not have leading zeros.
+func valid_identifiers(text: str, pre: bool) -> bool {
+    if text.len() == 0 { return false }
+    for part in split(text, ".") {
+        if part.len() == 0 { return false }
+        let mut numeric = true
+        for byte in part {
+            if !is_alnum(byte) && byte != 45 { return false }
+            if !is_digit(byte) { numeric = false }
+        }
+        if pre && numeric && part.len() > 1 && part.byte_at(0) == 48 { return false }
+    }
+    return true
+}
+
+# Pre-release ordering: none sorts after any tag; identifiers compare
+# numerically when both are numbers, else by bytes; numbers sort first; a
+# shorter list of equal identifiers sorts first.
+func compare_pre(a: str, b: str) -> i64 {
+    if a == b { return 0 }
+    if a.len() == 0 { return 1 }
+    if b.len() == 0 { return -1 }
+    let left = split(a, ".")
+    let right = split(b, ".")
+    let shared = left.len().min(right.len())
+    for i in 0..shared {
+        let x = left.get(i)
+        let y = right.get(i)
+        let x_number = is_number_text(x)
+        let y_number = is_number_text(y)
+        if x_number && y_number {
+            let difference = parse_i64_or(x, 0) - parse_i64_or(y, 0)
+            if difference != 0 { return sign(difference) }
+        } else if x_number {
+            return -1
+        } else if y_number {
+            return 1
+        } else if x != y {
+            if x < y { return -1 }
+            return 1
+        }
+    }
+    return sign(left.len() - right.len())
+}
+
+func is_number_text(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for byte in text {
+        if !is_digit(byte) { return false }
+    }
+    return true
+}

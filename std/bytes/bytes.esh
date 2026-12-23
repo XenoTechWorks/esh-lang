@@ -1,0 +1,289 @@
+package std.bytes
+
+import std.text.*
+
+# Binary data: ByteWriter builds bytes (integers in little or big endian,
+# floats, strings with lengths, LEB128 varints), ByteReader reads them back
+# with bounds checks that report failure instead of trapping.
+#
+#     let mut w = ByteWriter.new()
+#     w.u32_le(0xCAFEBABE)
+#     w.f64_le(2.5)
+#     w.string_varint("hi")
+#     let mut r = ByteReader.new(w.bytes_copy())
+#     print(r.u32_le() ?? 0)
+
+struct ByteWriter {
+    priv data: List<i64>
+
+    static func new() -> ByteWriter { return ByteWriter(data: List<i64>()) }
+
+    func len() -> i64 { return self.data.len() }
+    func bytes_copy() -> List<i64> { return self.data.copy() }
+    func byte_at(index: i64) -> i64 { return self.data.get(index) }
+    mut func clear() { self.data.clear() }
+
+    # Lowercase hex of everything written (for debugging and tests).
+    func hex() -> String {
+        let mut out = String.with_capacity(self.data.len() * 2)
+        for byte in self.data { out.push_hex(byte.to_u64(), 2) }
+        return out
+    }
+
+    mut func u8(value: i64) {
+        if value < 0 || value > 255 { panic("ByteWriter.u8 needs 0..255") }
+        self.data.add(value)
+    }
+
+    mut func bool(value: bool) {
+        if value { self.data.add(1) } else { self.data.add(0) }
+    }
+
+    # The low `count` bytes of `value`, least significant first.
+    mut func unsigned_le(value: u64, count: i64) {
+        let mut rest = value
+        for i in 0..count {
+            self.data.add((rest & 255).to_i64())
+            rest = rest >> 8
+        }
+    }
+
+    # The low `count` bytes of `value`, most significant first.
+    mut func unsigned_be(value: u64, count: i64) {
+        let mut shift = (count - 1) * 8
+        while shift >= 0 {
+            self.data.add(((value >> shift.to_u64()) & 255).to_i64())
+            shift = shift - 8
+        }
+    }
+
+    mut func u16_le(value: i64) { self.unsigned_le(checked(value, 65535), 2) }
+    mut func u16_be(value: i64) { self.unsigned_be(checked(value, 65535), 2) }
+    mut func u32_le(value: i64) { self.unsigned_le(checked(value, 4294967295), 4) }
+    mut func u32_be(value: i64) { self.unsigned_be(checked(value, 4294967295), 4) }
+    mut func u64_le(value: u64) { self.unsigned_le(value, 8) }
+    mut func u64_be(value: u64) { self.unsigned_be(value, 8) }
+    # Two's complement.
+    mut func i64_le(value: i64) { self.unsigned_le(value.as_u64(), 8) }
+    mut func i64_be(value: i64) { self.unsigned_be(value.as_u64(), 8) }
+    mut func i32_le(value: i64) {
+        if value < -2147483648 || value > 2147483647 { panic("ByteWriter.i32 value out of range") }
+        self.unsigned_le(value.as_u64(), 4)
+    }
+    mut func f64_le(value: f64) { self.unsigned_le(value.to_bits(), 8) }
+    mut func f64_be(value: f64) { self.unsigned_be(value.to_bits(), 8) }
+    mut func f32_le(value: f32) { self.unsigned_le(value.to_bits().to_u64(), 4) }
+
+    # Unsigned LEB128: 7 bits per byte, high bit set while more follow.
+    mut func varint(value: u64) {
+        let mut rest = value
+        while rest >= 128 {
+            self.data.add((rest & 127).to_i64() + 128)
+            rest = rest >> 7
+        }
+        self.data.add(rest.to_i64())
+    }
+
+    # Signed values zigzag-encoded first, so small negatives stay short.
+    mut func varint_signed(value: i64) {
+        self.varint(zigzag(value))
+    }
+
+    # The bytes of `text`, without a length.
+    mut func raw(text: str) {
+        for byte in text { self.data.add(byte) }
+    }
+
+    mut func raw_bytes(bytes: &List<i64>) {
+        self.data.extend(bytes)
+    }
+
+    # Length as a varint, then the bytes.
+    mut func string_varint(text: str) {
+        self.varint(text.len().to_u64())
+        self.raw(text)
+    }
+
+    # Length as 4 bytes little endian, then the bytes.
+    mut func string_u32(text: str) {
+        self.u32_le(text.len())
+        self.raw(text)
+    }
+
+    # Zero bytes up to a multiple of `alignment`.
+    mut func pad_to(alignment: i64) {
+        while self.data.len() % alignment != 0 { self.data.add(0) }
+    }
+
+    # Overwrites 4 bytes at `index` (for lengths known only later).
+    mut func patch_u32_le(index: i64, value: i64) {
+        let v = checked(value, 4294967295)
+        for i in 0..4 {
+            self.data.set(index + i, ((v >> (i * 8).to_u64()) & 255).to_i64())
+        }
+    }
+}
+
+# Reads bytes front to back. Every read returns None (and leaves the
+# position alone) when there are not enough bytes.
+struct ByteReader {
+    priv data: List<i64>
+    priv position: i64
+
+    static func new(data: List<i64>) -> ByteReader {
+        return ByteReader(data: move data, position: 0)
+    }
+
+    static func from_text(text: str) -> ByteReader {
+        let mut data = List<i64>()
+        for byte in text { data.add(byte) }
+        return ByteReader(data: move data, position: 0)
+    }
+
+    func position() -> i64 { return self.position }
+    func remaining() -> i64 { return self.data.len() - self.position }
+    func at_end() -> bool { return self.position >= self.data.len() }
+
+    mut func seek(position: i64) {
+        if position < 0 || position > self.data.len() { panic("ByteReader.seek out of range") }
+        self.position = position
+    }
+
+    mut func skip(count: i64) -> bool {
+        if count < 0 || count > self.remaining() { return false }
+        self.position = self.position + count
+        return true
+    }
+
+    func peek() -> Option<i64> {
+        if self.at_end() { return None }
+        return Some(self.data.get(self.position))
+    }
+
+    mut func u8() -> Option<i64> {
+        if self.at_end() { return None }
+        let value = self.data.get(self.position)
+        self.position = self.position + 1
+        return Some(value)
+    }
+
+    mut func bool() -> Option<bool> {
+        let value = self.u8()?
+        return Some(value != 0)
+    }
+
+    mut func unsigned_le(count: i64) -> Option<u64> {
+        if count > self.remaining() { return None }
+        let mut value: u64 = 0
+        for i in 0..count {
+            value = value | (self.data.get(self.position + i).to_u64() << (i * 8).to_u64())
+        }
+        self.position = self.position + count
+        return Some(value)
+    }
+
+    mut func unsigned_be(count: i64) -> Option<u64> {
+        if count > self.remaining() { return None }
+        let mut value: u64 = 0
+        for i in 0..count {
+            value = (value << 8) | self.data.get(self.position + i).to_u64()
+        }
+        self.position = self.position + count
+        return Some(value)
+    }
+
+    mut func u16_le() -> Option<i64> { return Some(self.unsigned_le(2)?.to_i64()) }
+    mut func u16_be() -> Option<i64> { return Some(self.unsigned_be(2)?.to_i64()) }
+    mut func u32_le() -> Option<i64> { return Some(self.unsigned_le(4)?.to_i64()) }
+    mut func u32_be() -> Option<i64> { return Some(self.unsigned_be(4)?.to_i64()) }
+    mut func u64_le() -> Option<u64> { return self.unsigned_le(8) }
+    mut func u64_be() -> Option<u64> { return self.unsigned_be(8) }
+    mut func i64_le() -> Option<i64> { return Some(self.unsigned_le(8)?.as_i64()) }
+    mut func i64_be() -> Option<i64> { return Some(self.unsigned_be(8)?.as_i64()) }
+
+    mut func i32_le() -> Option<i64> {
+        let raw = self.unsigned_le(4)?.to_i64()
+        if raw >= 2147483648 { return Some(raw - 4294967296) }
+        return Some(raw)
+    }
+
+    mut func f64_le() -> Option<f64> { return Some(self.unsigned_le(8)?.bits_to_f64()) }
+    mut func f64_be() -> Option<f64> { return Some(self.unsigned_be(8)?.bits_to_f64()) }
+    mut func f32_le() -> Option<f32> { return Some(self.unsigned_le(4)?.as_u32().bits_to_f32()) }
+
+    # Unsigned LEB128 (at most 10 bytes).
+    mut func varint() -> Option<u64> {
+        let start = self.position
+        let mut value: u64 = 0
+        let mut shift: u64 = 0
+        while true {
+            if self.at_end() || shift > 63 {
+                self.position = start
+                return None
+            }
+            let byte = self.data.get(self.position)
+            self.position = self.position + 1
+            value = value | ((byte & 127).to_u64() << shift)
+            if byte < 128 { return Some(value) }
+            shift = shift + 7
+        }
+        return None
+    }
+
+    mut func varint_signed() -> Option<i64> {
+        let raw = self.varint()?
+        return Some(unzigzag(raw))
+    }
+
+    # `count` bytes as text.
+    mut func string(count: i64) -> Option<String> {
+        if count < 0 || count > self.remaining() { return None }
+        let mut out = String.with_capacity(count)
+        for i in 0..count { out.push_byte(self.data.get(self.position + i)) }
+        self.position = self.position + count
+        return Some(move out)
+    }
+
+    mut func string_varint() -> Option<String> {
+        let start = self.position
+        let length = self.varint()?
+        if length > self.remaining().to_u64() {
+            self.position = start
+            return None
+        }
+        return self.string(length.to_i64())
+    }
+
+    mut func string_u32() -> Option<String> {
+        let start = self.position
+        let length = self.u32_le()?
+        if length > self.remaining() {
+            self.position = start
+            return None
+        }
+        return self.string(length)
+    }
+
+    # `count` raw bytes.
+    mut func bytes(count: i64) -> Option<List<i64>> {
+        if count < 0 || count > self.remaining() { return None }
+        let mut out = List<i64>()
+        for i in 0..count { out.add(self.data.get(self.position + i)) }
+        self.position = self.position + count
+        return Some(move out)
+    }
+}
+
+# Signed to unsigned so that 0, -1, 1, -2, 2 ... become 0, 1, 2, 3, 4 ...
+func zigzag(value: i64) -> u64 {
+    return (value.as_u64() << 1) ^ (value >> 63).as_u64()
+}
+
+func unzigzag(value: u64) -> i64 {
+    return (value >> 1).as_i64() ^ -(value & 1).as_i64()
+}
+
+func checked(value: i64, max: i64) -> u64 {
+    if value < 0 || value > max { panic("value does not fit in the field") }
+    return value.to_u64()
+}

@@ -1,0 +1,107 @@
+0734121234bebafecafeffffffffffffff00000000000004400000803fac0205026869fbffffff01
+7
+4660
+4660
+3405691582
+-2
+2.5
+1
+300
+-3
+hi
+-5
+true
+true
+true
+0
+1
+2
+true
+true
+0
+0102030405060708ddccbbaa00000000
+1.4.2-rc.1+build.5
+true
+true
+true
+true
+true
+true
+true
+true
+1.3.0
+1.2.3
+^1.2: 1.2.3 1.9.0 1.2.9 1.4.0
+^1.2.3: 1.2.3 1.9.0 1.2.9 1.4.0
+~1.2: 1.2.3 1.2.9
+~1: 1.2.3 1.9.0 1.2.9 1.4.0
+>=1.2.3 <2: 1.2.3 1.9.0 1.2.9 1.4.0
+1.x: 1.2.3 1.9.0 1.2.9 1.4.0
+*: 1.2.3 1.9.0 2.0.0 1.2.9 0.2.5 0.0.3 1.4.0
+=1.2.3: 1.2.3
+^0.2.3: 0.2.5
+^0.0.3: 0.0.3
+>1.2: 1.9.0 2.0.0 1.4.0
+<=1.2: 1.2.3 1.2.9 0.2.5 0.0.3
+^1.2.3-beta: 1.2.3 1.9.0 1.2.9 1.2.3-beta.2 1.4.0
+>1.0, <1.5: 1.2.3 1.2.9 1.4.0
+39287fc2-6939-47df-9654-fe5f5c55a081
+36
+4
+true
+123e4567-e89b-12d3-a456-426614174000
+1
+true
+true
+true
+true
+true
+demo
+example.com
+8080
+1
+true
+0.75
+  padded  
+true
+fallback
+8
+|Server|paths
+host|port|debug|ratio|quoted
+true
+name = demo
+
+[Server]
+host = example.com
+port = 8080
+debug = Yes
+quoted = "  padded  "
+
+[paths]
+home = /home/demo
+port = 1
+
+[new]
+flag = on
+
+3
+ok verbose=false output=out.pack level=6 files=a.txt,b.txt
+ok verbose=true output=x.pack level=6 files=c.txt
+ok verbose=false output=y.pack level=9 files=-notanoption
+ok verbose=true output=z.pack level=6 files=
+ok verbose=false output=out.pack level=-1 files=
+error: unknown option --bogus
+error: missing value for --output
+error: --verbose does not take a value
+error: unknown option -x
+Usage: pack [options] [arguments]
+
+Bundles files.
+
+Options:
+  -h, --help            show this help
+  -v, --verbose         print each file
+  -q, --quiet           print nothing
+  -o, --output <value>  archive to write (default: out.pack)
+  -l, --level <value>   compression level (default: 6)
+

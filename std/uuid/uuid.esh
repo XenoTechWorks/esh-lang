@@ -1,0 +1,97 @@
+package std.uuid
+
+import std.random.*
+import std.text.*
+
+# UUIDs (RFC 9562): random version 4 ids, parsing, and formatting as
+# 8-4-4-4-12 lowercase hex.
+#
+#     let id = Uuid.random()
+#     let mut rng = Random.seeded(1)            # or from your own generator:
+#     let repeatable = Uuid.from_random(rng.next_u64(), rng.next_u64())
+#     print(id.to_string().as_str())
+
+struct Uuid {
+    high: u64
+    low: u64
+
+    static func nil() -> Uuid { return Uuid(high: 0, low: 0) }
+
+    # A random (version 4, variant 1) UUID from a freshly seeded generator.
+    static func random() -> Uuid {
+        let mut rng = Random.new()
+        return Uuid.from_random(rng.next_u64(), rng.next_u64())
+    }
+
+    # A version 4 UUID from 128 random bits (the version and variant bits are set).
+    static func from_random(high: u64, low: u64) -> Uuid {
+        let versioned = (high & 0xFFFFFFFFFFFF0FFF) | 0x4000
+        let varianted = (low & 0x3FFFFFFFFFFFFFFF) | 0x8000000000000000
+        return Uuid(high: versioned, low: varianted)
+    }
+
+    # Accepts 8-4-4-4-12 hex (either case), optionally in braces or with a
+    # "urn:uuid:" prefix, and 32 hex digits without dashes.
+    static func parse(text: str) -> Option<Uuid> {
+        let mut body = without_prefix(text, "urn:uuid:")
+        if body.starts_with("{") && body.ends_with("}") { body = body.slice(1, body.len() - 1) }
+        let dashed = body.len() == 36
+        if !dashed && body.len() != 32 { return None }
+        let mut high: u64 = 0
+        let mut low: u64 = 0
+        let mut digits = 0
+        for i in 0..body.len() {
+            let byte = body.byte_at(i)
+            if dashed && (i == 8 || i == 13 || i == 18 || i == 23) {
+                if byte != 45 { return None }
+                continue
+            }
+            let value = digit_value(byte)
+            if value < 0 || value > 15 { return None }
+            if digits < 16 {
+                high = (high << 4) | value.to_u64()
+            } else {
+                low = (low << 4) | value.to_u64()
+            }
+            digits = digits + 1
+        }
+        return Some(Uuid(high: high, low: low))
+    }
+
+    func is_nil() -> bool { return self.high == 0 && self.low == 0 }
+
+    # The version number (4 for random UUIDs).
+    func version() -> i64 { return ((self.high >> 12) & 15).to_i64() }
+
+    func equals(other: Uuid) -> bool { return self.high == other.high && self.low == other.low }
+
+    func compare(other: Uuid) -> i64 {
+        if self.high != other.high {
+            if self.high < other.high { return -1 }
+            return 1
+        }
+        if self.low != other.low {
+            if self.low < other.low { return -1 }
+            return 1
+        }
+        return 0
+    }
+
+    func hash() -> u64 {
+        return self.high ^ self.low.wrapping_mul(0x9E3779B97F4A7C15)
+    }
+
+    func to_string() -> String {
+        let mut out = String.with_capacity(36)
+        out.push_hex(self.high >> 32, 8)
+        out.push("-")
+        out.push_hex((self.high >> 16) & 0xFFFF, 4)
+        out.push("-")
+        out.push_hex(self.high & 0xFFFF, 4)
+        out.push("-")
+        out.push_hex(self.low >> 48, 4)
+        out.push("-")
+        out.push_hex(self.low & 0xFFFFFFFFFFFF, 12)
+        return out
+    }
+}

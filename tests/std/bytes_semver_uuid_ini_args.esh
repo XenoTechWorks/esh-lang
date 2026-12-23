@@ -1,0 +1,184 @@
+import std.bytes.*
+import std.semver.*
+import std.uuid.*
+import std.ini.*
+import std.args.*
+import std.random.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func version(text: str) -> Version {
+    return Version.parse(text) ?? Version.of(0, 0, 0)
+}
+
+func try_args(parser: &ArgParser, line: str) {
+    let parts = words(line)
+    match parser.parse(&parts) {
+        Ok(parsed) => {
+            let mut out = String.from("ok verbose=")
+            out.push_bool(parsed.flag("verbose"))
+            out.push(" output=")
+            out.push(parsed.value("output"))
+            out.push(" level=")
+            out.push_i64(parsed.value_i64("level") ?? -1)
+            out.push(" files=")
+            let rest = parsed.positional()
+            out.push(join(&rest, ",").as_str())
+            say(move out)
+        }
+        Err(message) => {
+            let mut out = String.from("error: ")
+            out.push(message.as_str())
+            say(move out)
+        }
+    }
+}
+
+func main() {
+    # bytes
+    let mut w = ByteWriter.new()
+    w.u8(7)
+    w.u16_le(0x1234)
+    w.u16_be(0x1234)
+    w.u32_le(0xCAFEBABE)
+    w.i64_le(-2)
+    w.f64_le(2.5)
+    w.f32_le(1.0)
+    w.varint(300)
+    w.varint_signed(-3)
+    w.string_varint("hi")
+    w.i32_le(-5)
+    w.bool(true)
+    say(w.hex())
+    let mut r = ByteReader.new(w.bytes_copy())
+    print(r.u8() ?? -1)
+    print(r.u16_le() ?? -1)
+    print(r.u16_be() ?? -1)
+    print(r.u32_le() ?? -1)
+    print(r.i64_le() ?? 0)
+    print(r.f64_le() ?? 0.0)
+    print(r.f32_le() ?? 0.0)
+    print(r.varint() ?? 0)
+    print(r.varint_signed() ?? 0)
+    say(r.string_varint() ?? String.new())
+    print(r.i32_le() ?? 0)
+    print(r.bool() ?? false)
+    print(r.at_end())
+    print(r.u8().is_none())
+    print(zigzag(0))
+    print(zigzag(-1))
+    print(zigzag(1))
+    print(unzigzag(zigzag(-9223372036854775807 - 1)) == -9223372036854775807 - 1)
+    let mut bad = ByteReader.from_text("\u0080\u0080")
+    print(bad.varint().is_none())
+    print(bad.position())
+    let mut big = ByteWriter.new()
+    big.u64_be(0x0102030405060708)
+    big.pad_to(16)
+    big.patch_u32_le(8, 0xAABBCCDD)
+    say(big.hex())
+
+    # semver
+    let v = version("1.4.2-rc.1+build.5")
+    say(v.to_string())
+    print(v.is_prerelease())
+    print(Version.parse("1.02.3").is_none())
+    print(Version.parse("1.2").is_none())
+    print(Version.parse("1.2.3-").is_none())
+    print(Version.parse("1.2.3-01").is_none())
+    print(Version.parse("v2.0.0").is_some())
+    let ordered = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "2.0.0", "2.1.0", "2.1.1"]
+    let mut sorted_ok = true
+    for i in 1..ordered.len() {
+        let a = version(ordered[i - 1])
+        let b = version(ordered[i])
+        if a.compare(&b) >= 0 || b.compare(&a) <= 0 { sorted_ok = false }
+    }
+    print(sorted_ok)
+    print(version("1.0.0+a").equals(&version("1.0.0+b")))
+    say(version("1.2.3").next_minor().to_string())
+    say(version("1.2.3-beta").next_patch().to_string())
+    let ranges = ["^1.2", "^1.2.3", "~1.2", "~1", ">=1.2.3 <2", "1.x", "*", "=1.2.3", "^0.2.3", "^0.0.3", ">1.2", "<=1.2", "^1.2.3-beta", ">1.0, <1.5"]
+    let candidates = ["1.2.3", "1.9.0", "2.0.0", "1.2.9", "0.2.5", "0.0.3", "1.3.0-beta", "1.2.3-beta.2", "2.0.0-alpha", "1.4.0"]
+    for range in ranges {
+        let mut line = String.from(range)
+        line.push(":")
+        for candidate in candidates {
+            let c = version(candidate)
+            if satisfies(&c, range) {
+                line.push(" ")
+                line.push(candidate)
+            }
+        }
+        say(move line)
+    }
+
+    # uuid
+    let mut rng = Random.seeded(11)
+    let id = Uuid.from_random(rng.next_u64(), rng.next_u64())
+    let text = id.to_string()
+    say(text.copy())
+    print(text.len())
+    print(id.version())
+    let back = Uuid.parse(text.as_str()) ?? Uuid.nil()
+    print(back.equals(id))
+    let upper = Uuid.parse("{123E4567-E89B-12D3-A456-426614174000}") ?? Uuid.nil()
+    say(upper.to_string())
+    print(upper.version())
+    print(Uuid.parse("123e4567e89b12d3a456426614174000").is_some())
+    print(Uuid.parse("123e4567-e89b-12d3-a456-42661417400").is_none())
+    print(Uuid.parse("123e4567+e89b-12d3-a456-426614174000").is_none())
+    print(Uuid.nil().is_nil())
+    let a = Uuid.random()
+    let b = Uuid.random()
+    print(!a.equals(b) && a.version() == 4)
+
+    # ini
+    let config_text = "; settings\nname = demo\n\n[Server]\nhost = example.com\nport=8080\ndebug = Yes\nratio = 0.75\nquoted = \"  padded  \"\n\n[paths]\nhome = /srv\nport = 1\n"
+    match Ini.parse(config_text) {
+        Ok(config) => {
+            print(config.get("", "name") ?? "?")
+            print(config.get("server", "HOST") ?? "?")
+            print(config.get_i64("server", "port") ?? -1)
+            print(config.get_i64("paths", "port") ?? -1)
+            print(config.get_bool("server", "debug") ?? false)
+            print(config.get_f64("server", "ratio") ?? 0.0)
+            print(config.get("server", "quoted") ?? "?")
+            print(config.get("server", "missing").is_none())
+            print(config.get_or("server", "missing", "fallback"))
+            print(config.len())
+            let names = config.section_names()
+            print(join(&names, "|").as_str())
+            let keys = config.keys_in("server")
+            print(join(&keys, "|").as_str())
+            let mut edited = Ini.parse(config_text) ?? Ini.empty()
+            edited.set("paths", "home", "/home/demo")
+            edited.set("new", "flag", "on")
+            print(edited.remove("server", "ratio"))
+            say(edited.to_text())
+        }
+        Err(line) => { print(line) }
+    }
+    match Ini.parse("[ok]\na = 1\nbroken line\n") {
+        Ok(config) => { print("unexpected") }
+        Err(line) => { print(line) }
+    }
+
+    # args
+    let mut cli = ArgParser.new("pack", "Bundles files.")
+    cli.flag("verbose", "v", "print each file")
+    cli.flag("quiet", "q", "print nothing")
+    cli.option("output", "o", "archive to write", "out.pack")
+    cli.option("level", "l", "compression level", "6")
+    try_args(&cli, "a.txt b.txt")
+    try_args(&cli, "-v --output x.pack c.txt")
+    try_args(&cli, "--output=y.pack -l 9 -- -notanoption")
+    try_args(&cli, "-vq -oz.pack")
+    try_args(&cli, "-lx")
+    try_args(&cli, "--bogus")
+    try_args(&cli, "--output")
+    try_args(&cli, "--verbose=yes")
+    try_args(&cli, "-x")
+    say(cli.help())
+}

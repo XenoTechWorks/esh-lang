@@ -1,0 +1,267 @@
+package std.args
+
+import std.text.*
+
+# Command-line arguments: declare flags and options, parse, and get a help
+# text for free.
+#
+#     let mut cli = ArgParser.new("pack", "Bundles files into an archive.")
+#     cli.flag("verbose", "v", "print each file")
+#     cli.option("output", "o", "archive to write", "out.pack")
+#     cli.option("level", "", "compression level 0-9", "6")
+#     match cli.parse(&args()) {
+#         Ok(parsed) => {
+#             if parsed.flag("help") { print(cli.help().as_str()) }
+#             print(parsed.value("output"))
+#             for file in parsed.positional() { ... }
+#         }
+#         Err(message) => { eprint(message.as_str()) }
+#     }
+#
+# Accepted forms: --name, --name value, --name=value, -s, -s value, -svalue,
+# grouped short flags (-abc), and "--" to end the options. A "help" flag
+# (--help, -h) is always defined.
+
+struct ArgParser {
+    priv program: String
+    priv about: String
+    priv names: List<String>
+    priv shorts: List<String>
+    priv helps: List<String>
+    priv takes_value: List<bool>
+    priv defaults: List<String>
+
+    static func new(program: str, about: str) -> ArgParser {
+        let mut parser = ArgParser(program: String.from(program), about: String.from(about), names: List<String>(),
+                                   shorts: List<String>(), helps: List<String>(), takes_value: List<bool>(),
+                                   defaults: List<String>())
+        parser.flag("help", "h", "show this help")
+        return parser
+    }
+
+    # A switch that is either given or not.
+    mut func flag(name: str, short: str, help: str) {
+        self.declare(name, short, help, false, "")
+    }
+
+    # A named value with a default ("" for none).
+    mut func option(name: str, short: str, help: str, default: str) {
+        self.declare(name, short, help, true, default)
+    }
+
+    priv mut func declare(name: str, short: str, help: str, takes: bool, default: str) {
+        if name.len() == 0 { panic("an argument needs a name") }
+        if short.len() > 1 { panic("a short name is one character") }
+        if self.find_long(name) >= 0 || (short.len() == 1 && self.find_short(short.byte_at(0)) >= 0) {
+            panic("argument declared twice")
+        }
+        self.names.add(String.from(name))
+        self.shorts.add(String.from(short))
+        self.helps.add(String.from(help))
+        self.takes_value.add(takes)
+        self.defaults.add(String.from(default))
+    }
+
+    priv func find_long(name: str) -> i64 {
+        for i in 0..self.names.len() {
+            if self.names[i].equals_str(name) { return i }
+        }
+        return -1
+    }
+
+    priv func find_short(byte: i64) -> i64 {
+        for i in 0..self.shorts.len() {
+            if self.shorts[i].len() == 1 && self.shorts[i].byte_at(0) == byte { return i }
+        }
+        return -1
+    }
+
+    # Parses the arguments after the program name.
+    func parse(arguments: &List<str>) -> Result<ParsedArgs, String> {
+        let mut parsed = ParsedArgs.start(&self.names, &self.defaults)
+        let mut i = 0
+        let mut options_done = false
+        while i < arguments.len() {
+            let argument = arguments.get(i)
+            i = i + 1
+            if options_done || argument == "-" || !argument.starts_with("-") {
+                parsed.add_positional(argument)
+                continue
+            }
+            if argument == "--" {
+                options_done = true
+                continue
+            }
+            if argument.starts_with("--") {
+                let body = argument.slice(2, argument.len())
+                let equals = find(body, "=")
+                let mut name = body
+                if equals >= 0 { name = body.slice(0, equals) }
+                let index = self.find_long(name)
+                if index < 0 { return Err(message2("unknown option --", name)) }
+                if !self.takes_value.get(index) {
+                    if equals >= 0 { return Err(message3("--", name, " does not take a value")) }
+                    parsed.mark(index)
+                    continue
+                }
+                if equals >= 0 {
+                    parsed.set(index, body.slice(equals + 1, body.len()))
+                    continue
+                }
+                if i >= arguments.len() { return Err(message2("missing value for --", name)) }
+                parsed.set(index, arguments.get(i))
+                i = i + 1
+                continue
+            }
+            # Short options: -v, -abc, -o value, -ovalue.
+            let mut k = 1
+            while k < argument.len() {
+                let byte = argument.byte_at(k)
+                let index = self.find_short(byte)
+                if index < 0 { return Err(message2("unknown option -", argument.slice(k, k + 1))) }
+                if self.takes_value.get(index) {
+                    if k + 1 < argument.len() {
+                        parsed.set(index, argument.slice(k + 1, argument.len()))
+                    } else {
+                        if i >= arguments.len() { return Err(message2("missing value for -", argument.slice(k, k + 1))) }
+                        parsed.set(index, arguments.get(i))
+                        i = i + 1
+                    }
+                    break
+                }
+                parsed.mark(index)
+                k = k + 1
+            }
+        }
+        return Ok(move parsed)
+    }
+
+    # Usage line, description, and one line per argument.
+    func help() -> String {
+        let mut out = String.from("Usage: ")
+        out.push(self.program.as_str())
+        out.push(" [options] [arguments]\n")
+        if self.about.len() > 0 {
+            out.push("\n")
+            out.push(self.about.as_str())
+            out.push("\n")
+        }
+        out.push("\nOptions:\n")
+        let mut width = 0
+        for i in 0..self.names.len() {
+            let label = self.label(i)
+            width = width.max(label.len())
+        }
+        for i in 0..self.names.len() {
+            let label = self.label(i)
+            out.push("  ")
+            out.push(label.as_str())
+            out.push_repeated(32, width - label.len() + 2)
+            out.push(self.helps[i].as_str())
+            if self.takes_value.get(i) && self.defaults[i].len() > 0 {
+                out.push(" (default: ")
+                out.push(self.defaults[i].as_str())
+                out.push(")")
+            }
+            out.push("\n")
+        }
+        return out
+    }
+
+    # "-o, --output <value>" for the help text.
+    priv func label(index: i64) -> String {
+        let mut out = String.new()
+        if self.shorts[index].len() == 1 {
+            out.push("-")
+            out.push(self.shorts[index].as_str())
+            out.push(", ")
+        } else {
+            out.push("    ")
+        }
+        out.push("--")
+        out.push(self.names[index].as_str())
+        if self.takes_value.get(index) { out.push(" <value>") }
+        return out
+    }
+}
+
+# The result of ArgParser.parse.
+struct ParsedArgs {
+    priv names: List<String>
+    priv values: List<String>
+    priv given: List<bool>
+    priv rest: List<String>
+
+    static func start(names: &List<String>, defaults: &List<String>) -> ParsedArgs {
+        let mut own_names = List<String>()
+        let mut values = List<String>()
+        let mut given = List<bool>()
+        for i in 0..names.len() {
+            own_names.add(names[i].copy())
+            values.add(defaults[i].copy())
+            given.add(false)
+        }
+        return ParsedArgs(names: move own_names, values: move values, given: move given, rest: List<String>())
+    }
+
+    mut func mark(index: i64) { self.given.set(index, true) }
+
+    mut func set(index: i64, value: str) {
+        self.values[index] = String.from(value)
+        self.given.set(index, true)
+    }
+
+    mut func add_positional(value: str) { self.rest.add(String.from(value)) }
+
+    priv func index(name: str) -> i64 {
+        for i in 0..self.names.len() {
+            if self.names[i].equals_str(name) { return i }
+        }
+        panic("asked for an argument that was never declared")
+        return -1
+    }
+
+    # Whether a flag or option was given on the command line.
+    func flag(name: str) -> bool { return self.given.get(self.index(name)) }
+    func has(name: str) -> bool { return self.given.get(self.index(name)) }
+
+    # An option's value, or its default.
+    func value(name: str) -> str {
+        let at = self.index(name)
+        return self.values[at].as_str()
+    }
+
+    func value_i64(name: str) -> Option<i64> {
+        let text = self.value(name)
+        if !is_integer(text) { return None }
+        return Some(parse_i64_or(text, 0))
+    }
+
+    func value_f64(name: str) -> Option<f64> {
+        let text = self.value(name)
+        if !is_number(text) { return None }
+        return Some(parse_f64_or(text, 0.0))
+    }
+
+    # Arguments that are not options, in order.
+    func positional() -> List<str> {
+        let mut out = List<str>()
+        for i in 0..self.rest.len() { out.add(self.rest[i].as_str()) }
+        return out
+    }
+
+    func positional_count() -> i64 { return self.rest.len() }
+}
+
+func message2(first: str, second: str) -> String {
+    let mut out = String.from(first)
+    out.push(second)
+    return out
+}
+
+func message3(first: str, second: str, third: str) -> String {
+    let mut out = String.from(first)
+    out.push(second)
+    out.push(third)
+    return out
+}
