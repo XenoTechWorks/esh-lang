@@ -1,0 +1,45 @@
+import std.text.String
+
+import std.fs.*
+func word_at(text: str, index: i64) -> str {
+    let mut start = 0
+    let mut count = 0
+    for i in 0..text.len() + 1 {
+        if i == text.len() || text.byte_at(i) == 32 {
+            if count == index { return text.slice(start, i) }
+            count = count + 1
+            start = i + 1
+        }
+    }
+    return ""
+}
+func main() {
+    let text = "hello brave new world"
+    let brave = word_at(text, 1)
+    print(brave)
+    print(brave.len())
+    print(brave == "brave")
+    print(brave != "brav")
+    print(text.slice(0, 4) == "hell")
+    print(f"[{word_at(text, 3)}]")
+    match text.find("new") {
+        Some(at) => { print(at) }
+        None => { print("none") }
+    }
+    print(text.find("zzz").is_none())
+    print(text.slice(6, 11).starts_with("bra"))
+    print(text.slice(6, 11).ends_with("ve"))
+    print(text.slice(0, 5).contains("ell"))
+    print(text.slice(0, 5).contains("brave"))
+    print(text.slice(6, 11).hash() == "brave".hash())
+    print("".len())
+    print(text.slice(3, 3).len())
+    let mut owned = String.from("abc")
+    owned.push("def")
+    let view = owned.as_str().slice(2, 5)
+    print(view)
+    # A slice passed to C (fopen) is copied into a NUL-terminated buffer.
+    let root = "/etc/no-such-file"
+    print(exists(root.slice(0, 4)))
+    print(exists(root))
+}

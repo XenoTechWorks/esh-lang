@@ -17,6 +17,11 @@
 - `install.sh` adds `esh` to PATH for Bash, Zsh, Fish and POSIX shells
 
 **Language**
+- `str` carries its length (pointer + length, like Rust's `&str`): `len()` is
+  constant time, `text.slice(start, end)` makes a bounds-checked, borrow-checked
+  view without copying, and `text.find(needle)` returns an `Option<i64>`.
+  `extern` C functions still receive NUL-terminated strings (slices are copied
+  for the call); `String.as_str()` no longer scans for the end
 - Lists of owned values (`List<String>`, `List<List<i64>>`, lists of owning
   structs): elements are used in place (`names[0].push("x")`), replaced with
   `names[i] = value` (the old one is freed), taken out with `pop`/`remove`,

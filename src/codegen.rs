@@ -853,7 +853,21 @@ impl Compiler {
                 if decl.name.text == "main" && !self.freestanding {
                     return fail(&decl.name, "main cannot be exported in a hosted build");
                 }
-                info.borrow_mut().cname = decl.name.text.clone();
+                if result == "str" {
+                    return fail(&decl.name, "exported functions cannot return str (C expects a NUL-terminated string); return Ptr<u8> instead");
+                }
+                for (param, typ) in &params {
+                    if typ != "str" && self.holds_str(typ) {
+                        return fail(param, "exported parameters cannot be structs holding str; pass Ptr<u8> instead");
+                    }
+                }
+                // With str parameters the body is compiled under an internal name
+                // and a C wrapper with the real name converts the C strings.
+                info.borrow_mut().cname = if params.iter().any(|(_, t)| t == "str") {
+                    format!("esh_e_{}", decl.name.text)
+                } else {
+                    decl.name.text.clone()
+                };
             } else {
                 info.borrow_mut().cname = format!("esh_f_{}", mangle(&qname));
             }
@@ -907,21 +921,19 @@ impl Compiler {
                 (i.decl.extern_symbol.clone(), i.decl.export, i.cname.clone(), i.params.clone(), i.result.clone())
             };
             if let Some(symbol) = extern_symbol {
-                let mut types = Vec::new();
-                for (_, typ) in &params {
-                    types.push(self.c_type(typ));
-                }
-                let params_c = if types.is_empty() { "void".to_string() } else { types.join(", ") };
-                let result_c = self.c_type(&result);
-                externs.push(format!("extern {} {}({}) __asm__(ESH_SYMBOL(\"{}\"));", result_c, cname, params_c, symbol));
+                externs.extend(self.extern_binding(&cname, &symbol, &params, &result));
                 continue;
-            }
-            if export {
-                exported.insert(cname);
             }
             let (declaration, definition) = self.compile_function(info)?;
             declarations.push(declaration);
             definitions.push(definition);
+            if export {
+                let name = info.borrow().decl.name.text.clone();
+                if name != cname {
+                    definitions.push(self.export_wrapper(&name, &cname, &params, &result));
+                }
+                exported.insert(name);
+            }
         }
         for info in &structs {
             let methods: Vec<FRef> = info.borrow().methods.values().cloned().collect();
@@ -1084,7 +1096,84 @@ impl Compiler {
     }
 
     fn c_compatible(&self, typ: &str) -> bool {
-        is_scalar(typ) || is_ptr(typ) || (self.is_struct(typ) && self.is_copyable(typ))
+        is_scalar(typ) || is_ptr(typ) || (self.is_struct(typ) && self.is_copyable(typ) && !self.holds_str(typ))
+    }
+
+    /// Whether a plain struct has a `str` inside (C cannot take it by value).
+    fn holds_str(&self, typ: &str) -> bool {
+        if typ == "str" {
+            return true;
+        }
+        if is_array(typ) {
+            return self.holds_str(&array_parts(typ).0);
+        }
+        if !self.is_struct(typ) {
+            return false;
+        }
+        let fields: Vec<String> = self.struct_info(typ).borrow().fields.values().map(|(t, _)| t.clone()).collect();
+        fields.iter().any(|t| self.holds_str(t))
+    }
+
+    /// The C entry point of an exported function with `str` parameters: it
+    /// takes NUL-terminated C strings and passes them on as `str`.
+    fn export_wrapper(&mut self, name: &str, inner: &str, params: &Params, result: &str) -> String {
+        let mut declared = Vec::new();
+        let mut arguments = Vec::new();
+        for (index, (_, t)) in params.iter().enumerate() {
+            if t == "str" {
+                declared.push(format!("const char *a{}", index));
+                arguments.push(format!("esh_str_from_c(a{})", index));
+            } else {
+                declared.push(format!("{} a{}", self.c_type(t), index));
+                arguments.push(format!("a{}", index));
+            }
+        }
+        let give = if result == "void" { "" } else { "return " };
+        format!("{} {}({}) {{ {}{}({}); }}", self.c_type(result), name, declared.join(", "), give, inner, arguments.join(", "))
+    }
+
+    /// The C declaration of an extern function. C takes and returns
+    /// NUL-terminated strings, so a function with `str` in its signature gets a
+    /// wrapper: each `str` argument is copied into a NUL-terminated buffer for
+    /// the call and freed after it, and a returned C string becomes a `str`.
+    fn extern_binding(&mut self, cname: &str, symbol: &str, params: &Params, result: &str) -> Vec<String> {
+        let wrapped = result == "str" || params.iter().any(|(_, t)| t == "str");
+        let c_abi = |compiler: &mut Self, t: &str| if t == "str" { "const char *".to_string() } else { compiler.c_type(t) };
+        let types: Vec<String> = params.iter().map(|(_, t)| c_abi(self, t)).collect();
+        let params_c = if types.is_empty() { "void".to_string() } else { types.join(", ") };
+        let result_c = c_abi(self, result);
+        let raw = if wrapped { format!("{}_c", cname) } else { cname.to_string() };
+        let mut lines = vec![format!("extern {} {}({}) __asm__(ESH_SYMBOL(\"{}\"));", result_c, raw, params_c, symbol)];
+        if !wrapped {
+            return lines;
+        }
+        let mut declared = Vec::new();
+        let (mut before, mut arguments, mut after) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, (_, t)) in params.iter().enumerate() {
+            declared.push(format!("{} a{}", self.c_type(t), index));
+            if t == "str" {
+                before.push(format!("    char *c{i} = esh_str_to_c(a{i});", i = index));
+                arguments.push(format!("c{}", index));
+                after.push(format!("    esh_heap_free(c{});", index));
+            } else {
+                arguments.push(format!("a{}", index));
+            }
+        }
+        let call = format!("{}({})", raw, arguments.join(", "));
+        let (store, give) = match result {
+            "void" => (format!("    {};", call), String::new()),
+            "str" => (format!("    EshStr r = esh_str_from_c({});", call), "    return r;".to_string()),
+            _ => (format!("    {} r = {};", self.c_type(result), call), "    return r;".to_string()),
+        };
+        let declared = if declared.is_empty() { "void".to_string() } else { declared.join(", ") };
+        let mut body = before;
+        body.push(store);
+        body.extend(after);
+        if !give.is_empty() {
+            body.push(give);
+        }
+        lines.push(format!("static {} {}({}) {{\n{}\n}}", self.c_type(result), cname, declared, body.join("\n")));
+        lines
     }
 
     pub fn compile_function(&mut self, info: &FRef) -> CResult<(String, String)> {
@@ -1111,7 +1200,7 @@ impl Compiler {
                 self_binding = Some((owner.clone(), decl.is_mut));
             }
         }
-        let storage = if decl.export { "" } else { "static " };
+        let storage = if decl.export && cname == decl.name.text { "" } else { "static " };
         let mut all_params = self_param;
         all_params.extend(names);
         let params_c = if all_params.is_empty() { "void".to_string() } else { all_params.join(", ") };

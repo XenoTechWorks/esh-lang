@@ -99,7 +99,7 @@ struct String {
 
     # A borrowed `str` view of the contents. Valid until the next change.
     func as_str() -> str {
-        unsafe { return self.data.as_str() }
+        unsafe { return self.data.as_str(self.length) }
     }
 
     # The byte at `index` (checked).

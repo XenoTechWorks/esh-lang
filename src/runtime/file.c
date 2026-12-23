@@ -1,5 +1,7 @@
-static EshList_i64 esh_file_read_bytes(const char *path) {
+static EshList_i64 esh_file_read_bytes(EshStr path_text) {
+    char *path = esh_str_to_c(path_text);
     FILE *file = fopen(path, "rb");
+    esh_heap_free(path);
     if (!file) esh_fail("could not open file");
     EshList_i64 bytes = esh_list_i64_new();
     int byte;

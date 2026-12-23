@@ -152,7 +152,7 @@ impl Compiler {
         };
         let test = if wanted { format!("{}.{}", code, flag) } else { format!("!{}.{}", code, flag) };
         let failure = match name {
-            "expect" => format!("esh_fail({})", self.expect(&arguments[0], "str")?.1),
+            "expect" => format!("esh_fail_str({})", self.expect(&arguments[0], "str")?.1),
             "unwrap_or" => {
                 let (_, default) = self.expect(&arguments[0], &part)?;
                 self.consume_sum(receiver, token, typ)?;

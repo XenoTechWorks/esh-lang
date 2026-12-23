@@ -81,7 +81,7 @@ pub fn scalar_c(t: &str) -> Option<&'static str> {
         "f32" => "float",
         "f64" => "double",
         "bool" => "bool",
-        "str" => "const char *",
+        "str" => "EshStr",
         "void" => "void",
         _ => return None,
     })
@@ -824,13 +824,13 @@ impl Compiler {
                 format!("for (int64_t index = 0; index < list->length; index++) {{ {} }}\n    ", each_drop)
             };
             let old_drop = drop_one(self, "list->data[index]");
-            functions.push((format!("static {lt} esh_list_{s}_new(void)"), format!("return ({lt}){{ .data = NULL, .length = 0, .capacity = 0 }};")));
+            functions.push((format!("static __attribute__((unused)) {lt} esh_list_{s}_new(void)"), format!("return ({lt}){{ .data = NULL, .length = 0, .capacity = 0 }};")));
             functions.push((
-                format!("static void esh_list_{s}_drop({lt} *list)"),
+                format!("static __attribute__((unused)) void esh_list_{s}_drop({lt} *list)"),
                 format!("{drop_all}esh_heap_free(list->data);\n    list->data = NULL;\n    list->length = 0;\n    list->capacity = 0;"),
             ));
             functions.push((
-                format!("static void esh_list_{s}_grow({lt} *list)"),
+                format!("static __attribute__((unused)) void esh_list_{s}_grow({lt} *list)"),
                 format!(
                     "int64_t capacity = list->capacity == 0 ? 4 : esh_mul(list->capacity, 2);\n    \
                      if ((uint64_t)capacity > SIZE_MAX / sizeof({ct})) esh_fail(\"list capacity overflow\");\n    \
@@ -839,29 +839,29 @@ impl Compiler {
                 ),
             ));
             functions.push((
-                format!("static void esh_list_{s}_add({lt} *list, {ct} value)"),
+                format!("static __attribute__((unused)) void esh_list_{s}_add({lt} *list, {ct} value)"),
                 format!("if (list->length == list->capacity) esh_list_{s}_grow(list);\n    list->data[list->length++] = value;"),
             ));
             functions.push((
-                format!("static {ct} esh_list_{s}_get(const {lt} *list, int64_t index)"),
+                format!("static __attribute__((unused)) {ct} esh_list_{s}_get(const {lt} *list, int64_t index)"),
                 "if (index < 0 || index >= list->length) esh_fail(\"list index out of bounds\");\n    return list->data[index];".to_string(),
             ));
             functions.push((
-                format!("static void esh_list_{s}_set({lt} *list, int64_t index, {ct} value)"),
+                format!("static __attribute__((unused)) void esh_list_{s}_set({lt} *list, int64_t index, {ct} value)"),
                 format!("if (index < 0 || index >= list->length) esh_fail(\"list index out of bounds\");\n    {old_drop}\n    list->data[index] = value;"),
             ));
             functions.push((
-                format!("static {ct} esh_list_{s}_pop({lt} *list)"),
+                format!("static __attribute__((unused)) {ct} esh_list_{s}_pop({lt} *list)"),
                 "if (list->length == 0) esh_fail(\"cannot pop an empty list\");\n    return list->data[--list->length];".to_string(),
             ));
-            functions.push((format!("static void esh_list_{s}_clear({lt} *list)"), format!("{drop_all}list->length = 0;")));
+            functions.push((format!("static __attribute__((unused)) void esh_list_{s}_clear({lt} *list)"), format!("{drop_all}list->length = 0;")));
         }
         functions.push((
-            format!("static {ct} *esh_list_{s}_at(const {lt} *list, int64_t index)"),
+            format!("static __attribute__((unused)) {ct} *esh_list_{s}_at(const {lt} *list, int64_t index)"),
             "if (index < 0 || index >= list->length) esh_fail(\"list index out of bounds\");\n    return &list->data[index];".to_string(),
         ));
         functions.push((
-            format!("static {ct} esh_list_{s}_remove({lt} *list, int64_t index)"),
+            format!("static __attribute__((unused)) {ct} esh_list_{s}_remove({lt} *list, int64_t index)"),
             format!(
                 "if (index < 0 || index >= list->length) esh_fail(\"list index out of bounds\");\n    \
                  {ct} value = list->data[index];\n    \
@@ -870,7 +870,7 @@ impl Compiler {
             ),
         ));
         functions.push((
-            format!("static void esh_list_{s}_insert({lt} *list, int64_t index, {ct} value)"),
+            format!("static __attribute__((unused)) void esh_list_{s}_insert({lt} *list, int64_t index, {ct} value)"),
             format!(
                 "if (index < 0 || index > list->length) esh_fail(\"list index out of bounds\");\n    \
                  if (list->length == list->capacity) esh_list_{s}_grow(list);\n    \
@@ -879,7 +879,7 @@ impl Compiler {
             ),
         ));
         functions.push((
-            format!("static void esh_list_{s}_swap({lt} *list, int64_t a, int64_t b)"),
+            format!("static __attribute__((unused)) void esh_list_{s}_swap({lt} *list, int64_t a, int64_t b)"),
             format!(
                 "if (a < 0 || a >= list->length || b < 0 || b >= list->length) esh_fail(\"list index out of bounds\");\n    \
                  {ct} value = list->data[a];\n    list->data[a] = list->data[b];\n    list->data[b] = value;"
@@ -1335,7 +1335,7 @@ impl Compiler {
             } else {
                 format!("fputs({} ? \"true\" : \"false\", stdout);", code)
             }),
-            "str" => Some(if newline { format!("puts({});", code) } else { format!("fputs({}, stdout);", code) }),
+            "str" => Some(format!("esh_print_str({}, {});", code, newline)),
             _ => None,
         }
     }
@@ -1369,7 +1369,7 @@ impl Compiler {
                     return fail(token, "interpolation placeholder cannot be empty");
                 }
                 if !literal.is_empty() {
-                    parts.push(format!("fputs({}, stdout);", c_string(&literal)));
+                    parts.push(format!("esh_print_str(ESH_STR({}, {}), false);", c_string(&literal), literal.len()));
                     literal.clear();
                 }
                 let mut parser = Parser::new(lex(&expression_source, token.source.clone())?);
@@ -1392,7 +1392,7 @@ impl Compiler {
             index += 1;
         }
         if !literal.is_empty() {
-            parts.push(format!("fputs({}, stdout);", c_string(&literal)));
+            parts.push(format!("esh_print_str(ESH_STR({}, {}), false);", c_string(&literal), literal.len()));
         }
         parts.push("putchar('\\n');".into());
         Ok(parts)
@@ -1421,7 +1421,7 @@ impl Compiler {
             Expr::Float(token) => Ok(("f64".into(), self.float_literal(token, "f64")?)),
             Expr::Str(token) => {
                 let value = string_value(token, &token.text, "invalid string escape")?;
-                Ok(("str".into(), c_string(&value)))
+                Ok(("str".into(), format!("ESH_STR({}, {})", c_string(&value), value.len())))
             }
             Expr::FStr(token) => fail(token, "interpolated strings are currently valid only in print"),
             Expr::Bool(token) => Ok(("bool".into(), token.kind.clone())),
@@ -1634,7 +1634,8 @@ impl Compiler {
                 return fail(token, "cannot compare void values");
             }
             if lt == "str" {
-                return Ok(("bool".into(), format!("(esh_str_cmp({}, {}) {} 0)", lc, rc, op)));
+                let not = if op == "!=" { "!" } else { "" };
+                return Ok(("bool".into(), format!("({}esh_str_eq({}, {}))", not, lc, rc)));
             }
             if !is_numeric(&lt) && lt != "bool" && !self.is_enum(&lt) && !is_ptr(&lt) {
                 return fail(token, format!("type {} cannot be compared directly", lt));
@@ -1977,15 +1978,16 @@ impl Compiler {
                     return fail(token, format!("panic expects 1 argument, found {}", args.len()));
                 }
                 let (_, message) = self.expect(&args[0], "str")?;
-                return Ok(("void".into(), format!("esh_fail({})", message)));
+                return Ok(("void".into(), format!("esh_fail_str({})", message)));
             }
             "asm" => {
                 self.require_unsafe(token, "asm")?;
                 if args.len() != 1 || !matches!(args[0], Expr::Str(_)) {
                     return fail(token, "asm expects one string literal");
                 }
-                let (_, code) = self.expression(&args[0])?;
-                return Ok(("void".into(), format!("__asm__ volatile ({})", code)));
+                let Expr::Str(literal) = &args[0] else { unreachable!() };
+                let text = string_value(literal, &literal.text, "invalid string escape")?;
+                return Ok(("void".into(), format!("__asm__ volatile ({})", c_string(&text))));
             }
             "free" | "realloc" => {
                 self.require_unsafe(token, name)?;
@@ -2219,14 +2221,19 @@ impl Compiler {
                 "is_null" | "address" => 0,
                 "get" | "offset" | "read_volatile" => 1,
                 "set" | "write_volatile" => 2,
-                "as_str" if inner == "u8" => 0,
+                "as_str" if inner == "u8" => arguments.len().min(1),
                 _ => return fail(token, format!("type {} has no method {}", typ, repr(name))),
             };
             arity(count)?;
             if name == "as_str" {
-                // A borrowed view: the bytes must stay alive and NUL-terminated.
+                // A borrowed view: the bytes must stay alive. Without a length they
+                // must be NUL-terminated.
                 self.require_unsafe(token, "pointer as_str")?;
-                return Ok(("str".into(), format!("((const char *)(esh_ptr_check({}), {}))", code, code)));
+                if let Some(length) = arguments.first() {
+                    let (_, length) = self.expect(length, "i64")?;
+                    return Ok(("str".into(), format!("esh_str_from_parts({}, {})", code, length)));
+                }
+                return Ok(("str".into(), format!("esh_str_from_c((const char *)(esh_ptr_check({}), {}))", code, code)));
             }
             if name == "is_null" {
                 return Ok(("bool".into(), format!("({} == NULL)", code)));
@@ -2456,7 +2463,8 @@ impl Compiler {
         let name = token.text.as_str();
         let count = match name {
             "len" | "as_ptr" => 0,
-            "byte_at" | "starts_with" | "ends_with" | "contains" => 1,
+            "byte_at" | "starts_with" | "ends_with" | "contains" | "find" => 1,
+            "slice" => 2,
             "slice_eq" => 3,
             _ => return fail(token, format!("type str has no method {}", repr(name))),
         };
@@ -2465,8 +2473,26 @@ impl Compiler {
             return fail(token, format!("{} expects {} argument{}, found {}", name, count, plural, arguments.len()));
         }
         match name {
-            "len" => Ok(("i64".into(), format!("esh_str_len({})", code))),
-            "as_ptr" => Ok(("Ptr<u8>".into(), format!("((uint8_t *)({}))", code))),
+            "len" => Ok(("i64".into(), format!("({}).len", code))),
+            "as_ptr" => Ok(("Ptr<u8>".into(), format!("((uint8_t *)({}).ptr)", code))),
+            // A view of part of the same bytes: no copy, bounds checked.
+            "slice" => {
+                let (_, start) = self.expect(&arguments[0], "i64")?;
+                let (_, end) = self.expect(&arguments[1], "i64")?;
+                Ok(("str".into(), format!("esh_str_slice({}, {}, {})", code, start, end)))
+            }
+            "find" => {
+                let (_, needle) = self.expect(&arguments[0], "str")?;
+                self.check_type(token, "Option<i64>", false)?;
+                let helper = "esh_str_find_option";
+                if !self.drop_functions.contains(helper) {
+                    let ctype = self.c_type("Option<i64>");
+                    let signature = format!("static {} {}(EshStr value, EshStr needle)", ctype, helper);
+                    let body = format!("int64_t at = esh_str_find(value, needle);\n    return ({}){{ .some = at >= 0, .value = at < 0 ? 0 : at }};", ctype);
+                    self.drop_functions.insert(helper.to_string(), Some((format!("{};", signature), format!("{} {{\n    {}\n}}", signature, body))));
+                }
+                Ok(("Option<i64>".into(), format!("{}({}, {})", helper, code, needle)))
+            }
             "byte_at" => {
                 let (_, index) = self.expect(&arguments[0], "i64")?;
                 Ok(("i64".into(), format!("esh_str_byte_at({}, {})", code, index)))

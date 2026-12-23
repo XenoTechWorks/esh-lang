@@ -1113,3 +1113,17 @@ fn owned_list_traps() {
     expect_trap("func main() { let mut l = List<List<i64>>()\nl[0].add(1) }", "list index out of bounds");
     expect_trap("func main() { let mut l = List<i64>()\nl.insert(1, 5) }", "list index out of bounds");
 }
+
+#[test]
+fn str_views() {
+    // Views of a view keep the owner borrowed.
+    let source = "import std.text.String\nfunc main() {\nlet mut s = String.from(\"abcdef\")\nlet v = s.as_str().slice(1, 3)\ns.push(\"x\")\nprint(v)\n}\n";
+    let error = compile_source(source, false, &[]).unwrap_err().to_string();
+    assert!(error.contains("cannot change 's' while it is borrowed"), "{}", error);
+    let source = "export func shout() -> str { return \"x\" }\nexport func kernel_main() {}\n";
+    let error = compile_source(source, true, &[]).unwrap_err().to_string();
+    assert!(error.contains("exported functions cannot return str"), "{}", error);
+    expect_trap("func main() { print(\"abc\".slice(2, 1)) }", "string slice out of bounds");
+    expect_trap("func main() { print(\"abc\".slice(0, 4)) }", "string slice out of bounds");
+    expect_trap("func main() { panic(\"abcdef\".slice(1, 3)) }", "ESH runtime error: bc");
+}

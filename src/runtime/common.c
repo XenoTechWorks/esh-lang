@@ -29,49 +29,61 @@ static int64_t esh_neg(int64_t a) {
     return -a;
 }
 static size_t esh_strlen(const char *value) { size_t n = 0; while (value[n]) n++; return n; }
-static int esh_str_cmp(const char *a, const char *b) {
-    while (*a && *a == *b) { a++; b++; }
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
-}
-static bool esh_bytes_eq(const char *a, const char *b, size_t length) {
-    for (size_t i = 0; i < length; i++) if (a[i] != b[i]) return false;
+static bool esh_bytes_eq(const uint8_t *a, const uint8_t *b, int64_t length) {
+    for (int64_t i = 0; i < length; i++) if (a[i] != b[i]) return false;
     return true;
 }
-static int64_t esh_str_len(const char *value) {
-    size_t length = esh_strlen(value);
+/* A str from a NUL-terminated C string (C results, unsafe Ptr<u8>.as_str()). */
+static EshStr esh_str_from_c(const char *text) {
+    if (!text) esh_fail("null C string");
+    size_t length = esh_strlen(text);
     if (length > INT64_MAX) esh_fail("string length exceeds i64 range");
-    return (int64_t)length;
+    return (EshStr){ (const uint8_t *)text, (int64_t)length };
 }
-static int64_t esh_str_byte_at(const char *value, int64_t index) {
-    size_t length = esh_strlen(value);
-    if (index < 0 || (uint64_t)index >= (uint64_t)length) esh_fail("string byte index out of bounds");
-    return (int64_t)(unsigned char)value[index];
+/* A str from a pointer and a length (unsafe Ptr<u8>.as_str(length)). */
+static EshStr esh_str_from_parts(const uint8_t *data, int64_t length) {
+    if (length < 0) esh_fail("string length must not be negative");
+    if (!data && length) esh_fail("null pointer dereference");
+    return (EshStr){ data ? data : (const uint8_t *)"", length };
 }
-static bool esh_str_slice_eq(const char *value, int64_t start, int64_t length, const char *expected) {
-    size_t value_length = esh_strlen(value);
-    size_t expected_length = esh_strlen(expected);
-    if (start < 0 || length < 0 || (uint64_t)start > (uint64_t)value_length ||
-        (uint64_t)length > (uint64_t)value_length - (uint64_t)start)
+/* A NUL-terminated heap copy for a C function; the caller frees it. */
+static char *esh_str_to_c(EshStr text) {
+    if ((uint64_t)text.len >= SIZE_MAX) esh_fail("string too long for C");
+    char *copy = esh_heap_realloc(NULL, (size_t)text.len + 1);
+    if (!copy) esh_fail("allocation failed");
+    for (int64_t i = 0; i < text.len; i++) copy[i] = (char)text.ptr[i];
+    copy[text.len] = 0;
+    return copy;
+}
+static bool esh_str_eq(EshStr a, EshStr b) {
+    return a.len == b.len && (a.ptr == b.ptr || esh_bytes_eq(a.ptr, b.ptr, a.len));
+}
+static int64_t esh_str_byte_at(EshStr value, int64_t index) {
+    if (index < 0 || index >= value.len) esh_fail("string byte index out of bounds");
+    return (int64_t)value.ptr[index];
+}
+static EshStr esh_str_slice(EshStr value, int64_t start, int64_t end) {
+    if (start < 0 || end < start || end > value.len) esh_fail("string slice out of bounds");
+    return (EshStr){ value.ptr + start, end - start };
+}
+static bool esh_str_slice_eq(EshStr value, int64_t start, int64_t length, EshStr expected) {
+    if (start < 0 || length < 0 || start > value.len || length > value.len - start)
         esh_fail("string slice out of bounds");
-    if ((uint64_t)length != (uint64_t)expected_length) return false;
-    return esh_bytes_eq(value + start, expected, (size_t)length);
+    return length == expected.len && esh_bytes_eq(value.ptr + start, expected.ptr, length);
 }
-static bool esh_str_starts_with(const char *value, const char *prefix) {
-    size_t value_length = esh_strlen(value), prefix_length = esh_strlen(prefix);
-    return prefix_length <= value_length && esh_bytes_eq(value, prefix, prefix_length);
+static bool esh_str_starts_with(EshStr value, EshStr prefix) {
+    return prefix.len <= value.len && esh_bytes_eq(value.ptr, prefix.ptr, prefix.len);
 }
-static bool esh_str_ends_with(const char *value, const char *suffix) {
-    size_t value_length = esh_strlen(value), suffix_length = esh_strlen(suffix);
-    return suffix_length <= value_length &&
-        esh_bytes_eq(value + value_length - suffix_length, suffix, suffix_length);
+static bool esh_str_ends_with(EshStr value, EshStr suffix) {
+    return suffix.len <= value.len && esh_bytes_eq(value.ptr + value.len - suffix.len, suffix.ptr, suffix.len);
 }
-static bool esh_str_contains(const char *value, const char *needle) {
-    size_t value_length = esh_strlen(value), needle_length = esh_strlen(needle);
-    if (needle_length > value_length) return false;
-    for (size_t i = 0; i + needle_length <= value_length; i++)
-        if (esh_bytes_eq(value + i, needle, needle_length)) return true;
-    return false;
+static int64_t esh_str_find(EshStr value, EshStr needle) {
+    if (needle.len > value.len) return -1;
+    for (int64_t i = 0; i + needle.len <= value.len; i++)
+        if (esh_bytes_eq(value.ptr + i, needle.ptr, needle.len)) return i;
+    return -1;
 }
+static bool esh_str_contains(EshStr value, EshStr needle) { return esh_str_find(value, needle) >= 0; }
 static int64_t esh_index(int64_t index, int64_t length) {
     if (index < 0 || index >= length) esh_fail("array index out of bounds");
     return index;
@@ -101,9 +113,9 @@ static uint64_t esh_hash_f64(double value) {
     bits.f = value == 0.0 ? 0.0 : value;
     return esh_hash_u64(bits.u);
 }
-static uint64_t esh_hash_str(const char *text) {
+static uint64_t esh_hash_str(EshStr text) {
     uint64_t hash = UINT64_C(0xCBF29CE484222325);
-    while (*text) { hash ^= (unsigned char)*text++; hash *= UINT64_C(0x100000001B3); }
+    for (int64_t i = 0; i < text.len; i++) { hash ^= text.ptr[i]; hash *= UINT64_C(0x100000001B3); }
     return esh_hash_u64(hash);
 }
 static void esh_ptr_check(const void *pointer) {
@@ -151,14 +163,13 @@ static void esh_list_i64_clear(EshList_i64 *list) {
     list->length = 0;
 }
 static bool esh_list_i64_slice_eq(const EshList_i64 *list, int64_t start,
-                                  int64_t length, const char *expected) {
-    size_t expected_length = esh_strlen(expected);
+                                  int64_t length, EshStr expected) {
     if (start < 0 || length < 0 || start > list->length || length > list->length - start)
         esh_fail("byte-list slice out of bounds");
-    if ((uint64_t)length != (uint64_t)expected_length) return false;
+    if (length != expected.len) return false;
     for (int64_t index = 0; index < length; index++) {
         int64_t byte = list->data[start + index];
-        if (byte < 0 || byte > 255 || byte != (int64_t)(unsigned char)expected[index]) return false;
+        if (byte < 0 || byte > 255 || byte != (int64_t)expected.ptr[index]) return false;
     }
     return true;
 }

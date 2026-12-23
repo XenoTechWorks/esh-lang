@@ -420,9 +420,14 @@ free, and leaks are not detected.
 
 - `extern func sqrt(x: f64) -> f64` declares a C function; `extern "sqrt" func
   c_sqrt(...)` binds a different ESH name to the C symbol. Parameters and
-  results are numbers, bool, `str`, or `Ptr<T>`.
+  results are numbers, bool, `str`, or `Ptr<T>`. C sees a `str` as a
+  NUL-terminated `const char *`: each `str` argument is copied into a
+  terminated buffer for the call (so slices are safe to pass) and freed after
+  it, and a returned C string becomes a `str` view of it.
 - `export func name()` gives a function an unmangled C symbol so C, assembly,
   or a linker script can call it. Other functions are private to the object.
+  A `str` parameter of an exported function is a `const char *` in C;
+  exported functions cannot return `str`.
 - `--freestanding` emits C that uses only `<stdint.h>`, `<stdbool.h>`, and
   `<stddef.h>`, has no `main`, and builds with `-ffreestanding -nostdlib -c`.
   `print` and `File` are unavailable. Runtime checks call
@@ -482,14 +487,27 @@ See `examples/ui/demo.esh` (interactive) and `examples/ui/screenshot.esh`.
 
 ## Strings
 
-String literals are immutable UTF-8 (`str`) with JSON-style escapes; NUL and
-surrogates are rejected. `len()` is the byte length; `text[i]` / `byte_at(i)`
-return a byte as `i64` (checked); `slice_eq`, `starts_with`, `ends_with`, and
-`contains` never allocate.
+A `str` is an immutable view of UTF-8 bytes that carries its length (a pointer
+and a length, like Rust's `&str`); string literals use JSON-style escapes, and
+NUL and surrogates are rejected. `len()` is the byte length and takes constant
+time; `text[i]` / `byte_at(i)` return a byte as `i64` (checked).
+`slice(start, end)` is a view of part of the same bytes: no copy, bounds
+checked, and borrow checked like any other view. `find(needle)` returns an
+`Option<i64>`. `==`, `slice_eq`, `starts_with`, `ends_with`, `contains`, and
+`find` never allocate.
+
+```esh
+let text = "hello brave new world"
+let word = text.slice(6, 11)              # "brave", no copy
+match text.find("new") {
+    Some(at) => { print(at) }             # 12
+    None => { print("missing") }
+}
+```
 
 `text.as_ptr()` gives the bytes as a `Ptr<u8>`. Inside `unsafe`,
-`pointer.as_str()` turns a NUL-terminated `Ptr<u8>` back into a `str` view
-that is only valid while the bytes are. `std.text.String` is built on these:
+`pointer.as_str(length)` turns bytes back into a `str` view that is only valid
+while the bytes are (`pointer.as_str()` without a length reads up to a NUL). `std.text.String` is built on these:
 
 ```esh
 import std.text.*

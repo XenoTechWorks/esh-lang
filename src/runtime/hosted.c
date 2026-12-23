@@ -1,4 +1,12 @@
 static void esh_fail(const char *message) { fprintf(stderr, "ESH runtime error: %s\n", message); exit(1); }
+static void esh_fail_str(EshStr message) {
+    fprintf(stderr, "ESH runtime error: %.*s\n", (int)(message.len > 4096 ? 4096 : message.len), (const char *)message.ptr);
+    exit(1);
+}
+static void esh_print_str(EshStr text, bool newline) {
+    if (text.len) fwrite(text.ptr, 1, (size_t)text.len, stdout);
+    if (newline) putchar('\n');
+}
 static void *esh_heap_alloc(size_t size) { return calloc(1, size); }
 static void *esh_heap_realloc(void *memory, size_t size) { return realloc(memory, size); }
 static void esh_heap_free(void *memory) { free(memory); }
