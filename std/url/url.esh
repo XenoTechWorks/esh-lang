@@ -1,0 +1,379 @@
+package std.url
+
+import std.text.*
+import std.encoding.*
+
+# URLs (RFC 3986): split into parts, read query parameters, resolve
+# relative references, and normalize paths.
+#
+#     let url = Url.parse("https://user@example.com:8443/a/b?q=1&lang=en#top") ?? Url.empty()
+#     print(url.host())                     # example.com
+#     print(url.port_or(443))               # 8443
+#     print(url.query_value("lang") ?? "")  # en
+#     let next = url.resolve("../c?x")      # https://user@example.com:8443/c?x
+#
+# Parts are stored as written (still percent-encoded); query_value
+# decodes. A part that is absent differs from one that is empty: "http://h?"
+# has an empty query, "http://h" has none.
+
+struct Url {
+    priv scheme_text: String
+    priv authority_text: String
+    priv path_text: String
+    priv query_text: String
+    priv fragment_text: String
+    priv has_authority: bool
+    priv has_query: bool
+    priv has_fragment: bool
+
+    static func empty() -> Url {
+        return Url(scheme_text: String.new(), authority_text: String.new(), path_text: String.new(),
+                   query_text: String.new(), fragment_text: String.new(), has_authority: false,
+                   has_query: false, has_fragment: false)
+    }
+
+    # An absolute URL or a relative reference. None for characters no URL
+    # may contain (spaces, control bytes) or a malformed scheme or port.
+    static func parse(text: str) -> Option<Url> {
+        for byte in text {
+            if byte <= 32 || byte == 127 || byte == 34 || byte == 60 || byte == 62 { return None }
+        }
+        let mut url = Url.empty()
+        let mut rest = text
+        let hash = find(rest, "#")
+        if hash >= 0 {
+            url.fragment_text = String.from(rest.slice(hash + 1, rest.len()))
+            url.has_fragment = true
+            rest = rest.slice(0, hash)
+        }
+        let question = find(rest, "?")
+        if question >= 0 {
+            url.query_text = String.from(rest.slice(question + 1, rest.len()))
+            url.has_query = true
+            rest = rest.slice(0, question)
+        }
+        let colon = find(rest, ":")
+        let slash = find(rest, "/")
+        if colon > 0 && (slash < 0 || colon < slash) {
+            let scheme = rest.slice(0, colon)
+            if !valid_scheme(scheme) { return None }
+            url.scheme_text = lower(scheme)
+            rest = rest.slice(colon + 1, rest.len())
+        }
+        if rest.starts_with("//") {
+            let body = rest.slice(2, rest.len())
+            let end = find(body, "/")
+            let mut authority = body
+            if end >= 0 {
+                authority = body.slice(0, end)
+                rest = body.slice(end, body.len())
+            } else {
+                rest = ""
+            }
+            url.authority_text = String.from(authority)
+            url.has_authority = true
+            if !valid_port(url.port_text()) { return None }
+        }
+        url.path_text = String.from(rest)
+        return Some(move url)
+    }
+
+    func scheme() -> str { return self.scheme_text.as_str() }
+    func authority() -> str { return self.authority_text.as_str() }
+    func path() -> str { return self.path_text.as_str() }
+    func query() -> str { return self.query_text.as_str() }
+    func fragment() -> str { return self.fragment_text.as_str() }
+    func has_query_part() -> bool { return self.has_query }
+    func has_fragment_part() -> bool { return self.has_fragment }
+    func is_absolute() -> bool { return self.scheme_text.len() > 0 }
+
+    # "user:pass" from "user:pass@host", or "".
+    func userinfo() -> str {
+        let authority = self.authority_text.as_str()
+        let at = rfind(authority, "@")
+        if at < 0 { return "" }
+        return authority.slice(0, at)
+    }
+
+    # host:port without userinfo.
+    priv func host_port() -> str {
+        let authority = self.authority_text.as_str()
+        let at = rfind(authority, "@")
+        if at < 0 { return authority }
+        return authority.slice(at + 1, authority.len())
+    }
+
+    # The host name, or an IPv6 address without brackets.
+    func host() -> str {
+        let rest = self.host_port()
+        if rest.starts_with("[") {
+            let close = find(rest, "]")
+            if close < 0 { return rest }
+            return rest.slice(1, close)
+        }
+        let colon = rfind(rest, ":")
+        if colon < 0 { return rest }
+        return rest.slice(0, colon)
+    }
+
+    priv func port_text() -> str {
+        let rest = self.host_port()
+        let mut from = 0
+        if rest.starts_with("[") {
+            let close = find(rest, "]")
+            if close < 0 { return "" }
+            from = close + 1
+        }
+        let colon = find_from(rest, ":", from)
+        if colon < 0 { return "" }
+        return rest.slice(colon + 1, rest.len())
+    }
+
+    # The explicit port, if any.
+    func port() -> Option<i64> {
+        let text = self.port_text()
+        if text.len() == 0 { return None }
+        return Some(parse_i64_or(text, 0))
+    }
+
+    # The explicit port, or the scheme's usual one, or `fallback`.
+    func port_or(fallback: i64) -> i64 {
+        let text = self.port_text()
+        if text.len() > 0 { return parse_i64_or(text, fallback) }
+        return default_port(self.scheme_text.as_str(), fallback)
+    }
+
+    # The first value of a query parameter, percent-decoded ("+" is a space).
+    func query_value(name: str) -> Option<String> {
+        if !self.has_query { return None }
+        for pair in split(self.query_text.as_str(), "&") {
+            let equals = find(pair, "=")
+            let mut key = pair
+            let mut value = ""
+            if equals >= 0 {
+                key = pair.slice(0, equals)
+                value = pair.slice(equals + 1, pair.len())
+            }
+            let decoded_key = decode_component(key)
+            if decoded_key.equals_str(name) { return Some(decode_component(value)) }
+        }
+        return None
+    }
+
+    # Parameter names in order (decoded, repeats included).
+    func query_names() -> List<String> {
+        let mut names = List<String>()
+        if !self.has_query || self.query_text.len() == 0 { return names }
+        for pair in split(self.query_text.as_str(), "&") {
+            let equals = find(pair, "=")
+            if equals >= 0 {
+                names.add(decode_component(pair.slice(0, equals)))
+            } else {
+                names.add(decode_component(pair))
+            }
+        }
+        return names
+    }
+
+    # Path segments without the slashes, decoded.
+    func segments() -> List<String> {
+        let mut out = List<String>()
+        for part in split(self.path_text.as_str(), "/") {
+            if part.len() > 0 { out.add(decode_component(part)) }
+        }
+        return out
+    }
+
+    # A reference resolved against this URL (RFC 3986 section 5.2).
+    func resolve(reference: str) -> Url {
+        let parsed = Url.parse(reference) ?? Url.empty()
+        return self.resolve_url(&parsed)
+    }
+
+    func resolve_url(reference: &Url) -> Url {
+        let mut target = Url.empty()
+        if reference.scheme_text.len() > 0 {
+            target.scheme_text = reference.scheme_text.copy()
+            target.copy_authority(reference)
+            target.path_text = remove_dot_segments(reference.path_text.as_str())
+            target.copy_query(reference)
+        } else {
+            target.scheme_text = self.scheme_text.copy()
+            if reference.has_authority {
+                target.copy_authority(reference)
+                target.path_text = remove_dot_segments(reference.path_text.as_str())
+                target.copy_query(reference)
+            } else {
+                target.copy_authority(&self)
+                if reference.path_text.len() == 0 {
+                    target.path_text = self.path_text.copy()
+                    if reference.has_query {
+                        target.copy_query(reference)
+                    } else {
+                        target.copy_query(&self)
+                    }
+                } else {
+                    if reference.path_text.starts_with("/") {
+                        target.path_text = remove_dot_segments(reference.path_text.as_str())
+                    } else {
+                        let merged = self.merge(reference.path_text.as_str())
+                        target.path_text = remove_dot_segments(merged.as_str())
+                    }
+                    target.copy_query(reference)
+                }
+            }
+        }
+        if reference.has_fragment {
+            target.fragment_text = reference.fragment_text.copy()
+            target.has_fragment = true
+        }
+        return target
+    }
+
+    priv mut func copy_authority(from: &Url) {
+        self.authority_text = from.authority_text.copy()
+        self.has_authority = from.has_authority
+    }
+
+    priv mut func copy_query(from: &Url) {
+        self.query_text = from.query_text.copy()
+        self.has_query = from.has_query
+    }
+
+    # RFC 3986 section 5.2.3.
+    priv func merge(path: str) -> String {
+        if self.has_authority && self.path_text.len() == 0 {
+            let mut out = String.from("/")
+            out.push(path)
+            return out
+        }
+        let base = self.path_text.as_str()
+        let slash = rfind(base, "/")
+        let mut out = String.new()
+        if slash >= 0 { out.push(base.slice(0, slash + 1)) }
+        out.push(path)
+        return out
+    }
+
+    # The URL with a different query (already encoded), or none for "".
+    func with_query(query: str) -> Url {
+        let mut out = self.copy()
+        out.query_text = String.from(query)
+        out.has_query = query.len() > 0
+        return out
+    }
+
+    func copy() -> Url {
+        return Url(scheme_text: self.scheme_text.copy(), authority_text: self.authority_text.copy(),
+                   path_text: self.path_text.copy(), query_text: self.query_text.copy(),
+                   fragment_text: self.fragment_text.copy(), has_authority: self.has_authority,
+                   has_query: self.has_query, has_fragment: self.has_fragment)
+    }
+
+    func to_string() -> String {
+        let mut out = String.new()
+        if self.scheme_text.len() > 0 {
+            out.push(self.scheme_text.as_str())
+            out.push(":")
+        }
+        if self.has_authority {
+            out.push("//")
+            out.push(self.authority_text.as_str())
+        }
+        out.push(self.path_text.as_str())
+        if self.has_query {
+            out.push("?")
+            out.push(self.query_text.as_str())
+        }
+        if self.has_fragment {
+            out.push("#")
+            out.push(self.fragment_text.as_str())
+        }
+        return out
+    }
+}
+
+# Builds an encoded query string: add pairs, then to_string.
+struct QueryBuilder {
+    priv text: String
+
+    static func new() -> QueryBuilder { return QueryBuilder(text: String.new()) }
+
+    mut func add(name: str, value: str) {
+        if self.text.len() > 0 { self.text.push("&") }
+        let name_part = url_encode(name)
+        let value_part = url_encode(value)
+        self.text.push(name_part.as_str())
+        self.text.push("=")
+        self.text.push(value_part.as_str())
+    }
+
+    mut func add_i64(name: str, value: i64) {
+        let mut digits = String.new()
+        digits.push_i64(value)
+        self.add(name, digits.as_str())
+    }
+
+    func to_string() -> String { return self.text.copy() }
+}
+
+# Percent-decoding with "+" as a space, as in query strings. Malformed
+# escapes are kept as written.
+func decode_component(text: str) -> String {
+    return url_decode(text, true) ?? String.from(text)
+}
+
+# RFC 3986 section 5.2.4: "/a/b/../c/./d" becomes "/a/c/d".
+func remove_dot_segments(path: str) -> String {
+    let mut output = List<String>()
+    let absolute = path.starts_with("/")
+    let parts = split(path, "/")
+    let count = parts.len()
+    let mut ends_with_slash = false
+    for i in 0..count {
+        let part = parts.get(i)
+        let last = i == count - 1
+        if part == "." || part == ".." {
+            if part == ".." && output.len() > 0 {
+                let ignored = output.pop()
+            }
+            if last { ends_with_slash = true }
+            continue
+        }
+        if i == 0 && absolute { continue }
+        output.add(String.from(part))
+        ends_with_slash = false
+    }
+    let mut out = String.new()
+    if absolute { out.push("/") }
+    for i in 0..output.len() {
+        if i > 0 { out.push("/") }
+        out.push(output[i].as_str())
+    }
+    if ends_with_slash && output.len() > 0 { out.push("/") }
+    return out
+}
+
+func valid_scheme(scheme: str) -> bool {
+    if scheme.len() == 0 || !is_alpha(scheme.byte_at(0)) { return false }
+    for byte in scheme {
+        if !is_alnum(byte) && byte != 43 && byte != 45 && byte != 46 { return false }
+    }
+    return true
+}
+
+func valid_port(port: str) -> bool {
+    if port.len() > 5 { return false }
+    for byte in port {
+        if !is_digit(byte) { return false }
+    }
+    return port.len() == 0 || parse_i64_or(port, 0) <= 65535
+}
+
+func default_port(scheme: str, fallback: i64) -> i64 {
+    if scheme == "http" || scheme == "ws" { return 80 }
+    if scheme == "https" || scheme == "wss" { return 443 }
+    if scheme == "ftp" { return 21 }
+    if scheme == "ssh" { return 22 }
+    return fallback
+}

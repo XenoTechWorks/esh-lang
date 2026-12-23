@@ -92,3 +92,40 @@ func copy_file(from: str, to: str) -> bool {
     }
     return true
 }
+
+# The whole file as bytes (0-255), or None when it cannot be read.
+func read_bytes(path: str) -> Option<List<i64>> {
+    let size = file_size(path)
+    if size < 0 { return None }
+    let mut bytes = List<i64>()
+    unsafe {
+        let handle = c_fopen(path, "rb")
+        if handle.is_null() { return None }
+        let chunk = alloc<u8>(65536)
+        while true {
+            let got = c_fread(chunk, 1, 65536, handle).to_i64()
+            for i in 0..got {
+                bytes.add(chunk[i].to_i64())
+            }
+            if got < 65536 { break }
+        }
+        free(chunk)
+        c_fclose(handle)
+    }
+    return Some(move bytes)
+}
+
+# Replace the file's contents with `bytes` (each 0-255); false on failure.
+func write_bytes(path: str, bytes: &List<i64>) -> bool {
+    unsafe {
+        let handle = c_fopen(path, "wb")
+        if handle.is_null() { return false }
+        let mut ok = true
+        for byte in bytes {
+            if byte < 0 || byte > 255 { panic("write_bytes needs values 0..255") }
+            if c_fputc(byte.to_i32(), handle) < 0 { ok = false }
+        }
+        if c_fclose(handle) != 0 { ok = false }
+        return ok
+    }
+}

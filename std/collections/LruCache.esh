@@ -1,0 +1,178 @@
+package std.collections
+
+# A fixed-capacity cache that forgets the least recently used entry when
+# full. Lookups, inserts and evictions take constant time. Keys and values
+# must be copyable, and keys must support `==` and `.hash()`.
+#
+#     let mut cache = LruCache<str, i64>.new(2)
+#     cache.put("a", 1)
+#     cache.put("b", 2)
+#     cache.get("a")              # Some(1); "a" is now the most recent
+#     cache.put("c", 3)           # evicts "b"
+#     print(cache.contains("b"))  # false
+struct LruCache<K, V> {
+    priv index: HashMap<K, i64>
+    priv keys: Ptr<K>
+    priv values: Ptr<V>
+    # Doubly linked recency list over slots; -1 ends it.
+    priv newer: Ptr<i64>
+    priv older: Ptr<i64>
+    priv newest: i64
+    priv oldest: i64
+    priv count: i64
+    priv capacity: i64
+    priv hit_count: i64
+    priv miss_count: i64
+
+    static func new(capacity: i64) -> LruCache<K, V> {
+        if capacity < 1 { panic("an LruCache needs capacity >= 1") }
+        unsafe {
+            return LruCache<K, V>(index: HashMap<K, i64>.with_capacity(capacity), keys: alloc<K>(capacity),
+                                  values: alloc<V>(capacity), newer: alloc<i64>(capacity),
+                                  older: alloc<i64>(capacity), newest: -1, oldest: -1, count: 0,
+                                  capacity: capacity, hit_count: 0, miss_count: 0)
+        }
+    }
+
+    mut func drop() {
+        unsafe {
+            free(self.keys)
+            free(self.values)
+            free(self.newer)
+            free(self.older)
+        }
+    }
+
+    func len() -> i64 { return self.count }
+    func capacity() -> i64 { return self.capacity }
+    func is_empty() -> bool { return self.count == 0 }
+    func hits() -> i64 { return self.hit_count }
+    func misses() -> i64 { return self.miss_count }
+
+    func contains(key: K) -> bool { return self.index.contains(key) }
+
+    # The value, marking the entry as most recently used.
+    mut func get(key: K) -> Option<V> {
+        let found = self.index.get(key)
+        if found.is_none() {
+            self.miss_count = self.miss_count + 1
+            return None
+        }
+        let slot = found ?? 0
+        self.hit_count = self.hit_count + 1
+        self.touch(slot)
+        unsafe { return Some(self.values[slot]) }
+    }
+
+    # The value without changing the order.
+    func peek(key: K) -> Option<V> {
+        let slot = self.index.get(key)?
+        unsafe { return Some(self.values[slot]) }
+    }
+
+    # Inserts or replaces; returns the evicted key, if one had to go.
+    mut func put(key: K, value: V) -> Option<K> {
+        let found = self.index.get(key)
+        if found.is_some() {
+            let slot = found ?? 0
+            unsafe { self.values[slot] = value }
+            self.touch(slot)
+            return None
+        }
+        if self.count < self.capacity {
+            let slot = self.count
+            self.count = self.count + 1
+            self.fill(slot, key, value)
+            self.link_newest(slot)
+            return None
+        }
+        let slot = self.oldest
+        let mut evicted = key
+        unsafe { evicted = self.keys[slot] }
+        self.index.remove(evicted)
+        self.unlink(slot)
+        self.fill(slot, key, value)
+        self.link_newest(slot)
+        return Some(evicted)
+    }
+
+    # Removes an entry; false if it was absent.
+    mut func remove(key: K) -> bool {
+        let found = self.index.get(key)
+        if found.is_none() { return false }
+        let slot = found ?? 0
+        self.index.remove(key)
+        self.unlink(slot)
+        # Move the last slot into the hole to keep slots 0..count dense.
+        let last = self.count - 1
+        if slot != last {
+            unsafe {
+                let moved_key = self.keys[last]
+                self.keys[slot] = moved_key
+                self.values[slot] = self.values[last]
+                self.index.set(moved_key, slot)
+                let before = self.newer[last]
+                let after = self.older[last]
+                self.newer[slot] = before
+                self.older[slot] = after
+                if before >= 0 { self.older[before] = slot } else { self.newest = slot }
+                if after >= 0 { self.newer[after] = slot } else { self.oldest = slot }
+            }
+        }
+        self.count = last
+        return true
+    }
+
+    mut func clear() {
+        self.index.clear()
+        self.count = 0
+        self.newest = -1
+        self.oldest = -1
+    }
+
+    # Keys from most to least recently used.
+    func keys_by_recency() -> List<K> {
+        let mut out = List<K>()
+        let mut slot = self.newest
+        while slot >= 0 {
+            unsafe {
+                out.add(self.keys[slot])
+                slot = self.older[slot]
+            }
+        }
+        return out
+    }
+
+    priv mut func fill(slot: i64, key: K, value: V) {
+        unsafe {
+            self.keys[slot] = key
+            self.values[slot] = value
+        }
+        self.index.set(key, slot)
+    }
+
+    priv mut func touch(slot: i64) {
+        if slot == self.newest { return }
+        self.unlink(slot)
+        self.link_newest(slot)
+    }
+
+    priv mut func link_newest(slot: i64) {
+        unsafe {
+            self.newer[slot] = -1
+            self.older[slot] = self.newest
+            if self.newest >= 0 { self.newer[self.newest] = slot }
+        }
+        self.newest = slot
+        if self.oldest < 0 { self.oldest = slot }
+    }
+
+    priv mut func unlink(slot: i64) {
+        unsafe {
+            let before = self.newer[slot]
+            let after = self.older[slot]
+            if before >= 0 { self.older[before] = after } else { self.newest = after }
+            if after >= 0 { self.newer[after] = before } else { self.oldest = before }
+        }
+    }
+}

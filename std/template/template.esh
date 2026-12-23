@@ -1,0 +1,248 @@
+package std.template
+
+import std.text.*
+
+# Text templates in the style of Mustache:
+#
+#     {{name}}            the value, HTML-escaped
+#     {{{name}}} {{&name}} the value as is
+#     {{#name}}...{{/name}}  shown when name is set and not "", "0" or "false";
+#                        for a list, repeated once per item with {{.}} as the item
+#     {{^name}}...{{/name}}  shown when it is not
+#     {{! comment }}      dropped
+#
+#     let page = Template.compile("Hi {{name}}!{{#admin}} (admin){{/admin}}") ?? Template.empty()
+#     let mut values = Values.new()
+#     values.set("name", "Ada & co")
+#     values.set("admin", "true")
+#     print(page.render(&values).as_str())      # Hi Ada &amp; co! (admin)
+#
+# Unknown names render as "". compile reports unclosed or mismatched
+# sections with their byte offset.
+
+# Names and their values; a name may also hold a list.
+struct Values {
+    priv names: List<String>
+    priv values: List<String>
+    priv list_names: List<String>
+    priv list_items: List<List<String>>
+
+    static func new() -> Values {
+        return Values(names: List<String>(), values: List<String>(), list_names: List<String>(),
+                      list_items: List<List<String>>())
+    }
+
+    mut func set(name: str, value: str) {
+        for i in 0..self.names.len() {
+            if self.names[i].equals_str(name) {
+                self.values[i] = String.from(value)
+                return
+            }
+        }
+        self.names.add(String.from(name))
+        self.values.add(String.from(value))
+    }
+
+    mut func set_i64(name: str, value: i64) {
+        let mut text = String.new()
+        text.push_i64(value)
+        self.set(name, text.as_str())
+    }
+
+    mut func set_bool(name: str, value: bool) {
+        if value { self.set(name, "true") } else { self.set(name, "") }
+    }
+
+    # A list for {{#name}} sections; each item is {{.}} inside.
+    mut func set_list(name: str, items: &List<str>) {
+        let mut copied = List<String>()
+        for item in items { copied.add(String.from(item)) }
+        for i in 0..self.list_names.len() {
+            if self.list_names[i].equals_str(name) {
+                self.list_items[i] = move copied
+                return
+            }
+        }
+        self.list_names.add(String.from(name))
+        self.list_items.add(move copied)
+    }
+
+    func get(name: str) -> str {
+        for i in 0..self.names.len() {
+            if self.names[i].equals_str(name) { return self.values[i].as_str() }
+        }
+        return ""
+    }
+
+    func list_index(name: str) -> i64 {
+        for i in 0..self.list_names.len() {
+            if self.list_names[i].equals_str(name) { return i }
+        }
+        return -1
+    }
+
+    func list_len(index: i64) -> i64 { return self.list_items[index].len() }
+
+    func list_item(index: i64, item: i64) -> str { return self.list_items[index][item].as_str() }
+
+    func is_truthy(name: str) -> bool {
+        let list = self.list_index(name)
+        if list >= 0 { return self.list_len(list) > 0 }
+        let value = self.get(name)
+        return value.len() > 0 && value != "0" && value != "false"
+    }
+}
+
+# Node kinds in a compiled template.
+enum Part { Text, Escaped, Raw, Section, Inverted, End }
+
+struct Template {
+    priv kinds: List<Part>
+    priv texts: List<String>
+    # For a section start: the index of its End node.
+    priv ends: List<i64>
+    priv error: String
+
+    static func empty() -> Template {
+        return Template(kinds: List<Part>(), texts: List<String>(), ends: List<i64>(), error: String.new())
+    }
+
+    static func compile(source: str) -> Result<Template, String> {
+        let mut out = Template.empty()
+        let mut open = List<i64>()
+        let mut at = 0
+        while at < source.len() {
+            let start = find_from(source, "{{", at)
+            if start < 0 {
+                out.add(Part.Text, source.slice(at, source.len()))
+                break
+            }
+            if start > at { out.add(Part.Text, source.slice(at, start)) }
+            let mut kind = Part.Escaped
+            let mut body_start = start + 2
+            let mut close = "}}"
+            if source.slice(start, start + 3) == "{{{" {
+                kind = Part.Raw
+                body_start = start + 3
+                close = "}}}"
+            }
+            let end = find_from(source, close, body_start)
+            if end < 0 { return Err(problem("unclosed tag", start)) }
+            let mut name = trim_view(source.slice(body_start, end))
+            at = end + close.len()
+            if kind == Part.Escaped && name.len() > 0 {
+                let sigil = name.byte_at(0)
+                let rest = trim_view(name.slice(1, name.len()))
+                if sigil == 33 { continue }
+                if sigil == 38 {
+                    kind = Part.Raw
+                    name = rest
+                } else if sigil == 35 {
+                    kind = Part.Section
+                    name = rest
+                } else if sigil == 94 {
+                    kind = Part.Inverted
+                    name = rest
+                } else if sigil == 47 {
+                    kind = Part.End
+                    name = rest
+                }
+            }
+            if name.len() == 0 { return Err(problem("empty tag", start)) }
+            if kind == Part.End {
+                if open.len() == 0 { return Err(problem("closing a section that is not open", start)) }
+                let opener = open.pop()
+                if !out.texts[opener].equals_str(name) { return Err(problem("section closed with a different name", start)) }
+                out.add(Part.End, name)
+                out.ends.set(opener, out.kinds.len() - 1)
+                continue
+            }
+            out.add(kind, name)
+            if kind == Part.Section || kind == Part.Inverted { open.add(out.kinds.len() - 1) }
+        }
+        if open.len() > 0 { return Err(problem("section is never closed", 0)) }
+        return Ok(move out)
+    }
+
+    priv mut func add(kind: Part, text: str) {
+        self.kinds.add(kind)
+        self.texts.add(String.from(text))
+        self.ends.add(-1)
+    }
+
+    func render(values: &Values) -> String {
+        return self.render_range(values, 0, self.kinds.len(), "")
+    }
+
+    # Renders nodes [from, to), with `item` as {{.}}.
+    priv func render_range(values: &Values, from: i64, to: i64, item: str) -> String {
+        let mut out = String.new()
+        let mut i = from
+        while i < to {
+            let kind = self.kinds.get(i)
+            let name = self.texts[i].as_str()
+            if kind == Part.Text {
+                out.push(name)
+            } else if kind == Part.Escaped || kind == Part.Raw {
+                let mut value = values.get(name)
+                if name == "." { value = item }
+                if kind == Part.Raw {
+                    out.push(value)
+                } else {
+                    let escaped = escape_html(value)
+                    out.push(escaped.as_str())
+                }
+            } else if kind == Part.Section || kind == Part.Inverted {
+                let end = self.ends.get(i)
+                let mut shown = values.is_truthy(name)
+                if name == "." { shown = item.len() > 0 }
+                let list = values.list_index(name)
+                if kind == Part.Inverted {
+                    if !shown {
+                        let inner = self.render_range(values, i + 1, end, item)
+                        out.push(inner.as_str())
+                    }
+                } else if list >= 0 {
+                    for k in 0..values.list_len(list) {
+                        let inner = self.render_range(values, i + 1, end, values.list_item(list, k))
+                        out.push(inner.as_str())
+                    }
+                } else if shown {
+                    let inner = self.render_range(values, i + 1, end, item)
+                    out.push(inner.as_str())
+                }
+                i = end
+            }
+            i = i + 1
+        }
+        return out
+    }
+}
+
+func problem(message: str, offset: i64) -> String {
+    let mut out = String.from(message)
+    out.push(" at byte ")
+    out.push_i64(offset)
+    return out
+}
+
+# Replaces & < > " ' with HTML entities.
+func escape_html(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    for byte in text {
+        if byte == 38 {
+            out.push("&amp;")
+        } else if byte == 60 {
+            out.push("&lt;")
+        } else if byte == 62 {
+            out.push("&gt;")
+        } else if byte == 34 {
+            out.push("&quot;")
+        } else if byte == 39 {
+            out.push("&#39;")
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    return out
+}

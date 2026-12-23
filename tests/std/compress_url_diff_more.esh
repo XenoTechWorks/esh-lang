@@ -1,0 +1,248 @@
+import std.compress.*
+import std.url.*
+import std.diff.*
+import std.matrix.*
+import std.collections.*
+import std.template.*
+import std.table.*
+import std.color.*
+import std.text.*
+import std.math.*
+
+func say(text: String) { print(text.as_str()) }
+
+func same(a: &List<i64>, b: &List<i64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a.get(i) != b.get(i) { return false }
+    }
+    return true
+}
+
+func show_hex(bytes: &List<i64>) -> String {
+    let mut out = String.new()
+    for byte in bytes { out.push_hex(byte.to_u64(), 2) }
+    return out
+}
+
+func check_resolve(base: &Url, reference: str) {
+    let resolved = base.resolve(reference)
+    let mut line = String.from(reference)
+    line.push(" -> ")
+    line.push(resolved.to_string().as_str())
+    say(move line)
+}
+
+func main() {
+    # compress: known streams, round trips, damage
+    let hello = text_bytes("hello hello hello hello")
+    let squeezed = deflate(&hello)
+    say(show_hex(&squeezed))
+    let back = inflate(&squeezed) ?? List<i64>()
+    print(same(&back, &hello))
+    # "hi" as a stored block, a fixed block, and zlib from the reference zlib.
+    let stored = [1, 2, 0, 253, 255, 104, 105]
+    let mut stored_list = List<i64>()
+    for byte in stored { stored_list.add(byte) }
+    let stored_out = inflate(&stored_list) ?? List<i64>()
+    print(same(&stored_out, &text_bytes("hi")))
+    let reference = [120, 156, 203, 72, 205, 201, 201, 87, 40, 207, 47, 202, 73, 1, 0, 26, 11, 4, 93]
+    let mut reference_list = List<i64>()
+    for byte in reference { reference_list.add(byte) }
+    let unzipped = zlib_decompress(&reference_list) ?? List<i64>()
+    print(same(&unzipped, &text_bytes("hello world")))
+    let mut repeated = List<i64>()
+    for i in 0..5000 { repeated.add(i % 7 + i / 1000) }
+    let gz = gzip(&repeated)
+    print(gz.len() < 200)
+    print(same(&(gunzip(&gz) ?? List<i64>()), &repeated))
+    let z = zlib_compress(&repeated)
+    print(same(&(zlib_decompress(&z) ?? List<i64>()), &repeated))
+    let mut damaged = gz.copy()
+    damaged.set(gz.len() - 6, (damaged.get(gz.len() - 6) + 1) % 256)
+    print(gunzip(&damaged).is_none())
+    let mut cut = z.copy()
+    cut.truncate(cut.len() - 3)
+    print(zlib_decompress(&cut).is_none())
+    print(inflate(&text_bytes("\u0007")).is_none())
+    let empty = gzip(&List<i64>())
+    print((gunzip(&empty) ?? text_bytes("x")).len())
+
+    # url
+    let url = Url.parse("HTTPS://user:pw@Example.com:8443/a/b%20c/d?q=1&lang=en&name=Ada+L%C3%B6&flag#top") ?? Url.empty()
+    print(url.scheme())
+    print(url.userinfo())
+    print(url.host())
+    print(url.port() ?? -1)
+    print(url.path())
+    print(url.fragment())
+    say(url.query_value("name") ?? String.from("?"))
+    say(url.query_value("flag") ?? String.from("?"))
+    print(url.query_value("missing").is_none())
+    let names = url.query_names()
+    print(names.len())
+    let segments = url.segments()
+    say(segments[1].copy())
+    let v6 = Url.parse("http://[::1]:8080/x") ?? Url.empty()
+    print(v6.host())
+    print(v6.port_or(0))
+    let plain = Url.parse("https://example.com") ?? Url.empty()
+    print(plain.port_or(0))
+    print(plain.path().len())
+    print(Url.parse("http://exa mple.com").is_none())
+    print(Url.parse("http://example.com:99999/").is_none())
+    print(Url.parse("1http://x").is_none())
+    let mailto = Url.parse("mailto:ada@example.com") ?? Url.empty()
+    print(mailto.path())
+    # RFC 3986 section 5.4 examples
+    let base = Url.parse("http://a/b/c/d;p?q") ?? Url.empty()
+    for reference in ["g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "g#s", "g?y#s", ";x", "g;x", "g;x?y#s", "", ".", "./", "..", "../", "../g", "../..", "../../", "../../g", "../../../g", "../../../../g", "/./g", "/../g", "g.", ".g", "g..", "..g", "./../g", "./g/.", "g/./h", "g/../h", "g;x=1/./y", "g;x=1/../y", "g?y/./x", "g?y/../x", "g#s/./x", "g#s/../x"] {
+        check_resolve(&base, reference)
+    }
+    let mut query = QueryBuilder.new()
+    query.add("q", "a b&c")
+    query.add_i64("page", 2)
+    say(query.to_string())
+    say(url.with_query("x=1").to_string())
+
+    # diff
+    let before = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
+    let after = "one\n2\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven"
+    say(unified_diff(before, after, "a/numbers", "b/numbers", 2))
+    print(distance_lines(before, after))
+    print(unified_diff(before, before, "a", "b", 3).len())
+    let left = split("a b c a b b a", " ")
+    let right = split("c b a b a c", " ")
+    let edits = diff_lists(&left, &right)
+    let mut script = String.new()
+    for i in 0..edits.len() {
+        if edits[i].kind == EditKind.Keep { script.push("=") }
+        if edits[i].kind == EditKind.Remove { script.push("-") }
+        if edits[i].kind == EditKind.Add { script.push("+") }
+        script.push_i64(edits[i].count)
+        script.push(" ")
+    }
+    say(move script)
+    print(distance(&left, &right))
+    print(similarity(&left, &right))
+
+    # matrix
+    let mut values = List<f64>()
+    for v in [2.0, 1.0, -1.0, -3.0, -1.0, 2.0, -2.0, 1.0, 2.0] { values.add(v) }
+    let a = Matrix.from_list(3, 3, &values)
+    let mut rhs = List<f64>()
+    for v in [8.0, -11.0, -3.0] { rhs.add(v) }
+    let b = Matrix.column_of(&rhs)
+    let x = a.solve(&b) ?? Matrix.zeros(3, 1)
+    say(x.transpose().to_text(6))
+    print(round(a.determinant() * 1e9) / 1e9)
+    let inverse = a.inverse() ?? Matrix.zeros(3, 3)
+    print(a.mul(&inverse).approx_equals(&Matrix.identity(3), 1e-12))
+    let mut singular_values = List<f64>()
+    for v in [1.0, 2.0, 2.0, 4.0] { singular_values.add(v) }
+    let singular = Matrix.from_list(2, 2, &singular_values)
+    print(singular.inverse().is_none())
+    print(singular.rank())
+    print(singular.determinant())
+    let mut fib_values = List<f64>()
+    for v in [1.0, 1.0, 1.0, 0.0] { fib_values.add(v) }
+    let fib = Matrix.from_list(2, 2, &fib_values).pow(30)
+    print(fib.get(0, 1))
+    let mut xs = List<f64>()
+    let mut ys = List<f64>()
+    for i in 0..6 {
+        let t = i.to_f64()
+        xs.add(t)
+        ys.add(3.0 - 2.0 * t + 0.5 * t * t)
+    }
+    let coefficients = polyfit(&xs, &ys, 2) ?? List<f64>()
+    let mut fit = String.new()
+    for c in coefficients {
+        fit.push_f64(c, 6)
+        fit.push(" ")
+    }
+    say(move fit)
+    print(a.transpose().trace())
+
+    # lru cache
+    let mut cache = LruCache<str, i64>.new(3)
+    cache.put("a", 1)
+    cache.put("b", 2)
+    cache.put("c", 3)
+    print(cache.get("a") ?? 0)
+    print(cache.put("d", 4) ?? "-")
+    print(cache.remove("c"))
+    cache.put("e", 5)
+    let order = cache.keys_by_recency()
+    say(join(&order, ","))
+    print(cache.hits())
+    print(cache.misses())
+
+    # template
+    let page = Template.compile("<h1>{{title}}</h1>{{! ignored }}\n{{#admin}}[admin] {{/admin}}{{^admin}}[guest] {{/admin}}{{{raw}}} {{&raw}}\n{{#items}}- {{.}}\n{{/items}}{{^items}}none\n{{/items}}{{missing}}end") ?? Template.empty()
+    let mut values_one = Values.new()
+    values_one.set("title", "Fish & <Chips>")
+    values_one.set_bool("admin", true)
+    values_one.set("raw", "<b>")
+    let mut items = List<str>()
+    items.add("tea")
+    items.add("\"jam\"")
+    values_one.set_list("items", &items)
+    say(page.render(&values_one))
+    let mut values_two = Values.new()
+    values_two.set("admin", "false")
+    say(page.render(&values_two))
+    for bad in ["{{#a}}x", "{{/a}}", "{{#a}}{{/b}}", "{{name", "{{}}"] {
+        match Template.compile(bad) {
+            Ok(t) => { print("compiled?") }
+            Err(message) => { say(move message) }
+        }
+    }
+    say(escape_html("a<b>&\"c'"))
+
+    # table
+    let mut header = List<str>()
+    for name in ["name", "lang", "stars"] { header.add(name) }
+    let mut table = Table.new(&header)
+    table.align(2, Align.Right)
+    let mut row1 = List<str>()
+    for cell in ["esh", "C", "120"] { row1.add(cell) }
+    table.row(&row1)
+    let mut row2 = List<str>()
+    for cell in ["isora", "ESH", "7"] { row2.add(cell) }
+    table.row(&row2)
+    let mut row3 = List<str>()
+    row3.add("café")
+    table.row(&row3)
+    say(table.render(Style.Box))
+    say(table.render(Style.Ascii))
+    say(table.render(Style.Markdown))
+    say(table.render(Style.Plain))
+
+    # color
+    let brand = Rgb.parse("#3366CC") ?? Rgb.black()
+    say(brand.to_hex())
+    let short = Rgb.parse("f80") ?? Rgb.black()
+    say(short.to_hex())
+    print(Rgb.parse("#12345").is_none())
+    print(Rgb.parse("#zzzzzz").is_none())
+    let hsl = brand.to_hsl()
+    print(round(hsl[0]))
+    print(round(hsl[1] * 100.0))
+    print(round(hsl[2] * 100.0))
+    say(Rgb.from_hsl(hsl[0], hsl[1], hsl[2]).to_hex())
+    say(Rgb.from_hsl(120.0, 1.0, 0.25).to_hex())
+    say(Rgb.from_hsv(300.0, 0.5, 1.0).to_hex())
+    let hsv = short.to_hsv()
+    print(round(hsv[0]))
+    say(brand.mix(Rgb.white(), 0.5).to_hex())
+    say(brand.lighten(0.2).to_hex())
+    say(brand.darken(0.2).to_hex())
+    say(brand.invert().to_hex())
+    say(brand.grayscale().to_hex())
+    print(round(contrast_ratio(Rgb.black(), Rgb.white()) * 100.0) / 100.0)
+    print(round(contrast_ratio(brand, Rgb.white()) * 100.0) / 100.0)
+    say(Rgb.parse("#ffee00").unwrap_or(Rgb.black()).readable_text().to_hex())
+    say(brand.readable_text().to_hex())
+    print(brand.paint("x").len())
+}

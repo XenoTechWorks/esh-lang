@@ -1,0 +1,218 @@
+package std.color
+
+import std.math.*
+import std.text.*
+
+# Colors: hex parsing and formatting, HSL and HSV, mixing, WCAG contrast,
+# and terminal escape codes.
+#
+#     let brand = Rgb.parse("#3366cc") ?? Rgb.black()
+#     let light = brand.lighten(0.2)
+#     print(light.to_hex().as_str())
+#     print(contrast_ratio(brand, Rgb.white()))      # 5.37 (passes AA)
+#     print(brand.paint("hello").as_str())            # 24-bit terminal color
+
+struct Rgb {
+    r: i64
+    g: i64
+    b: i64
+
+    static func of(r: i64, g: i64, b: i64) -> Rgb {
+        return Rgb(r: clamp_byte(r), g: clamp_byte(g), b: clamp_byte(b))
+    }
+
+    static func black() -> Rgb { return Rgb(r: 0, g: 0, b: 0) }
+    static func white() -> Rgb { return Rgb(r: 255, g: 255, b: 255) }
+
+    # "#rgb", "#rrggbb", with or without "#", any case.
+    static func parse(text: str) -> Option<Rgb> {
+        let digits = without_prefix(text, "#")
+        if digits.len() != 3 && digits.len() != 6 { return None }
+        for byte in digits {
+            if !is_hex_digit(byte) { return None }
+        }
+        if digits.len() == 3 {
+            let r = digit_value(digits.byte_at(0))
+            let g = digit_value(digits.byte_at(1))
+            let b = digit_value(digits.byte_at(2))
+            return Some(Rgb(r: r * 17, g: g * 17, b: b * 17))
+        }
+        let value = parse_hex_or(digits, 0).to_i64()
+        return Some(Rgb(r: (value >> 16) & 255, g: (value >> 8) & 255, b: value & 255))
+    }
+
+    # From hue (degrees), saturation and lightness (0-1).
+    static func from_hsl(hue: f64, saturation: f64, lightness: f64) -> Rgb {
+        let h = wrap_hue(hue) / 60.0
+        let s = clamp_unit(saturation)
+        let l = clamp_unit(lightness)
+        let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s
+        return from_hue(h, chroma, l - chroma / 2.0)
+    }
+
+    # From hue (degrees), saturation and value (0-1).
+    static func from_hsv(hue: f64, saturation: f64, value: f64) -> Rgb {
+        let h = wrap_hue(hue) / 60.0
+        let chroma = clamp_unit(value) * clamp_unit(saturation)
+        return from_hue(h, chroma, clamp_unit(value) - chroma)
+    }
+
+    func equals(other: Rgb) -> bool { return self.r == other.r && self.g == other.g && self.b == other.b }
+
+    # "#rrggbb" in lowercase.
+    func to_hex() -> String {
+        let mut out = String.from("#")
+        out.push_hex((self.r * 65536 + self.g * 256 + self.b).to_u64(), 6)
+        return out
+    }
+
+    # [hue degrees, saturation, lightness].
+    func to_hsl() -> [f64; 3] {
+        let r = self.r.to_f64() / 255.0
+        let g = self.g.to_f64() / 255.0
+        let b = self.b.to_f64() / 255.0
+        let high = r.max(g).max(b)
+        let low = r.min(g).min(b)
+        let lightness = (high + low) / 2.0
+        let delta = high - low
+        if delta == 0.0 { return [0.0, 0.0, lightness] }
+        let saturation = delta / (1.0 - (2.0 * lightness - 1.0).abs())
+        return [hue_of(r, g, b, high, delta), saturation, lightness]
+    }
+
+    # [hue degrees, saturation, value].
+    func to_hsv() -> [f64; 3] {
+        let r = self.r.to_f64() / 255.0
+        let g = self.g.to_f64() / 255.0
+        let b = self.b.to_f64() / 255.0
+        let high = r.max(g).max(b)
+        let delta = high - r.min(g).min(b)
+        if delta == 0.0 { return [0.0, 0.0, high] }
+        return [hue_of(r, g, b, high, delta), delta / high, high]
+    }
+
+    # Linear blend: 0 gives self, 1 gives other.
+    func mix(other: Rgb, amount: f64) -> Rgb {
+        let t = clamp_unit(amount)
+        return Rgb.of(blend(self.r, other.r, t), blend(self.g, other.g, t), blend(self.b, other.b, t))
+    }
+
+    func lighten(amount: f64) -> Rgb {
+        let hsl = self.to_hsl()
+        return Rgb.from_hsl(hsl[0], hsl[1], hsl[2] + amount)
+    }
+
+    func darken(amount: f64) -> Rgb { return self.lighten(-amount) }
+
+    func invert() -> Rgb { return Rgb(r: 255 - self.r, g: 255 - self.g, b: 255 - self.b) }
+
+    func grayscale() -> Rgb {
+        let level = round(0.2126 * self.r.to_f64() + 0.7152 * self.g.to_f64() + 0.0722 * self.b.to_f64()).to_i64()
+        return Rgb.of(level, level, level)
+    }
+
+    # Relative luminance (WCAG 2), 0 for black to 1 for white.
+    func luminance() -> f64 {
+        return 0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+    }
+
+    # Black or white, whichever reads better on this background.
+    func readable_text() -> Rgb {
+        if contrast_ratio(self, Rgb.black()) >= contrast_ratio(self, Rgb.white()) { return Rgb.black() }
+        return Rgb.white()
+    }
+
+    # The escape code that sets this as the terminal's text color.
+    func ansi_foreground() -> String { return ansi(38, self) }
+    func ansi_background() -> String { return ansi(48, self) }
+
+    # `text` in this color, followed by a reset.
+    func paint(text: str) -> String {
+        let mut out = self.ansi_foreground()
+        out.push(text)
+        out.push("\u001b[0m")
+        return out
+    }
+}
+
+# WCAG contrast ratio between two colors, from 1 to 21. Text needs 4.5 (AA)
+# or 7 (AAA); large text needs 3.
+func contrast_ratio(a: Rgb, b: Rgb) -> f64 {
+    let first = a.luminance()
+    let second = b.luminance()
+    let lighter = first.max(second)
+    let darker = first.min(second)
+    return (lighter + 0.05) / (darker + 0.05)
+}
+
+func ansi(code: i64, color: Rgb) -> String {
+    let mut out = String.from("\u001b[")
+    out.push_i64(code)
+    out.push(";2;")
+    out.push_i64(color.r)
+    out.push(";")
+    out.push_i64(color.g)
+    out.push(";")
+    out.push_i64(color.b)
+    out.push("m")
+    return out
+}
+
+func from_hue(h: f64, chroma: f64, base: f64) -> Rgb {
+    let x = chroma * (1.0 - (fmod(h, 2.0) - 1.0).abs())
+    let mut r = 0.0
+    let mut g = 0.0
+    let mut b = 0.0
+    if h < 1.0 {
+        r = chroma
+        g = x
+    } else if h < 2.0 {
+        r = x
+        g = chroma
+    } else if h < 3.0 {
+        g = chroma
+        b = x
+    } else if h < 4.0 {
+        g = x
+        b = chroma
+    } else if h < 5.0 {
+        r = x
+        b = chroma
+    } else {
+        r = chroma
+        b = x
+    }
+    return Rgb.of(to_byte(r + base), to_byte(g + base), to_byte(b + base))
+}
+
+func hue_of(r: f64, g: f64, b: f64, high: f64, delta: f64) -> f64 {
+    let mut hue = 0.0
+    if high == r {
+        hue = fmod((g - b) / delta, 6.0)
+    } else if high == g {
+        hue = (b - r) / delta + 2.0
+    } else {
+        hue = (r - g) / delta + 4.0
+    }
+    return wrap_hue(hue * 60.0)
+}
+
+func wrap_hue(hue: f64) -> f64 {
+    let wrapped = fmod(hue, 360.0)
+    if wrapped < 0.0 { return wrapped + 360.0 }
+    return wrapped
+}
+
+func linear(channel: i64) -> f64 {
+    let c = channel.to_f64() / 255.0
+    if c <= 0.04045 { return c / 12.92 }
+    return pow((c + 0.055) / 1.055, 2.4)
+}
+
+func blend(from: i64, to: i64, t: f64) -> i64 {
+    return round(from.to_f64() + (to - from).to_f64() * t).to_i64()
+}
+
+func to_byte(unit: f64) -> i64 { return clamp_byte(round(unit * 255.0).to_i64()) }
+func clamp_byte(value: i64) -> i64 { return value.max(0).min(255) }
+func clamp_unit(value: f64) -> f64 { return value.max(0.0).min(1.0) }

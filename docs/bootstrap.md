@@ -77,8 +77,8 @@ The standard library is ordinary ESH source in `std/`:
 | `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
 | `std.io` | `write_out`, `write_line`, `write_i64`, `eprint`, `flush`, `read_line`, `prompt`, `confirm`, `prompt_i64`, buffered `Stdin` reader | hosted |
 | `std.process` | `exit`, `abort`, `run`, `succeeds`, `capture` (stdout + exit code), `output_of`, `shell_quote` | hosted |
-| `std.collections` | `Stack<T>`, `Queue<T>`, `Deque<T>`, `HashMap<K, V>` (get, set, add, remove, keys, values), `HashSet<T>` (union, intersection, difference), `Heap<T>` (priority queue), `BitSet` | all (needs heap hooks when freestanding) |
-| `std.fs` | `read_text`, `write_text`, `append_text`, `exists`, `file_size`, `remove`, `rename`, `copy_file`; `InputFile` (buffered lines/bytes) and `OutputFile` (create/append), both close on drop | hosted |
+| `std.collections` | `Stack<T>`, `Queue<T>`, `Deque<T>`, `HashMap<K, V>` (get, set, add, remove, keys, values), `HashSet<T>` (union, intersection, difference), `Heap<T>` (priority queue), `BitSet`, `LruCache<K, V>` | all (needs heap hooks when freestanding) |
+| `std.fs` | `read_text`, `write_text`, `append_text`, `exists`, `file_size`, `remove`, `rename`, `copy_file`, `read_bytes`, `write_bytes`; `InputFile` (buffered lines/bytes) and `OutputFile` (create/append), both close on drop | hosted |
 | `std.env` | `arg_count`, `arg`, `args`, `has_flag`, `option_or` (`--name v` / `--name=v`), `var_or`, `has_var`, `os`, `home_dir`, `temp_dir` | hosted |
 | `std.path` | `join`, `parent`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `component`, `normalize` | all |
 | `std.time` | `now_ms`, `now_seconds`, `monotonic_ns`, `elapsed_ns`, `sleep_ms`, `now_utc`, `today`; `Date`, `DateTime` (UTC calendar, ISO 8601), `parse_date`, `format_duration`; the `clock` service with `SystemClock` and `FixedClock` | hosted |
@@ -96,6 +96,13 @@ The standard library is ordinary ESH source in `std/`:
 | `std.semver` | `Version` (parse, compare by precedence, bump), `satisfies` with `^ ~ = < <= > >= x *` ranges | all |
 | `std.uuid` | `Uuid`: `random` (version 4), `from_random`, `parse`, `to_string`, `version` | hosted for `random` |
 | `std.ini` | `Ini`: `parse`, `get`, `get_i64`, `get_f64`, `get_bool`, `set`, `remove`, `section_names`, `to_text` | all |
+| `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
+| `std.url` | `Url`: `parse`, parts, `query_value`, `segments`, `resolve` (RFC 3986), `to_string`; `QueryBuilder` | all |
+| `std.diff` | `diff_lists` (Myers), `unified_diff` (applies with `patch`), `distance`, `similarity` | all |
+| `std.matrix` | `Matrix`: arithmetic, `transpose`, `pow`, `determinant`, `inverse`, `solve`, `least_squares`, `rank`; `polyfit` | hosted |
+| `std.template` | `Template.compile` (Mustache-style variables, sections, inverted sections, lists), `render`, `escape_html` | all |
+| `std.table` | `Table`: aligned columns rendered plain, ASCII, box-drawing or Markdown | all |
+| `std.color` | `Rgb`: hex, HSL, HSV, `mix`, `lighten`, `luminance`, `contrast_ratio`, terminal colors | hosted |
 | `std.ui` | `Canvas`, `Font`, `Theme`, `Input`, `Ui` immediate-mode widgets | all |
 | `std.ui.window` | `Window` (SDL2): events, present a canvas | hosted, links SDL2 |
 | `std.ui.image` | `save_bmp`, `save_ppm` | hosted |

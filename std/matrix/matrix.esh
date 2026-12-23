@@ -1,0 +1,327 @@
+package std.matrix
+
+import std.math.*
+import std.text.*
+
+# Dense matrices of f64: arithmetic, transpose, determinant, inverse,
+# solving linear systems (LU with partial pivoting), and least squares.
+#
+#     let a = Matrix.from_rows(2, 2, [4.0, 3.0, 6.0, 3.0])
+#     let b = Matrix.column([10.0, 12.0])
+#     let x = a.solve(&b) ?? Matrix.zeros(2, 1)     # x = [1, 2]
+#     print(a.determinant())                         # -6
+
+struct Matrix {
+    priv row_count: i64
+    priv column_count: i64
+    priv data: List<f64>
+
+    static func zeros(rows: i64, columns: i64) -> Matrix {
+        if rows < 0 || columns < 0 { panic("a matrix needs non-negative sizes") }
+        let mut data = List<f64>()
+        for i in 0..rows * columns { data.add(0.0) }
+        return Matrix(row_count: rows, column_count: columns, data: move data)
+    }
+
+    static func identity(size: i64) -> Matrix {
+        let mut out = Matrix.zeros(size, size)
+        for i in 0..size { out.set(i, i, 1.0) }
+        return out
+    }
+
+    # Row by row from a list of rows * columns values.
+    static func from_list(rows: i64, columns: i64, values: &List<f64>) -> Matrix {
+        if values.len() != rows * columns { panic("Matrix.from_list: wrong number of values") }
+        return Matrix(row_count: rows, column_count: columns, data: values.copy())
+    }
+
+    # A column vector.
+    static func column_of(values: &List<f64>) -> Matrix {
+        return Matrix.from_list(values.len(), 1, values)
+    }
+
+    func rows() -> i64 { return self.row_count }
+    func columns() -> i64 { return self.column_count }
+    func is_square() -> bool { return self.row_count == self.column_count }
+
+    func get(row: i64, column: i64) -> f64 {
+        self.check(row, column)
+        return self.data.get(row * self.column_count + column)
+    }
+
+    mut func set(row: i64, column: i64, value: f64) {
+        self.check(row, column)
+        self.data.set(row * self.column_count + column, value)
+    }
+
+    priv func check(row: i64, column: i64) {
+        if row < 0 || row >= self.row_count || column < 0 || column >= self.column_count {
+            panic("matrix index out of range")
+        }
+    }
+
+    func copy() -> Matrix {
+        return Matrix(row_count: self.row_count, column_count: self.column_count, data: self.data.copy())
+    }
+
+    # The values row by row.
+    func to_list() -> List<f64> { return self.data.copy() }
+
+    func transpose() -> Matrix {
+        let mut out = Matrix.zeros(self.column_count, self.row_count)
+        for r in 0..self.row_count {
+            for c in 0..self.column_count { out.set(c, r, self.get(r, c)) }
+        }
+        return out
+    }
+
+    func add(other: &Matrix) -> Matrix {
+        self.same_shape(other)
+        let mut out = self.copy()
+        for i in 0..self.data.len() { out.data.set(i, self.data.get(i) + other.data.get(i)) }
+        return out
+    }
+
+    func sub(other: &Matrix) -> Matrix {
+        self.same_shape(other)
+        let mut out = self.copy()
+        for i in 0..self.data.len() { out.data.set(i, self.data.get(i) - other.data.get(i)) }
+        return out
+    }
+
+    func scale(factor: f64) -> Matrix {
+        let mut out = self.copy()
+        for i in 0..self.data.len() { out.data.set(i, self.data.get(i) * factor) }
+        return out
+    }
+
+    priv func same_shape(other: &Matrix) {
+        if self.row_count != other.row_count || self.column_count != other.column_count {
+            panic("matrices have different shapes")
+        }
+    }
+
+    # The matrix product self * other.
+    func mul(other: &Matrix) -> Matrix {
+        if self.column_count != other.row_count { panic("matrix product: inner sizes differ") }
+        let mut out = Matrix.zeros(self.row_count, other.column_count)
+        for r in 0..self.row_count {
+            for k in 0..self.column_count {
+                let left = self.get(r, k)
+                if left == 0.0 { continue }
+                for c in 0..other.column_count {
+                    let at = r * other.column_count + c
+                    out.data.set(at, out.data.get(at) + left * other.get(k, c))
+                }
+            }
+        }
+        return out
+    }
+
+    # Square matrix to a non-negative integer power.
+    func pow(exponent: i64) -> Matrix {
+        if !self.is_square() || exponent < 0 { panic("Matrix.pow needs a square matrix and exponent >= 0") }
+        let mut result = Matrix.identity(self.row_count)
+        let mut base = self.copy()
+        let mut e = exponent
+        while e > 0 {
+            if e % 2 == 1 { result = result.mul(&base) }
+            base = base.mul(&base)
+            e = e / 2
+        }
+        return result
+    }
+
+    func trace() -> f64 {
+        let mut total = 0.0
+        for i in 0..self.row_count.min(self.column_count) { total = total + self.get(i, i) }
+        return total
+    }
+
+    # Frobenius norm: the square root of the sum of squares.
+    func norm() -> f64 {
+        let mut total = 0.0
+        for value in self.data { total = total + value * value }
+        return sqrt(total)
+    }
+
+    func approx_equals(other: &Matrix, tolerance: f64) -> bool {
+        if self.row_count != other.row_count || self.column_count != other.column_count { return false }
+        for i in 0..self.data.len() {
+            if (self.data.get(i) - other.data.get(i)).abs() > tolerance { return false }
+        }
+        return true
+    }
+
+    func determinant() -> f64 {
+        if !self.is_square() { panic("determinant needs a square matrix") }
+        let lu = Lu.of(&self)
+        return lu.determinant()
+    }
+
+    # The inverse, or None for a singular matrix.
+    func inverse() -> Option<Matrix> {
+        if !self.is_square() { panic("inverse needs a square matrix") }
+        let lu = Lu.of(&self)
+        if lu.is_singular() { return None }
+        let identity = Matrix.identity(self.row_count)
+        return Some(lu.solve(&identity))
+    }
+
+    # x with self * x = right (right may have several columns), or None for
+    # a singular matrix.
+    func solve(right: &Matrix) -> Option<Matrix> {
+        if !self.is_square() || right.row_count != self.row_count { panic("solve: shapes do not fit") }
+        let lu = Lu.of(&self)
+        if lu.is_singular() { return None }
+        return Some(lu.solve(right))
+    }
+
+    # The x minimising |self * x - right| (normal equations), for fitting
+    # lines and curves to data. None when the columns are dependent.
+    func least_squares(right: &Matrix) -> Option<Matrix> {
+        let t = self.transpose()
+        let normal = t.mul(&self)
+        let projected = t.mul(right)
+        return normal.solve(&projected)
+    }
+
+    # The number of independent rows (Gaussian elimination with tolerance).
+    func rank() -> i64 {
+        let mut work = self.copy()
+        let mut rank = 0
+        let tolerance = 1e-10 * (1.0 + self.norm())
+        for c in 0..self.column_count {
+            if rank >= self.row_count { break }
+            let mut pivot = rank
+            for r in rank..self.row_count {
+                if work.get(r, c).abs() > work.get(pivot, c).abs() { pivot = r }
+            }
+            if work.get(pivot, c).abs() <= tolerance { continue }
+            work.swap_rows(pivot, rank)
+            for r in rank + 1..self.row_count {
+                let factor = work.get(r, c) / work.get(rank, c)
+                for k in c..self.column_count { work.set(r, k, work.get(r, k) - factor * work.get(rank, k)) }
+            }
+            rank = rank + 1
+        }
+        return rank
+    }
+
+    mut func swap_rows(a: i64, b: i64) {
+        if a == b { return }
+        for c in 0..self.column_count {
+            let first = self.get(a, c)
+            self.set(a, c, self.get(b, c))
+            self.set(b, c, first)
+        }
+    }
+
+    # Rows on lines, values with `places` decimals.
+    func to_text(places: i64) -> String {
+        let mut out = String.new()
+        for r in 0..self.row_count {
+            out.push("[")
+            for c in 0..self.column_count {
+                if c > 0 { out.push(", ") }
+                let mut value = self.get(r, c)
+                if value.abs() < 0.5 * pow(10.0, -places.to_f64()) { value = 0.0 }
+                out.push_f64(value, places)
+            }
+            out.push("]\n")
+        }
+        return out
+    }
+}
+
+# An LU factorization with partial pivoting: P * A = L * U, stored together.
+struct Lu {
+    priv factors: Matrix
+    priv order: List<i64>
+    priv swaps: i64
+    priv singular: bool
+
+    static func of(matrix: &Matrix) -> Lu {
+        let n = matrix.rows()
+        let mut a = matrix.copy()
+        let mut order = List<i64>()
+        for i in 0..n { order.add(i) }
+        let mut swaps = 0
+        let mut singular = false
+        let tolerance = 1e-12 * (1.0 + matrix.norm())
+        for k in 0..n {
+            let mut pivot = k
+            for r in k + 1..n {
+                if a.get(r, k).abs() > a.get(pivot, k).abs() { pivot = r }
+            }
+            if a.get(pivot, k).abs() <= tolerance {
+                singular = true
+                continue
+            }
+            if pivot != k {
+                a.swap_rows(pivot, k)
+                let held = order.get(pivot)
+                order.set(pivot, order.get(k))
+                order.set(k, held)
+                swaps = swaps + 1
+            }
+            for r in k + 1..n {
+                let factor = a.get(r, k) / a.get(k, k)
+                a.set(r, k, factor)
+                for c in k + 1..n { a.set(r, c, a.get(r, c) - factor * a.get(k, c)) }
+            }
+        }
+        return Lu(factors: move a, order: move order, swaps: swaps, singular: singular)
+    }
+
+    func is_singular() -> bool { return self.singular }
+
+    func determinant() -> f64 {
+        if self.singular { return 0.0 }
+        let mut product = 1.0
+        for i in 0..self.factors.rows() { product = product * self.factors.get(i, i) }
+        if self.swaps % 2 == 1 { return -product }
+        return product
+    }
+
+    # Solves for every column of `right`.
+    func solve(right: &Matrix) -> Matrix {
+        let n = self.factors.rows()
+        let columns = right.columns()
+        let mut x = Matrix.zeros(n, columns)
+        for c in 0..columns {
+            # Forward substitution with L (unit diagonal), rows permuted.
+            for r in 0..n {
+                let mut sum = right.get(self.order.get(r), c)
+                for k in 0..r { sum = sum - self.factors.get(r, k) * x.get(k, c) }
+                x.set(r, c, sum)
+            }
+            # Back substitution with U.
+            let mut r = n - 1
+            while r >= 0 {
+                let mut sum = x.get(r, c)
+                for k in r + 1..n { sum = sum - self.factors.get(r, k) * x.get(k, c) }
+                x.set(r, c, sum / self.factors.get(r, r))
+                r = r - 1
+            }
+        }
+        return x
+    }
+}
+
+# Fits y = a0 + a1*x + ... + ad*x^d to the points by least squares; returns
+# the coefficients a0..ad, or None when there are too few distinct points.
+func polyfit(xs: &List<f64>, ys: &List<f64>, degree: i64) -> Option<List<f64>> {
+    if xs.len() != ys.len() { panic("polyfit: xs and ys differ in length") }
+    let mut design = Matrix.zeros(xs.len(), degree + 1)
+    for r in 0..xs.len() {
+        let mut power = 1.0
+        for c in 0..degree + 1 {
+            design.set(r, c, power)
+            power = power * xs.get(r)
+        }
+    }
+    let right = Matrix.column_of(ys)
+    let fit = design.least_squares(&right)?
+    return Some(fit.to_list())
+}

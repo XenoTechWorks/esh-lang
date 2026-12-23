@@ -1,0 +1,165 @@
+package std.table
+
+import std.text.*
+
+# Text tables for terminals and logs: columns sized to their contents,
+# per-column alignment, and plain, box-drawing or Markdown borders.
+#
+#     let mut table = Table.new(["name", "lang", "stars"])
+#     table.align(2, Align.Right)
+#     table.row(["esh", "C", "120"])
+#     table.row(["isora", "ESH", "7"])
+#     print(table.render(Style.Box).as_str())
+#
+# Widths count UTF-8 characters, so accented letters line up; wide
+# characters (CJK, emoji) take one column each here.
+
+enum Align { Left, Right, Center }
+enum Style { Plain, Ascii, Box, Markdown }
+
+struct Table {
+    priv header: List<String>
+    priv cells: List<String>
+    priv aligns: List<Align>
+    priv row_count: i64
+
+    static func new(header: &List<str>) -> Table {
+        let mut names = List<String>()
+        let mut aligns = List<Align>()
+        for name in header {
+            names.add(String.from(name))
+            aligns.add(Align.Left)
+        }
+        return Table(header: move names, cells: List<String>(), aligns: move aligns, row_count: 0)
+    }
+
+    func columns() -> i64 { return self.header.len() }
+    func rows() -> i64 { return self.row_count }
+
+    mut func align(column: i64, how: Align) { self.aligns.set(column, how) }
+
+    # Adds a row; missing cells are blank and extra cells are an error.
+    mut func row(values: &List<str>) {
+        if values.len() > self.header.len() { panic("table row has more cells than columns") }
+        for i in 0..self.header.len() {
+            if i < values.len() { self.cells.add(String.from(values.get(i))) } else { self.cells.add(String.new()) }
+        }
+        self.row_count = self.row_count + 1
+    }
+
+    func cell(row: i64, column: i64) -> str {
+        return self.cells[row * self.header.len() + column].as_str()
+    }
+
+    priv func widths() -> List<i64> {
+        let mut out = List<i64>()
+        for c in 0..self.header.len() {
+            let mut width = char_count(self.header[c].as_str())
+            for r in 0..self.row_count { width = width.max(char_count(self.cell(r, c))) }
+            out.add(width)
+        }
+        return out
+    }
+
+    func render(style: Style) -> String {
+        let widths = self.widths()
+        let mut out = String.new()
+        let count = self.header.len()
+        if style == Style.Box { out.push(rule(&widths, "┌", "┬", "┐", "─").as_str()) }
+        if style == Style.Ascii { out.push(rule(&widths, "+", "+", "+", "-").as_str()) }
+        let mut header_cells = List<str>()
+        for c in 0..count { header_cells.add(self.header[c].as_str()) }
+        out.push(self.line(&header_cells, &widths, style, true).as_str())
+        if style == Style.Box { out.push(rule(&widths, "├", "┼", "┤", "─").as_str()) }
+        if style == Style.Ascii { out.push(rule(&widths, "+", "+", "+", "-").as_str()) }
+        if style == Style.Plain { out.push(rule(&widths, "", "  ", "", "-").as_str()) }
+        if style == Style.Markdown {
+            out.push("|")
+            for c in 0..count {
+                let how = self.aligns.get(c)
+                let width = widths.get(c).max(3)
+                out.push(" ")
+                if how == Align.Center {
+                    out.push(":")
+                    out.push_repeated(45, width - 2)
+                    out.push(":")
+                } else if how == Align.Right {
+                    out.push_repeated(45, width - 1)
+                    out.push(":")
+                } else {
+                    out.push_repeated(45, width)
+                }
+                out.push(" |")
+            }
+            out.push("\n")
+        }
+        for r in 0..self.row_count {
+            let mut row_cells = List<str>()
+            for c in 0..count { row_cells.add(self.cell(r, c)) }
+            out.push(self.line(&row_cells, &widths, style, false).as_str())
+        }
+        if style == Style.Box { out.push(rule(&widths, "└", "┴", "┘", "─").as_str()) }
+        if style == Style.Ascii { out.push(rule(&widths, "+", "+", "+", "-").as_str()) }
+        return out
+    }
+
+    priv func line(values: &List<str>, widths: &List<i64>, style: Style, header: bool) -> String {
+        let mut out = String.new()
+        let mut separator = "  "
+        if style == Style.Box {
+            separator = " │ "
+            out.push("│ ")
+        } else if style == Style.Ascii || style == Style.Markdown {
+            separator = " | "
+            out.push("| ")
+        }
+        let count = values.len()
+        for c in 0..count {
+            if c > 0 { out.push(separator) }
+            let mut how = self.aligns.get(c)
+            if header && style != Style.Markdown { how = Align.Left }
+            let mut width = widths.get(c)
+            if style == Style.Markdown { width = width.max(3) }
+            out.push(pad(values.get(c), width, how, false).as_str())
+        }
+        if style == Style.Box {
+            out.push(" │")
+        } else if style == Style.Ascii || style == Style.Markdown {
+            out.push(" |")
+        } else {
+            # Plain tables have no right border: drop the padding.
+            let trimmed = String.from(trim_end_view(out.as_str()))
+            out = move trimmed
+        }
+        out.push("\n")
+        return out
+    }
+}
+
+# `text` padded to `width` columns (no trailing spaces when `trim_end`).
+func pad(text: str, width: i64, how: Align, trim_end: bool) -> String {
+    let gap = (width - char_count(text)).max(0)
+    let mut left = 0
+    if how == Align.Right { left = gap }
+    if how == Align.Center { left = gap / 2 }
+    let mut out = String.new()
+    out.push_repeated(32, left)
+    out.push(text)
+    if !trim_end { out.push_repeated(32, gap - left) }
+    return out
+}
+
+# A horizontal border line.
+func rule(widths: &List<i64>, left: str, middle: str, right: str, fill: str) -> String {
+    let mut out = String.from(left)
+    let padded = left.len() > 0
+    for c in 0..widths.len() {
+        if c > 0 { out.push(middle) }
+        let mut width = widths.get(c)
+        if padded { width = width + 2 }
+        for k in 0..width { out.push(fill) }
+    }
+    out.push(right)
+    out.push("\n")
+    return out
+}

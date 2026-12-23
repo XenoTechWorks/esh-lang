@@ -82,7 +82,10 @@
   transforms, convex hull), `std.graph` (searches, shortest paths,
   topological order, spanning trees, union-find), `std.bytes` (binary
   readers and writers), `std.args` (command-line parsing with help text),
-  `std.semver`, `std.uuid`, and `std.ini`
+  `std.semver`, `std.uuid`, `std.ini`, `std.compress` (DEFLATE, gzip, zlib),
+  `std.url`, `std.diff`, `std.matrix`, `std.template`, `std.table`, and
+  `std.color`; `LruCache` in `std.collections`; `read_bytes` and
+  `write_bytes` in `std.fs`
 - `std.collections`: `HashMap` gains `get` (an Option), `remove`, `take`,
   `add` (for counting), `keys`, `values`, `clear`, `with_capacity`; new
   `HashSet`, `Heap` (priority queue), `Deque`, and `BitSet`

@@ -1,0 +1,887 @@
+package std.compress
+
+import std.hash.*
+import std.text.*
+
+# DEFLATE (RFC 1951) with the gzip (RFC 1952) and zlib (RFC 1950) wrappers:
+# read .gz files, zlib streams and the data inside zip and PNG files, and
+# write gzip and zlib data any decompressor can read.
+#
+#     let packed = gzip_text("hello hello hello")
+#     let unpacked = gunzip(&packed) ?? List<i64>()
+#
+# Bytes are List<i64> values 0-255, as elsewhere in std. Decompression
+# checks lengths and checksums and returns None for damaged input; it never
+# reads outside the input.
+
+# ----- decompression ------------------------------------------------------------
+
+# Raw DEFLATE data (no header) to bytes, or None when the data is damaged.
+func inflate(data: &List<i64>) -> Option<List<i64>> {
+    let mut inflater = Inflater.new(data, 0)
+    return inflater.run()
+}
+
+# A gzip file (.gz) to bytes. Checks the CRC-32 and the length. Several
+# gzip members in a row are joined, as gzip itself does.
+func gunzip(data: &List<i64>) -> Option<List<i64>> {
+    let mut out = List<i64>()
+    let mut start = 0
+    while start < data.len() {
+        let header_end = gzip_header_end(data, start)?
+        let mut inflater = Inflater.new(data, header_end)
+        let member = inflater.run()?
+        let trailer = inflater.byte_position()
+        if trailer + 8 > data.len() { return None }
+        let expected_crc = read_u32_le(data, trailer)
+        let expected_size = read_u32_le(data, trailer + 4)
+        let mut crc = Crc32.new()
+        crc.update_bytes(&member)
+        if crc.value().to_i64() != expected_crc { return None }
+        if member.len() % 4294967296 != expected_size { return None }
+        out.extend(&member)
+        start = trailer + 8
+    }
+    if start == 0 { return None }
+    return Some(move out)
+}
+
+# A zlib stream to bytes. Checks the header and the Adler-32 checksum.
+func zlib_decompress(data: &List<i64>) -> Option<List<i64>> {
+    if data.len() < 6 { return None }
+    let cmf = data.get(0)
+    let flags = data.get(1)
+    if cmf & 15 != 8 || (cmf * 256 + flags) % 31 != 0 { return None }
+    if flags & 32 != 0 { return None }
+    let mut inflater = Inflater.new(data, 2)
+    let out = inflater.run()?
+    let trailer = inflater.byte_position()
+    if trailer + 4 > data.len() { return None }
+    if read_u32_be(data, trailer) != adler32_bytes(&out) { return None }
+    return Some(move out)
+}
+
+# Where the compressed data of the gzip member at `start` begins.
+func gzip_header_end(data: &List<i64>, start: i64) -> Option<i64> {
+    if start + 10 > data.len() { return None }
+    if data.get(start) != 31 || data.get(start + 1) != 139 || data.get(start + 2) != 8 { return None }
+    let flags = data.get(start + 3)
+    if flags & 224 != 0 { return None }
+    let mut at = start + 10
+    if flags & 4 != 0 {
+        if at + 2 > data.len() { return None }
+        at = at + 2 + data.get(at) + data.get(at + 1) * 256
+    }
+    if flags & 8 != 0 { at = skip_zero_terminated(data, at)? }
+    if flags & 16 != 0 { at = skip_zero_terminated(data, at)? }
+    if flags & 2 != 0 { at = at + 2 }
+    if at > data.len() { return None }
+    return Some(at)
+}
+
+func skip_zero_terminated(data: &List<i64>, start: i64) -> Option<i64> {
+    let mut at = start
+    while at < data.len() {
+        if data.get(at) == 0 { return Some(at + 1) }
+        at = at + 1
+    }
+    return None
+}
+
+# Decodes DEFLATE blocks bit by bit with canonical Huffman tables (the
+# approach of zlib's reference decoder "puff").
+struct Inflater {
+    priv input: List<i64>
+    priv position: i64
+    priv bit_buffer: i64
+    priv bit_count: i64
+    priv out: List<i64>
+    priv failed: bool
+    # Literal/length and distance tables: codes per length, then symbols.
+    priv literal_counts: List<i64>
+    priv literal_symbols: List<i64>
+    priv distance_counts: List<i64>
+    priv distance_symbols: List<i64>
+
+    static func new(data: &List<i64>, start: i64) -> Inflater {
+        return Inflater(input: data.copy(), position: start, bit_buffer: 0, bit_count: 0, out: List<i64>(),
+                        failed: false, literal_counts: List<i64>(), literal_symbols: List<i64>(),
+                        distance_counts: List<i64>(), distance_symbols: List<i64>())
+    }
+
+    # Index of the first byte after the compressed data.
+    func byte_position() -> i64 { return self.position }
+
+    mut func run() -> Option<List<i64>> {
+        let mut last = false
+        while !last && !self.failed {
+            last = self.bits(1) == 1
+            let kind = self.bits(2)
+            if kind == 0 {
+                self.stored()
+            } else if kind == 1 {
+                self.fixed_tables()
+                self.codes()
+            } else if kind == 2 {
+                self.dynamic_tables()
+                if !self.failed { self.codes() }
+            } else {
+                self.failed = true
+            }
+        }
+        if self.failed { return None }
+        return Some(self.out.copy())
+    }
+
+    # `need` bits, least significant first.
+    priv mut func bits(need: i64) -> i64 {
+        while self.bit_count < need {
+            if self.position >= self.input.len() {
+                self.failed = true
+                return 0
+            }
+            self.bit_buffer = self.bit_buffer | (self.input.get(self.position) << self.bit_count)
+            self.position = self.position + 1
+            self.bit_count = self.bit_count + 8
+        }
+        let value = self.bit_buffer & ((1 << need) - 1)
+        self.bit_buffer = self.bit_buffer >> need
+        self.bit_count = self.bit_count - need
+        return value
+    }
+
+    priv mut func stored() {
+        # Skip to a byte boundary; whole unread bytes in the buffer go back.
+        self.position = self.position - self.bit_count / 8
+        self.bit_buffer = 0
+        self.bit_count = 0
+        if self.position + 4 > self.input.len() {
+            self.failed = true
+            return
+        }
+        let length = self.input.get(self.position) + self.input.get(self.position + 1) * 256
+        let check = self.input.get(self.position + 2) + self.input.get(self.position + 3) * 256
+        if length != 65535 - check {
+            self.failed = true
+            return
+        }
+        self.position = self.position + 4
+        if self.position + length > self.input.len() {
+            self.failed = true
+            return
+        }
+        for i in 0..length {
+            self.out.add(self.input.get(self.position + i))
+        }
+        self.position = self.position + length
+    }
+
+    # One symbol from the literal table (or the distance table).
+    priv mut func decode(distance: bool) -> i64 {
+        let mut code = 0
+        let mut first = 0
+        let mut index = 0
+        for length in 1..16 {
+            code = code | self.bits(1)
+            if self.failed { return -1 }
+            let mut count = 0
+            if distance { count = self.distance_counts.get(length) } else { count = self.literal_counts.get(length) }
+            if code - count < first {
+                if distance { return self.distance_symbols.get(index + code - first) }
+                return self.literal_symbols.get(index + code - first)
+            }
+            index = index + count
+            first = (first + count) << 1
+            code = code << 1
+        }
+        self.failed = true
+        return -1
+    }
+
+    priv mut func codes() {
+        let length_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+        let length_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+        let distance_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+        let distance_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+        while !self.failed {
+            let symbol = self.decode(false)
+            if symbol < 0 { return }
+            if symbol < 256 {
+                self.out.add(symbol)
+                continue
+            }
+            if symbol == 256 { return }
+            let length_code = symbol - 257
+            if length_code >= 29 {
+                self.failed = true
+                return
+            }
+            let length = length_base[length_code] + self.bits(length_extra[length_code])
+            let distance_code = self.decode(true)
+            if distance_code < 0 || distance_code >= 30 {
+                self.failed = true
+                return
+            }
+            let distance = distance_base[distance_code] + self.bits(distance_extra[distance_code])
+            if self.failed || distance > self.out.len() {
+                self.failed = true
+                return
+            }
+            let from = self.out.len() - distance
+            for i in 0..length {
+                self.out.add(self.out.get(from + i))
+            }
+        }
+    }
+
+    priv mut func fixed_tables() {
+        let mut lengths = List<i64>()
+        for symbol in 0..288 {
+            if symbol < 144 {
+                lengths.add(8)
+            } else if symbol < 256 {
+                lengths.add(9)
+            } else if symbol < 280 {
+                lengths.add(7)
+            } else {
+                lengths.add(8)
+            }
+        }
+        self.build(&lengths, false)
+        let mut distances = List<i64>()
+        for symbol in 0..30 { distances.add(5) }
+        self.build(&distances, true)
+    }
+
+    priv mut func dynamic_tables() {
+        let literal_count = self.bits(5) + 257
+        let distance_count = self.bits(5) + 1
+        let code_count = self.bits(4) + 4
+        if literal_count > 286 || distance_count > 30 {
+            self.failed = true
+            return
+        }
+        let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+        let mut code_lengths = List<i64>()
+        for i in 0..19 { code_lengths.add(0) }
+        for i in 0..code_count {
+            code_lengths.set(order[i], self.bits(3))
+        }
+        # The code-length code is decoded with the literal table slots.
+        if !self.build(&code_lengths, false) {
+            self.failed = true
+            return
+        }
+        let mut lengths = List<i64>()
+        let total = literal_count + distance_count
+        while lengths.len() < total && !self.failed {
+            let symbol = self.decode(false)
+            if symbol < 0 { return }
+            if symbol < 16 {
+                lengths.add(symbol)
+                continue
+            }
+            let mut repeat_value = 0
+            let mut repeat = 0
+            if symbol == 16 {
+                if lengths.len() == 0 {
+                    self.failed = true
+                    return
+                }
+                repeat_value = lengths.last() ?? 0
+                repeat = 3 + self.bits(2)
+            } else if symbol == 17 {
+                repeat = 3 + self.bits(3)
+            } else {
+                repeat = 11 + self.bits(7)
+            }
+            if lengths.len() + repeat > total {
+                self.failed = true
+                return
+            }
+            for i in 0..repeat { lengths.add(repeat_value) }
+        }
+        if self.failed { return }
+        # The end-of-block code must exist.
+        if lengths.get(256) == 0 {
+            self.failed = true
+            return
+        }
+        let mut literal_lengths = List<i64>()
+        for i in 0..literal_count { literal_lengths.add(lengths.get(i)) }
+        let mut distance_lengths = List<i64>()
+        for i in literal_count..total { distance_lengths.add(lengths.get(i)) }
+        if !self.build(&literal_lengths, false) && !incomplete_ok(&literal_lengths) {
+            self.failed = true
+            return
+        }
+        if !self.build(&distance_lengths, true) && !incomplete_ok(&distance_lengths) {
+            self.failed = true
+            return
+        }
+    }
+
+    # Canonical Huffman table from code lengths. False if the lengths
+    # over-subscribe the code space or leave it incomplete.
+    priv mut func build(lengths: &List<i64>, distance: bool) -> bool {
+        let mut counts = List<i64>()
+        for i in 0..16 { counts.add(0) }
+        for length in lengths {
+            counts.set(length, counts.get(length) + 1)
+        }
+        let mut offsets = List<i64>()
+        for i in 0..16 { offsets.add(0) }
+        for length in 1..15 {
+            offsets.set(length + 1, offsets.get(length) + counts.get(length))
+        }
+        let mut symbols = List<i64>()
+        for i in 0..lengths.len() { symbols.add(0) }
+        for symbol in 0..lengths.len() {
+            let length = lengths.get(symbol)
+            if length != 0 {
+                symbols.set(offsets.get(length), symbol)
+                offsets.set(length, offsets.get(length) + 1)
+            }
+        }
+        # Check the code space: left < 0 is over-subscribed, > 0 incomplete.
+        let mut left = 1
+        let mut over = false
+        for length in 1..16 {
+            left = left * 2 - counts.get(length)
+            if left < 0 { over = true }
+        }
+        counts.set(0, 0)
+        if distance {
+            self.distance_counts = move counts
+            self.distance_symbols = move symbols
+        } else {
+            self.literal_counts = move counts
+            self.literal_symbols = move symbols
+        }
+        if over { return false }
+        return left == 0
+    }
+}
+
+# An incomplete code is allowed when it has a single symbol of length 1
+# (or none), as zlib allows.
+func incomplete_ok(lengths: &List<i64>) -> bool {
+    let mut used = 0
+    let mut over = false
+    let mut counts = [0; 16]
+    for length in lengths {
+        if length > 0 {
+            used = used + 1
+            counts[length] = counts[length] + 1
+        }
+    }
+    let mut left = 1
+    for length in 1..16 {
+        left = left * 2 - counts[length]
+        if left < 0 { over = true }
+    }
+    if over { return false }
+    return used <= 1
+}
+
+# ----- compression --------------------------------------------------------------
+
+# Raw DEFLATE: LZ77 matching (hash chains over a 32 KiB window), then one
+# block with whichever is smallest: Huffman codes built for this data, the
+# fixed codes, or stored bytes.
+func deflate(data: &List<i64>) -> List<i64> {
+    let tokens = find_matches(data)
+    let fixed = encode_fixed(&tokens)
+    let dynamic = encode_dynamic(&tokens)
+    let mut compressed = fixed.copy()
+    if dynamic.len() < fixed.len() { compressed = dynamic.copy() }
+    # Data that does not compress is cheaper as stored blocks.
+    let stored_size = data.len() + 5 * ((data.len() + 65534) / 65535).max(1)
+    if compressed.len() > stored_size { return stored_blocks(data) }
+    return compressed
+}
+
+# The data as uncompressed DEFLATE blocks of up to 65535 bytes.
+func stored_blocks(data: &List<i64>) -> List<i64> {
+    let mut out = List<i64>()
+    let mut start = 0
+    while true {
+        let length = (data.len() - start).min(65535)
+        let last = start + length >= data.len()
+        if last { out.add(1) } else { out.add(0) }
+        out.add(length & 255)
+        out.add(length >> 8)
+        out.add((65535 - length) & 255)
+        out.add((65535 - length) >> 8)
+        for i in start..start + length { out.add(data.get(i)) }
+        start = start + length
+        if last { break }
+    }
+    return out
+}
+
+func gzip(data: &List<i64>) -> List<i64> {
+    let mut out = List<i64>()
+    for byte in [31, 139, 8, 0, 0, 0, 0, 0, 0, 255] { out.add(byte) }
+    let body = deflate(data)
+    out.extend(&body)
+    let mut crc = Crc32.new()
+    crc.update_bytes(data)
+    let check = crc.value().to_i64()
+    let size = data.len() % 4294967296
+    for shift in [0, 8, 16, 24] { out.add((check >> shift) & 255) }
+    for shift in [0, 8, 16, 24] { out.add((size >> shift) & 255) }
+    return out
+}
+
+func gzip_text(text: str) -> List<i64> {
+    let bytes = text_bytes(text)
+    return gzip(&bytes)
+}
+
+func zlib_compress(data: &List<i64>) -> List<i64> {
+    let mut out = List<i64>()
+    out.add(120)
+    out.add(156)
+    let body = deflate(data)
+    out.extend(&body)
+    let check = adler32_bytes(data)
+    for shift in [24, 16, 8, 0] {
+        out.add((check >> shift) & 255)
+    }
+    return out
+}
+
+# Finds earlier occurrences through chains of positions with the same
+# 3-byte hash.
+struct Matcher {
+    priv data: List<i64>
+    priv head: List<i64>
+    priv previous: List<i64>
+
+    static func new(data: &List<i64>) -> Matcher {
+        let mut head = List<i64>()
+        for i in 0..32768 { head.add(-1) }
+        let mut previous = List<i64>()
+        for i in 0..data.len() { previous.add(-1) }
+        return Matcher(data: data.copy(), head: move head, previous: move previous)
+    }
+
+    priv func hash_at(position: i64) -> i64 {
+        return ((self.data.get(position) << 10) ^ (self.data.get(position + 1) << 5) ^ self.data.get(position + 2)) & 32767
+    }
+
+    mut func insert(position: i64) {
+        if position + 2 >= self.data.len() { return }
+        let hash = self.hash_at(position)
+        self.previous.set(position, self.head.get(hash))
+        self.head.set(hash, position)
+    }
+
+    # The best match at `position` as length * 65536 + distance (0 if none).
+    func longest(position: i64) -> i64 {
+        let count = self.data.len()
+        if position + 2 >= count { return 0 }
+        let mut candidate = self.head.get(self.hash_at(position))
+        let mut best_length = 0
+        let mut best_distance = 0
+        let mut tries = 0
+        let limit = (count - position).min(258)
+        while candidate >= 0 && position - candidate <= 32768 && tries < 64 {
+            let mut length = 0
+            while length < limit && self.data.get(candidate + length) == self.data.get(position + length) {
+                length = length + 1
+            }
+            if length > best_length {
+                best_length = length
+                best_distance = position - candidate
+                if length == limit { break }
+            }
+            candidate = self.previous.get(candidate)
+            tries = tries + 1
+        }
+        if best_length < 3 { return 0 }
+        return best_length * 65536 + best_distance
+    }
+}
+
+# Packs bits least significant first; Huffman codes go most significant first.
+struct BitWriter {
+    priv out: List<i64>
+    priv buffer: i64
+    priv count: i64
+
+    static func new() -> BitWriter { return BitWriter(out: List<i64>(), buffer: 0, count: 0) }
+
+    mut func put(value: i64, bits: i64) {
+        self.buffer = self.buffer | (value << self.count)
+        self.count = self.count + bits
+        while self.count >= 8 {
+            self.out.add(self.buffer & 255)
+            self.buffer = self.buffer >> 8
+            self.count = self.count - 8
+        }
+    }
+
+    # A Huffman code of `bits` bits, reversed into the stream's bit order.
+    mut func code(value: i64, bits: i64) {
+        let mut reversed = 0
+        for i in 0..bits {
+            reversed = (reversed << 1) | ((value >> i) & 1)
+        }
+        self.put(reversed, bits)
+    }
+
+    # A literal byte or end-of-block (256) with the fixed literal code.
+    mut func literal(symbol: i64) {
+        if symbol < 144 {
+            self.code(48 + symbol, 8)
+        } else if symbol < 256 {
+            self.code(400 + symbol - 144, 9)
+        } else if symbol < 280 {
+            self.code(symbol - 256, 7)
+        } else {
+            self.code(192 + symbol - 280, 8)
+        }
+    }
+
+    mut func length_code(length: i64) {
+        let base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+        let extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+        let mut code = 28
+        while base[code] > length { code = code - 1 }
+        self.literal(257 + code)
+        self.put(length - base[code], extra[code])
+    }
+
+    mut func distance_code(distance: i64) {
+        let base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+        let extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+        let mut code = 29
+        while base[code] > distance { code = code - 1 }
+        self.code(code, 5)
+        self.put(distance - base[code], extra[code])
+    }
+
+    # The bytes, with the last partial byte padded with zeros.
+    mut func finish() -> List<i64> {
+        if self.count > 0 {
+            self.out.add(self.buffer & 255)
+            self.buffer = 0
+            self.count = 0
+        }
+        return self.out.copy()
+    }
+}
+
+# ----- helpers ------------------------------------------------------------------
+
+func text_bytes(text: str) -> List<i64> {
+    let mut bytes = List<i64>()
+    for byte in text { bytes.add(byte) }
+    return bytes
+}
+
+func adler32_bytes(data: &List<i64>) -> i64 {
+    let mut a = 1
+    let mut b = 0
+    for byte in data {
+        a = (a + byte) % 65521
+        b = (b + a) % 65521
+    }
+    return b * 65536 + a
+}
+
+func read_u32_le(data: &List<i64>, at: i64) -> i64 {
+    return data.get(at) + data.get(at + 1) * 256 + data.get(at + 2) * 65536 + data.get(at + 3) * 16777216
+}
+
+func read_u32_be(data: &List<i64>, at: i64) -> i64 {
+    return data.get(at) * 16777216 + data.get(at + 1) * 65536 + data.get(at + 2) * 256 + data.get(at + 3)
+}
+
+# ----- tokens and Huffman coding --------------------------------------------------
+
+# LZ77 output: a literal byte (length 0, value = byte) or a match (length
+# 3-258, value = distance 1-32768).
+struct Tokens {
+    lengths: List<i64>
+    values: List<i64>
+}
+
+func find_matches(data: &List<i64>) -> Tokens {
+    let mut matcher = Matcher.new(data)
+    let mut lengths = List<i64>()
+    let mut values = List<i64>()
+    let count = data.len()
+    let mut i = 0
+    while i < count {
+        let found = matcher.longest(i)
+        let length = found / 65536
+        if length >= 3 {
+            # Lazy matching: a longer match one byte later wins.
+            matcher.insert(i)
+            let next = matcher.longest(i + 1)
+            if next / 65536 > length {
+                lengths.add(0)
+                values.add(data.get(i))
+                i = i + 1
+                continue
+            }
+            lengths.add(length)
+            values.add(found % 65536)
+            for k in 1..length {
+                matcher.insert(i + k)
+            }
+            i = i + length
+        } else {
+            lengths.add(0)
+            values.add(data.get(i))
+            matcher.insert(i)
+            i = i + 1
+        }
+    }
+    return Tokens(lengths: move lengths, values: move values)
+}
+
+func encode_fixed(tokens: &Tokens) -> List<i64> {
+    let mut writer = BitWriter.new()
+    writer.put(1, 1)
+    writer.put(1, 2)
+    for i in 0..tokens.lengths.len() {
+        let length = tokens.lengths.get(i)
+        if length == 0 {
+            writer.literal(tokens.values.get(i))
+        } else {
+            writer.length_code(length)
+            writer.distance_code(tokens.values.get(i))
+        }
+    }
+    writer.literal(256)
+    return writer.finish()
+}
+
+func encode_dynamic(tokens: &Tokens) -> List<i64> {
+    let length_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    let length_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    let distance_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    let distance_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+    # Symbol frequencies.
+    let mut literal_freq = List<i64>()
+    for i in 0..286 { literal_freq.add(0) }
+    let mut distance_freq = List<i64>()
+    for i in 0..30 { distance_freq.add(0) }
+    let count = tokens.lengths.len()
+    for i in 0..count {
+        let length = tokens.lengths.get(i)
+        if length == 0 {
+            let byte = tokens.values.get(i)
+            literal_freq.set(byte, literal_freq.get(byte) + 1)
+        } else {
+            let code = length_index(length)
+            literal_freq.set(257 + code, literal_freq.get(257 + code) + 1)
+            let dcode = distance_index(tokens.values.get(i))
+            distance_freq.set(dcode, distance_freq.get(dcode) + 1)
+        }
+    }
+    literal_freq.set(256, 1)
+    let literal_lengths = huffman_lengths(&literal_freq, 15)
+    let mut distance_lengths = huffman_lengths(&distance_freq, 15)
+    if lengths_count(&distance_lengths) == 0 { distance_lengths.set(0, 1) }
+    let literal_codes = canonical_codes(&literal_lengths)
+    let distance_codes = canonical_codes(&distance_lengths)
+
+    let mut literal_count = 286
+    while literal_count > 257 && literal_lengths.get(literal_count - 1) == 0 { literal_count = literal_count - 1 }
+    let mut distance_count = 30
+    while distance_count > 1 && distance_lengths.get(distance_count - 1) == 0 { distance_count = distance_count - 1 }
+
+    # The code lengths, run-length encoded with symbols 16, 17 and 18.
+    let mut all = List<i64>()
+    for i in 0..literal_count { all.add(literal_lengths.get(i)) }
+    for i in 0..distance_count { all.add(distance_lengths.get(i)) }
+    let mut run_symbols = List<i64>()
+    let mut run_extras = List<i64>()
+    let mut i = 0
+    while i < all.len() {
+        let value = all.get(i)
+        let mut run = 1
+        while i + run < all.len() && all.get(i + run) == value { run = run + 1 }
+        if value == 0 && run >= 3 {
+            let take = run.min(138)
+            if take >= 11 {
+                run_symbols.add(18)
+                run_extras.add(take - 11)
+            } else {
+                run_symbols.add(17)
+                run_extras.add(take - 3)
+            }
+            i = i + take
+        } else if value != 0 && run >= 4 {
+            run_symbols.add(value)
+            run_extras.add(0)
+            let take = (run - 1).min(6)
+            run_symbols.add(16)
+            run_extras.add(take - 3)
+            i = i + 1 + take
+        } else {
+            run_symbols.add(value)
+            run_extras.add(0)
+            i = i + 1
+        }
+    }
+    let mut code_freq = List<i64>()
+    for k in 0..19 { code_freq.add(0) }
+    for symbol in run_symbols { code_freq.set(symbol, code_freq.get(symbol) + 1) }
+    let code_lengths = huffman_lengths(&code_freq, 7)
+    let code_codes = canonical_codes(&code_lengths)
+    let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    let mut code_count = 19
+    while code_count > 4 && code_lengths.get(order[code_count - 1]) == 0 { code_count = code_count - 1 }
+
+    let mut writer = BitWriter.new()
+    writer.put(1, 1)
+    writer.put(2, 2)
+    writer.put(literal_count - 257, 5)
+    writer.put(distance_count - 1, 5)
+    writer.put(code_count - 4, 4)
+    for k in 0..code_count { writer.put(code_lengths.get(order[k]), 3) }
+    for k in 0..run_symbols.len() {
+        let symbol = run_symbols.get(k)
+        writer.code(code_codes.get(symbol), code_lengths.get(symbol))
+        if symbol == 16 { writer.put(run_extras.get(k), 2) }
+        if symbol == 17 { writer.put(run_extras.get(k), 3) }
+        if symbol == 18 { writer.put(run_extras.get(k), 7) }
+    }
+    for k in 0..count {
+        let length = tokens.lengths.get(k)
+        if length == 0 {
+            let byte = tokens.values.get(k)
+            writer.code(literal_codes.get(byte), literal_lengths.get(byte))
+        } else {
+            let code = length_index(length)
+            writer.code(literal_codes.get(257 + code), literal_lengths.get(257 + code))
+            writer.put(length - length_base[code], length_extra[code])
+            let distance = tokens.values.get(k)
+            let dcode = distance_index(distance)
+            writer.code(distance_codes.get(dcode), distance_lengths.get(dcode))
+            writer.put(distance - distance_base[dcode], distance_extra[dcode])
+        }
+    }
+    writer.code(literal_codes.get(256), literal_lengths.get(256))
+    return writer.finish()
+}
+
+# The length code (0-28) for a match length.
+func length_index(length: i64) -> i64 {
+    let base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    let mut code = 28
+    while base[code] > length { code = code - 1 }
+    return code
+}
+
+# The distance code (0-29) for a match distance.
+func distance_index(distance: i64) -> i64 {
+    let base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    let mut code = 29
+    while base[code] > distance { code = code - 1 }
+    return code
+}
+
+func lengths_count(lengths: &List<i64>) -> i64 {
+    let mut used = 0
+    for length in lengths {
+        if length > 0 { used = used + 1 }
+    }
+    return used
+}
+
+# Huffman code lengths for the frequencies, none longer than `limit`. When
+# the tree is too deep, frequencies are flattened and it is built again.
+func huffman_lengths(frequencies: &List<i64>, limit: i64) -> List<i64> {
+    let count = frequencies.len()
+    let mut weights = frequencies.copy()
+    while true {
+        let mut lengths = List<i64>()
+        for i in 0..count { lengths.add(0) }
+        let mut used = List<i64>()
+        for i in 0..count {
+            if weights.get(i) > 0 { used.add(i) }
+        }
+        if used.len() == 0 { return lengths }
+        if used.len() == 1 {
+            lengths.set(used.get(0), 1)
+            return lengths
+        }
+        # Nodes: leaves first, then merged nodes; each remembers its parent.
+        let mut node_weight = List<i64>()
+        let mut parent = List<i64>()
+        let mut active = List<i64>()
+        for symbol in used {
+            node_weight.add(weights.get(symbol))
+            parent.add(-1)
+            active.add(node_weight.len() - 1)
+        }
+        while active.len() > 1 {
+            let first = lightest(&node_weight, &active)
+            let a = active.remove(first)
+            let second = lightest(&node_weight, &active)
+            let b = active.remove(second)
+            node_weight.add(node_weight.get(a) + node_weight.get(b))
+            parent.add(-1)
+            let merged = node_weight.len() - 1
+            parent.set(a, merged)
+            parent.set(b, merged)
+            active.add(merged)
+        }
+        let mut deepest = 0
+        for leaf in 0..used.len() {
+            let mut depth = 0
+            let mut node = leaf
+            while parent.get(node) >= 0 {
+                node = parent.get(node)
+                depth = depth + 1
+            }
+            lengths.set(used.get(leaf), depth)
+            deepest = deepest.max(depth)
+        }
+        if deepest <= limit { return lengths }
+        for i in 0..count {
+            let w = weights.get(i)
+            if w > 0 { weights.set(i, (w / 2).max(1)) }
+        }
+    }
+    return weights
+}
+
+# Position in `active` of the node with the smallest weight.
+func lightest(weights: &List<i64>, active: &List<i64>) -> i64 {
+    let mut best = 0
+    for i in 1..active.len() {
+        if weights.get(active.get(i)) < weights.get(active.get(best)) { best = i }
+    }
+    return best
+}
+
+# Canonical codes (RFC 1951 3.2.2) for code lengths.
+func canonical_codes(lengths: &List<i64>) -> List<i64> {
+    let mut counts = [0; 16]
+    for length in lengths { counts[length] = counts[length] + 1 }
+    counts[0] = 0
+    let mut next = [0; 16]
+    let mut code = 0
+    for bits in 1..16 {
+        code = (code + counts[bits - 1]) << 1
+        next[bits] = code
+    }
+    let mut codes = List<i64>()
+    for length in lengths {
+        if length == 0 {
+            codes.add(0)
+        } else {
+            codes.add(next[length])
+            next[length] = next[length] + 1
+        }
+    }
+    return codes
+}

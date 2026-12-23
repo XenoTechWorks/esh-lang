@@ -1,0 +1,315 @@
+package std.diff
+
+import std.text.*
+
+# Differences between two texts or lists of lines (Myers' O(ND) algorithm:
+# a shortest edit script), as edits, as a unified diff "patch" can apply,
+# and as a similarity ratio.
+#
+#     let before = "a\nb\nc\n"
+#     let after = "a\nc\nd\n"
+#     print(unified_diff(before, after, "old.txt", "new.txt", 3).as_str())
+#     print(distance_lines(before, after))   # 2: one line removed, one added
+
+# What happens to one line.
+enum EditKind { Keep, Remove, Add }
+
+# A run of the edit script: `count` lines kept, removed or added, starting at
+# `old_start` in the old lines and `new_start` in the new ones.
+struct Edit {
+    kind: EditKind
+    old_start: i64
+    new_start: i64
+    count: i64
+}
+
+# The shortest edit script turning `old` into `new`, with neighbouring edits
+# of the same kind joined. Removals come before additions where both apply.
+func diff_lists(old: &List<str>, new: &List<str>) -> List<Edit> {
+    return diff_core(old, new, false, false)
+}
+
+# The edit script, where a last line marked bare (no final newline) only
+# equals another bare last line.
+func diff_core(old: &List<str>, new: &List<str>, old_bare: bool, new_bare: bool) -> List<Edit> {
+    let n = old.len()
+    let m = new.len()
+    let max = n + m
+    let offset = max + 1
+    let width = 2 * max + 3
+    # One copy of V per step d, to walk back through.
+    let mut trace = List<List<i64>>()
+    let mut v = List<i64>()
+    for i in 0..width { v.add(0) }
+    let mut found = n == 0 && m == 0
+    let mut d = 0
+    if !found {
+        # Snake from the origin before step 0 counts as d = 0.
+        while d <= max && !found {
+            let mut k = -d
+            while k <= d {
+                let mut x = 0
+                if k == -d || (k != d && v.get(offset + k - 1) < v.get(offset + k + 1)) {
+                    x = v.get(offset + k + 1)
+                } else {
+                    x = v.get(offset + k - 1) + 1
+                }
+                let mut y = x - k
+                while x < n && y < m && old.get(x) == new.get(y) && (old_bare && x == n - 1) == (new_bare && y == m - 1) {
+                    x = x + 1
+                    y = y + 1
+                }
+                v.set(offset + k, x)
+                if x >= n && y >= m {
+                    found = true
+                    break
+                }
+                k = k + 2
+            }
+            trace.add(v.copy())
+            if !found { d = d + 1 }
+        }
+    }
+    # Walk back from (n, m), collecting single-line steps in reverse.
+    let mut kinds = List<i64>()
+    let mut x = n
+    let mut y = m
+    let mut step = trace.len() - 1
+    while step >= 0 {
+        let k = x - y
+        let mut previous_k = 0
+        if step == 0 {
+            previous_k = 0
+        } else {
+            if k == -step || (k != step && trace[step - 1].get(offset + k - 1) < trace[step - 1].get(offset + k + 1)) {
+                previous_k = k + 1
+            } else {
+                previous_k = k - 1
+            }
+        }
+        let mut previous_x = 0
+        if step > 0 {
+            previous_x = trace[step - 1].get(offset + previous_k)
+        }
+        let previous_y = previous_x - previous_k
+        while x > previous_x && y > previous_y {
+            kinds.add(0)
+            x = x - 1
+            y = y - 1
+        }
+        if step > 0 {
+            if x == previous_x {
+                kinds.add(2)
+                y = y - 1
+            } else {
+                kinds.add(1)
+                x = x - 1
+            }
+        }
+        step = step - 1
+    }
+    while x > 0 && y > 0 {
+        kinds.add(0)
+        x = x - 1
+        y = y - 1
+    }
+    # Forward order, joined into runs.
+    let mut edits = List<Edit>()
+    let mut old_at = 0
+    let mut new_at = 0
+    let mut i = kinds.len() - 1
+    while i >= 0 {
+        let kind = kinds.get(i)
+        let mut run = 1
+        while i - run >= 0 && kinds.get(i - run) == kind { run = run + 1 }
+        if kind == 0 {
+            edits.add(Edit(kind: EditKind.Keep, old_start: old_at, new_start: new_at, count: run))
+            old_at = old_at + run
+            new_at = new_at + run
+        } else if kind == 1 {
+            edits.add(Edit(kind: EditKind.Remove, old_start: old_at, new_start: new_at, count: run))
+            old_at = old_at + run
+        } else {
+            edits.add(Edit(kind: EditKind.Add, old_start: old_at, new_start: new_at, count: run))
+            new_at = new_at + run
+        }
+        i = i - run
+    }
+    return edits
+}
+
+# Lines removed plus lines added.
+func distance(old: &List<str>, new: &List<str>) -> i64 {
+    let edits = diff_lists(old, new)
+    let mut total = 0
+    for i in 0..edits.len() {
+        if edits[i].kind != EditKind.Keep { total = total + edits[i].count }
+    }
+    return total
+}
+
+# Lines removed plus lines added between two texts. A line that only gains
+# or loses its final newline counts as changed, as in `diff`.
+func distance_lines(old: str, new: str) -> i64 {
+    let old_lines = lines(old)
+    let new_lines = lines(new)
+    let expanded = per_line(&old_lines, &new_lines, ends_with_newline(old), ends_with_newline(new))
+    let mut total = 0
+    for kind in expanded.kinds {
+        if kind != 0 { total = total + 1 }
+    }
+    return total
+}
+
+# The edit script with one entry per line: kind (0 keep, 1 remove, 2 add)
+# and the line's index in the old and new lists.
+struct PerLine {
+    kinds: List<i64>
+    old_index: List<i64>
+    new_index: List<i64>
+}
+
+func per_line(old_lines: &List<str>, new_lines: &List<str>, old_newline: bool, new_newline: bool) -> PerLine {
+    let edits = diff_core(old_lines, new_lines, !old_newline, !new_newline)
+    let mut kinds = List<i64>()
+    let mut old_index = List<i64>()
+    let mut new_index = List<i64>()
+    for i in 0..edits.len() {
+        let kind = edits[i].kind
+        let old_start = edits[i].old_start
+        let new_start = edits[i].new_start
+        for k in 0..edits[i].count {
+            let old_at = old_start + k
+            let new_at = new_start + k
+            if kind == EditKind.Keep {
+                kinds.add(0)
+                old_index.add(old_at)
+                new_index.add(new_at)
+            } else if kind == EditKind.Remove {
+                kinds.add(1)
+                old_index.add(old_at)
+                new_index.add(new_start)
+            } else {
+                kinds.add(2)
+                old_index.add(old_start)
+                new_index.add(new_at)
+            }
+        }
+    }
+    return PerLine(kinds: move kinds, old_index: move old_index, new_index: move new_index)
+}
+
+# 1.0 for equal lists, falling toward 0.0 as they share fewer lines
+# (2 * kept / total, as in difflib).
+func similarity(old: &List<str>, new: &List<str>) -> f64 {
+    let total = old.len() + new.len()
+    if total == 0 { return 1.0 }
+    let changed = distance(old, new)
+    return (total - changed).to_f64() / total.to_f64()
+}
+
+# A unified diff of two texts ("" when they are equal), with `context`
+# unchanged lines around each change, as `diff -u` writes it.
+func unified_diff(old: str, new: str, old_name: str, new_name: str, context: i64) -> String {
+    let old_lines = lines(old)
+    let new_lines = lines(new)
+    let mut out = String.new()
+    if old == new { return out }
+    out.push("--- ")
+    out.push(old_name)
+    out.push("\n+++ ")
+    out.push(new_name)
+    out.push("\n")
+    let lines_edit = per_line(&old_lines, &new_lines, ends_with_newline(old), ends_with_newline(new))
+    let kinds = lines_edit.kinds.copy()
+    let old_index = lines_edit.old_index.copy()
+    let new_index = lines_edit.new_index.copy()
+    let total = kinds.len()
+    let mut i = 0
+    while i < total {
+        if kinds.get(i) == 0 {
+            i = i + 1
+            continue
+        }
+        # A hunk: from `context` lines before this change to `context` after
+        # the last change that is within 2 * context of the previous one.
+        let start = (i - context).max(0)
+        let mut end = i
+        let mut gap = 0
+        let mut j = i
+        while j < total {
+            if kinds.get(j) == 0 {
+                gap = gap + 1
+                if gap > 2 * context { break }
+            } else {
+                gap = 0
+                end = j
+            }
+            j = j + 1
+        }
+        let stop = (end + context + 1).min(total)
+        let mut old_count = 0
+        let mut new_count = 0
+        for k in start..stop {
+            if kinds.get(k) != 2 { old_count = old_count + 1 }
+            if kinds.get(k) != 1 { new_count = new_count + 1 }
+        }
+        let mut old_first = 0
+        let mut new_first = 0
+        let mut seen_old = false
+        let mut seen_new = false
+        for k in start..stop {
+            if kinds.get(k) != 2 && !seen_old {
+                old_first = old_index.get(k)
+                seen_old = true
+            }
+            if kinds.get(k) != 1 && !seen_new {
+                new_first = new_index.get(k)
+                seen_new = true
+            }
+        }
+        if !seen_old { old_first = old_index.get(start) - 1 }
+        if !seen_new { new_first = new_index.get(start) - 1 }
+        out.push("@@ -")
+        out.push(range_text(old_first, old_count).as_str())
+        out.push(" +")
+        out.push(range_text(new_first, new_count).as_str())
+        out.push(" @@\n")
+        for k in start..stop {
+            let kind = kinds.get(k)
+            if kind == 0 {
+                out.push(" ")
+                out.push(line_text(&old_lines, old_index.get(k), ends_with_newline(old)).as_str())
+            } else if kind == 1 {
+                out.push("-")
+                out.push(line_text(&old_lines, old_index.get(k), ends_with_newline(old)).as_str())
+            } else {
+                out.push("+")
+                out.push(line_text(&new_lines, new_index.get(k), ends_with_newline(new)).as_str())
+            }
+        }
+        i = stop
+    }
+    return out
+}
+
+func ends_with_newline(text: str) -> bool { return text.len() > 0 && text.ends_with("\n") }
+
+# "start,count" for a hunk header (1-based; "start" alone for one line).
+func range_text(first: i64, count: i64) -> String {
+    let mut out = String.new()
+    out.push_i64(first + 1)
+    if count != 1 {
+        out.push(",")
+        out.push_i64(count)
+    }
+    return out
+}
+
+# One line with its newline, marking a last line that has none.
+func line_text(all: &List<str>, index: i64, final_newline: bool) -> String {
+    let mut out = String.from(all.get(index))
+    out.push("\n")
+    if index == all.len() - 1 && !final_newline { out.push("\\ No newline at end of file\n") }
+    return out
+}
