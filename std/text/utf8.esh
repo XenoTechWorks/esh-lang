@@ -1,0 +1,77 @@
+package std.text
+
+# UTF-8 helpers. ESH strings are UTF-8 bytes; these walk code points.
+
+# Bytes in the UTF-8 sequence that starts with `byte`, or 0 for a byte that
+# cannot start a sequence.
+func utf8_sequence_length(byte: i64) -> i64 {
+    if byte < 0x80 { return 1 }
+    if byte >= 0xC2 && byte <= 0xDF { return 2 }
+    if byte >= 0xE0 && byte <= 0xEF { return 3 }
+    if byte >= 0xF0 && byte <= 0xF4 { return 4 }
+    return 0
+}
+
+func is_utf8_continuation(byte: i64) -> bool {
+    return (byte & 0xC0) == 0x80
+}
+
+# Code point starting at byte `index`, or -1 when the bytes there are not a
+# valid UTF-8 sequence.
+func decode_char(text: str, index: i64) -> i64 {
+    let length = text.len()
+    if index < 0 || index >= length { return -1 }
+    let first = text.byte_at(index)
+    let size = utf8_sequence_length(first)
+    if size == 0 || index + size > length { return -1 }
+    if size == 1 { return first }
+    let mut value = first & (0x7F >> size)
+    for offset in 1..size {
+        let byte = text.byte_at(index + offset)
+        if !is_utf8_continuation(byte) { return -1 }
+        value = (value << 6) | (byte & 0x3F)
+    }
+    # Reject overlong forms, surrogates, and values above U+10FFFF.
+    if size == 3 && (value < 0x800 || (value >= 0xD800 && value <= 0xDFFF)) { return -1 }
+    if size == 4 && (value < 0x10000 || value > 0x10FFFF) { return -1 }
+    return value
+}
+
+# Byte index of the code point after the one starting at `index`.
+func next_char_index(text: str, index: i64) -> i64 {
+    let size = utf8_sequence_length(text.byte_at(index))
+    if size == 0 { return index + 1 }
+    return (index + size).min(text.len())
+}
+
+func is_valid_utf8(text: str) -> bool {
+    let mut index: i64 = 0
+    let length = text.len()
+    while index < length {
+        if decode_char(text, index) < 0 { return false }
+        index = index + utf8_sequence_length(text.byte_at(index))
+    }
+    return true
+}
+
+# Number of code points (invalid bytes count as one each).
+func char_count(text: str) -> i64 {
+    let mut total: i64 = 0
+    let mut index: i64 = 0
+    let length = text.len()
+    while index < length {
+        index = next_char_index(text, index)
+        total = total + 1
+    }
+    return total
+}
+
+# Byte length of `code_point` in UTF-8, or 0 when it is not a scalar value.
+func utf8_length_of(code_point: i64) -> i64 {
+    if code_point < 0 || code_point > 0x10FFFF { return 0 }
+    if code_point >= 0xD800 && code_point <= 0xDFFF { return 0 }
+    if code_point < 0x80 { return 1 }
+    if code_point < 0x800 { return 2 }
+    if code_point < 0x10000 { return 3 }
+    return 4
+}

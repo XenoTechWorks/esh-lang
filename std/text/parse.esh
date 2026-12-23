@@ -1,0 +1,155 @@
+package std.text
+
+# Parsing numbers and booleans out of text. Without an Option type yet, each
+# parser takes a fallback returned for malformed input; `is_integer` and
+# `is_number` check first when the fallback could be a real value.
+
+# Optional sign followed by one or more decimal digits, fitting in i64.
+func is_integer(text: str) -> bool {
+    return parse_i64_or(text, 0) != 0 || parse_i64_or(text, 1) != 1
+}
+
+# Decimal integer with optional + or - sign. Out-of-range values and
+# anything else malformed give `fallback`.
+func parse_i64_or(text: str, fallback: i64) -> i64 {
+    let length = text.len()
+    if length == 0 { return fallback }
+    let mut index: i64 = 0
+    let mut negative = false
+    let first = text.byte_at(0)
+    if first == 43 || first == 45 {
+        negative = first == 45
+        index = 1
+        if length == 1 { return fallback }
+    }
+    # Accumulate as a negative number so i64 minimum fits.
+    let mut value: i64 = 0
+    while index < length {
+        let byte = text.byte_at(index)
+        if !is_digit(byte) { return fallback }
+        let digit = byte - 48
+        if value < (-9223372036854775807 - 1 + digit) / 10 { return fallback }
+        value = value * 10 - digit
+        index = index + 1
+    }
+    if negative { return value }
+    if value == -9223372036854775807 - 1 { return fallback }
+    return -value
+}
+
+# Unsigned integer in base `radix` (2..36), letters in either case. An
+# optional 0x, 0b, or 0o prefix matching the radix is accepted.
+func parse_u64_radix_or(text: str, radix: u64, fallback: u64) -> u64 {
+    if radix < 2 || radix > 36 { panic("radix must be between 2 and 36") }
+    let length = text.len()
+    let mut index: i64 = 0
+    if length > 2 && text.byte_at(0) == 48 {
+        let marker = to_lower(text.byte_at(1))
+        if (marker == 120 && radix == 16) || (marker == 98 && radix == 2) || (marker == 111 && radix == 8) {
+            index = 2
+        }
+    }
+    if index >= length { return fallback }
+    let mut value: u64 = 0
+    while index < length {
+        let digit = digit_value_radix(text.byte_at(index))
+        if digit < 0 || digit.to_u64() >= radix { return fallback }
+        let step = digit.to_u64()
+        if value > (18446744073709551615 - step) / radix { return fallback }
+        value = value * radix + step
+        index = index + 1
+    }
+    return value
+}
+
+func parse_hex_or(text: str, fallback: u64) -> u64 {
+    return parse_u64_radix_or(text, 16, fallback)
+}
+
+# Value of a digit or letter in bases up to 36, or -1.
+func digit_value_radix(byte: i64) -> i64 {
+    if is_digit(byte) { return byte - 48 }
+    if is_lower(byte) { return byte - 87 }
+    if is_upper(byte) { return byte - 55 }
+    return -1
+}
+
+# Decimal number such as 42, -3.5, .25, 6.02e23. Also nan, inf, -inf.
+# Accurate to about 15 significant digits (not always correctly rounded).
+func is_number(text: str) -> bool {
+    let first = parse_f64_or(text, 0.0)
+    let second = parse_f64_or(text, 1.0)
+    return first != 0.0 || second != 1.0 || first != first
+}
+
+func parse_f64_or(text: str, fallback: f64) -> f64 {
+    let length = text.len()
+    if length == 0 { return fallback }
+    let mut index: i64 = 0
+    let mut negative = false
+    let first = text.byte_at(0)
+    if first == 43 || first == 45 {
+        negative = first == 45
+        index = 1
+    }
+    let rest_length = length - index
+    if rest_length == 3 && text.slice_eq(index, 3, "inf") {
+        if negative { return -1.0e308 * 10.0 }
+        return 1.0e308 * 10.0
+    }
+    if rest_length == 3 && text.slice_eq(index, 3, "nan") {
+        let zero: f64 = 0.0
+        return zero / zero
+    }
+    let mut mantissa: f64 = 0.0
+    let mut exponent: i64 = 0
+    let mut digits: i64 = 0
+    while index < length && is_digit(text.byte_at(index)) {
+        mantissa = mantissa * 10.0 + (text.byte_at(index) - 48).to_f64()
+        digits = digits + 1
+        index = index + 1
+    }
+    if index < length && text.byte_at(index) == 46 {
+        index = index + 1
+        while index < length && is_digit(text.byte_at(index)) {
+            mantissa = mantissa * 10.0 + (text.byte_at(index) - 48).to_f64()
+            exponent = exponent - 1
+            digits = digits + 1
+            index = index + 1
+        }
+    }
+    if digits == 0 { return fallback }
+    if index < length && (text.byte_at(index) == 101 || text.byte_at(index) == 69) {
+        index = index + 1
+        let mut exponent_negative = false
+        if index < length && (text.byte_at(index) == 43 || text.byte_at(index) == 45) {
+            exponent_negative = text.byte_at(index) == 45
+            index = index + 1
+        }
+        let mut written: i64 = 0
+        let mut exponent_digits: i64 = 0
+        while index < length && is_digit(text.byte_at(index)) {
+            if written < 100000 { written = written * 10 + text.byte_at(index) - 48 }
+            exponent_digits = exponent_digits + 1
+            index = index + 1
+        }
+        if exponent_digits == 0 { return fallback }
+        if exponent_negative { exponent = exponent - written } else { exponent = exponent + written }
+    }
+    if index != length { return fallback }
+    let mut value = mantissa
+    if exponent > 0 {
+        for step in 0..exponent.min(400) { value = value * 10.0 }
+    } else {
+        for step in 0..(-exponent).min(400) { value = value / 10.0 }
+    }
+    if negative { return -value }
+    return value
+}
+
+# "true" or "false" exactly.
+func parse_bool_or(text: str, fallback: bool) -> bool {
+    if text == "true" { return true }
+    if text == "false" { return false }
+    return fallback
+}

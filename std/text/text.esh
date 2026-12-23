@@ -1,7 +1,9 @@
 package std.text
 
-# ASCII byte classification for lexers, parsers, and protocol code.
-# Works in hosted and freestanding builds; no allocation.
+# Text handling. This file: ASCII byte classification for lexers, parsers,
+# and protocol code (no allocation). Also in this package: String (owned,
+# growable), search.esh (find, replace, split), parse.esh (numbers), and
+# utf8.esh (code points). Works in hosted and freestanding builds.
 
 func is_digit(byte: i64) -> bool { return byte >= 48 && byte <= 57 }
 func is_upper(byte: i64) -> bool { return byte >= 65 && byte <= 90 }

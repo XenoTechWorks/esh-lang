@@ -9,6 +9,19 @@
 - `esh` with no command shows a welcome guide
 - `install.sh` adds `esh` to PATH for Bash, Zsh, Fish and POSIX shells
 
+**Language**
+- `return name` moves an owned local out of a function, including inside
+  control flow
+- `str.as_ptr()` and, inside `unsafe`, `Ptr<u8>.as_str()`
+
+**Standard library**
+- `std.text.String`: owned growable UTF-8 string with number formatting
+  (decimal, hex, binary, fixed-point floats), editing, search, replace,
+  trim, padding, splitting into fields and lines, and parsing
+- `std.text` `str` helpers: `find`, `rfind`, `count`, `replace`, `substring`,
+  `field`, `word`, `line`, `parse_i64_or`, `parse_f64_or`, `parse_hex_or`,
+  UTF-8 decoding and validation
+
 ## v0.1.0 — first preview release
 
 Experimental and pre-1.0: syntax and behaviour may change.

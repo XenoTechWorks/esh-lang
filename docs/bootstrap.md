@@ -69,7 +69,7 @@ The standard library is ordinary ESH source in `std/`. It is small today:
 | Package | Contents | Builds |
 |---|---|---|
 | `std.math` | `PI`, `TAU`, `E`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `lerp`, `radians` | hosted |
-| `std.text` | ASCII byte classification: `is_digit`, `is_alpha`, `is_space`, `is_hex_digit`, `to_upper`, `digit_value`, ... | all |
+| `std.text` | `String` (owned, growable: push, number formatting, find, replace, trim, split, parse); `str` helpers: `find`, `replace`, `field`, `line`, `parse_i64_or`, `parse_f64_or`, UTF-8 `decode_char`/`char_count`; ASCII classification `is_digit`, `is_space`, ... | all (String needs heap hooks when freestanding) |
 | `std.mem` | `copy`, `fill`, `zero`, `equal` over `Ptr<u8>` | all |
 | `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
 | `std.io` | `write_out`, `write_err`, `eprint` | hosted |
@@ -243,7 +243,9 @@ garbage collector and none is planned.
 **Automatic.** `List<T>` and `Box<T>` free their storage when their owner
 leaves scope, on every path including `return`, `break`, and `continue`.
 They cannot be copied: `move value` transfers ownership, and the old binding
-is unusable afterwards. Passing an owned value to a function moves it.
+is unusable afterwards. Passing an owned value to a function moves it, and
+`return value` moves an owned local out of its function (also inside `if`
+and loops).
 
 ```esh
 let mut count = Box(10)        # one heap value, freed automatically
@@ -374,6 +376,20 @@ surrogates are rejected. `len()` is the byte length; `text[i]` / `byte_at(i)`
 return a byte as `i64` (checked); `slice_eq`, `starts_with`, `ends_with`, and
 `contains` never allocate.
 
+`text.as_ptr()` gives the bytes as a `Ptr<u8>`. Inside `unsafe`,
+`pointer.as_str()` turns a NUL-terminated `Ptr<u8>` back into a `str` view
+that is only valid while the bytes are. `std.text.String` is built on these:
+
+```esh
+import std.text.*
+
+let mut line = String.from("total: ")
+line.push_f64(19.5, 2)
+print(line.as_str())                      # total: 19.50
+let name = field("ada,36,london", ",", 0) # String "ada"
+print(parse_i64_or("36", 0) + 1)          # 37
+```
+
 ## Compiler structure
 
 `bootstrap/esh.py` contains the lexer, parser, package loader, semantic
@@ -389,8 +405,7 @@ the first error, and `isize`/`usize` literal ranges assume a 64-bit target.
 
 Generic interfaces and generic methods, closures, owned dynamic objects
 (`Box<Interface>`), an `Option`/`Result` type (generic enums with payloads),
-`mut` interface methods, `defer`, `unsafe func`, slices, an owned growable
-string type, collections of owning values, a full borrow checker with
+`mut` interface methods, `defer`, `unsafe func`, slices, collections of owning values, a full borrow checker with
 lifetimes, allocation effects (`!alloc`), threads/atomics, file writing and
 process I/O beyond `std.io`, formatter, LSP, and a package manager.
 

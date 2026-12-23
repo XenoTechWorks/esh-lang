@@ -58,6 +58,10 @@ class FrontendTests(unittest.TestCase):
             ('func free() {} func main() {}', 'reserved function'),
             ('struct Ptr { x: i64 } func main() {}', 'reserved struct'),
             ('func main() { print("bad\\q") }', 'invalid string escape'),
+            ('func main() { let p = "x".as_ptr(); print(p.as_str()) }', 'requires an unsafe block'),
+            ('func main() { unsafe { let p = alloc<i64>(1); print(p.as_str()) } }', 'no method'),
+            ('func f() -> List<i64> { let l = List<i64>(); let m = move l; return l } func main() {}',
+             'already moved'),
             # Object-oriented rules.
             ('struct A { priv x: i64 } func main() { let a = A(x: 1) }', 'private fields'),
             ('struct A { x: i64; priv func f() -> i64 { return 1 } } func main() { let a = A(x: 1); print(a.f()) }', 'is private'),

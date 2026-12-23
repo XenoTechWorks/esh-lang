@@ -1,0 +1,600 @@
+package std.text
+
+# An owned, growable UTF-8 string. Works in hosted and freestanding builds
+# (freestanding needs the heap hooks). Memory is released by drop().
+#
+#     let mut s = String.from("count: ")
+#     s.push_i64(42)
+#     print(s.as_str())          # count: 42
+#
+# Byte indexes are used throughout, like `str`. Bytes are `i64` values in
+# 0..255, matching `str.byte_at`. `as_str()` returns a view that is valid
+# until the string is next changed or dropped; copy it with `String.from`
+# if you need to keep it.
+struct String {
+    priv data: Ptr<u8>
+    priv length: i64
+    priv capacity: i64
+
+    # ----- construction ----------------------------------------------------
+
+    static func new() -> String {
+        return String.with_capacity(15)
+    }
+
+    static func with_capacity(capacity: i64) -> String {
+        if capacity < 0 { panic("String capacity cannot be negative") }
+        unsafe {
+            return String(data: alloc<u8>(capacity + 1), length: 0, capacity: capacity)
+        }
+    }
+
+    static func from(text: str) -> String {
+        let mut result = String.with_capacity(text.len())
+        result.push(text)
+        return result
+    }
+
+    static func from_i64(value: i64) -> String {
+        let mut result = String.with_capacity(20)
+        result.push_i64(value)
+        return result
+    }
+
+    static func from_u64(value: u64) -> String {
+        let mut result = String.with_capacity(20)
+        result.push_u64(value)
+        return result
+    }
+
+    static func from_f64(value: f64, places: i64) -> String {
+        let mut result = String.new()
+        result.push_f64(value, places)
+        return result
+    }
+
+    static func from_bool(value: bool) -> String {
+        if value { return String.from("true") }
+        return String.from("false")
+    }
+
+    # A string holding the single byte `byte`.
+    static func from_byte(byte: i64) -> String {
+        let mut result = String.with_capacity(1)
+        result.push_byte(byte)
+        return result
+    }
+
+    # A string holding the Unicode scalar `code_point`, encoded as UTF-8.
+    static func from_char(code_point: i64) -> String {
+        let mut result = String.with_capacity(4)
+        result.push_char(code_point)
+        return result
+    }
+
+    # `text` repeated `count` times.
+    static func repeat(text: str, count: i64) -> String {
+        if count < 0 { panic("repeat count cannot be negative") }
+        let mut result = String.with_capacity(text.len() * count)
+        for index in 0..count { result.push(text) }
+        return result
+    }
+
+    # Bytes from a list of byte values, for example from File.read_bytes.
+    static func from_bytes(bytes: &List<i64>) -> String {
+        let mut result = String.with_capacity(bytes.len())
+        for index in 0..bytes.len() { result.push_byte(bytes.get(index)) }
+        return result
+    }
+
+    mut func drop() {
+        unsafe { free(self.data) }
+    }
+
+    # ----- size and access -------------------------------------------------
+
+    func len() -> i64 { return self.length }
+    func capacity() -> i64 { return self.capacity }
+    func is_empty() -> bool { return self.length == 0 }
+
+    # A borrowed `str` view of the contents. Valid until the next change.
+    func as_str() -> str {
+        unsafe { return self.data.as_str() }
+    }
+
+    # The byte at `index` (checked).
+    func byte_at(index: i64) -> i64 {
+        self.check_index(index)
+        unsafe { return self.data[index].to_i64() }
+    }
+
+    # The first and last bytes, or -1 when empty.
+    func first_byte() -> i64 {
+        if self.length == 0 { return -1 }
+        return self.byte_at(0)
+    }
+
+    func last_byte() -> i64 {
+        if self.length == 0 { return -1 }
+        return self.byte_at(self.length - 1)
+    }
+
+    # A new string holding a copy of the contents.
+    func copy() -> String {
+        return String.from(self.as_str())
+    }
+
+    # The contents as a list of byte values.
+    func to_bytes() -> List<i64> {
+        let mut bytes = List<i64>()
+        for index in 0..self.length { bytes.add(self.byte_at(index)) }
+        return bytes
+    }
+
+    func hash() -> u64 {
+        return self.as_str().hash()
+    }
+
+    # ----- growing ---------------------------------------------------------
+
+    # Make room for at least `extra` more bytes without reallocating.
+    mut func reserve(extra: i64) {
+        if extra < 0 { panic("reserve amount cannot be negative") }
+        let needed = self.length + extra
+        if needed <= self.capacity { return }
+        let mut grown = self.capacity * 2
+        if grown < needed { grown = needed }
+        if grown < 15 { grown = 15 }
+        unsafe {
+            self.data = realloc(self.data, grown + 1)
+        }
+        self.capacity = grown
+    }
+
+    # Release unused capacity.
+    mut func shrink_to_fit() {
+        if self.capacity == self.length { return }
+        unsafe {
+            self.data = realloc(self.data, self.length + 1)
+        }
+        self.capacity = self.length
+    }
+
+    mut func push(text: str) {
+        let count = text.len()
+        self.reserve(count)
+        unsafe {
+            let source = text.as_ptr()
+            for index in 0..count {
+                self.data[self.length + index] = source[index]
+            }
+        }
+        self.length = self.length + count
+        self.terminate()
+    }
+
+    mut func push_string(other: &String) {
+        self.push(other.as_str())
+    }
+
+    # Append a single byte (0..255). Zero is rejected: strings are
+    # NUL-terminated, like `str` literals.
+    mut func push_byte(byte: i64) {
+        if byte <= 0 || byte > 255 { panic("push_byte expects a byte in 1..255") }
+        self.reserve(1)
+        unsafe { self.data[self.length] = byte.to_u8() }
+        self.length = self.length + 1
+        self.terminate()
+    }
+
+    # Append a Unicode scalar value encoded as UTF-8.
+    mut func push_char(code_point: i64) {
+        if code_point <= 0 || code_point > 0x10FFFF || (code_point >= 0xD800 && code_point <= 0xDFFF) {
+            panic("push_char expects a Unicode scalar value (not NUL or a surrogate)")
+        }
+        if code_point < 0x80 {
+            self.push_byte(code_point)
+        } else if code_point < 0x800 {
+            self.push_byte(0xC0 | (code_point >> 6))
+            self.push_byte(0x80 | (code_point & 0x3F))
+        } else if code_point < 0x10000 {
+            self.push_byte(0xE0 | (code_point >> 12))
+            self.push_byte(0x80 | ((code_point >> 6) & 0x3F))
+            self.push_byte(0x80 | (code_point & 0x3F))
+        } else {
+            self.push_byte(0xF0 | (code_point >> 18))
+            self.push_byte(0x80 | ((code_point >> 12) & 0x3F))
+            self.push_byte(0x80 | ((code_point >> 6) & 0x3F))
+            self.push_byte(0x80 | (code_point & 0x3F))
+        }
+    }
+
+    # Append `byte` `count` times.
+    mut func push_repeated(byte: i64, count: i64) {
+        self.reserve(count)
+        for index in 0..count { self.push_byte(byte) }
+    }
+
+    mut func push_line(text: str) {
+        self.push(text)
+        self.push_byte(10)
+    }
+
+    mut func push_bool(value: bool) {
+        if value { self.push("true") } else { self.push("false") }
+    }
+
+    mut func push_i64(value: i64) {
+        if value < 0 {
+            self.push_byte(45)
+            # Negate in u64 so i64 minimum does not overflow.
+            self.push_u64((~value.as_u64()).wrapping_add(1))
+            return
+        }
+        self.push_u64(value.as_u64())
+    }
+
+    mut func push_u64(value: u64) {
+        self.push_radix(value, 10, 1, false)
+    }
+
+    # Lowercase hexadecimal without a prefix, at least `min_digits` digits.
+    mut func push_hex(value: u64, min_digits: i64) {
+        self.push_radix(value, 16, min_digits, false)
+    }
+
+    mut func push_hex_upper(value: u64, min_digits: i64) {
+        self.push_radix(value, 16, min_digits, true)
+    }
+
+    mut func push_binary(value: u64, min_digits: i64) {
+        self.push_radix(value, 2, min_digits, false)
+    }
+
+    mut func push_octal(value: u64, min_digits: i64) {
+        self.push_radix(value, 8, min_digits, false)
+    }
+
+    # `value` in base `radix` (2..36), zero-padded to `min_digits`.
+    mut func push_radix(value: u64, radix: u64, min_digits: i64, upper: bool) {
+        if radix < 2 || radix > 36 { panic("radix must be between 2 and 36") }
+        let mut digits: [u8; 64] = [0; 64]
+        let mut count: i64 = 0
+        let mut rest = value
+        while rest != 0 || count == 0 {
+            let digit = (rest % radix).to_i64()
+            if digit < 10 {
+                digits[count] = (48 + digit).to_u8()
+            } else if upper {
+                digits[count] = (55 + digit).to_u8()
+            } else {
+                digits[count] = (87 + digit).to_u8()
+            }
+            rest = rest / radix
+            count = count + 1
+        }
+        let mut pad = min_digits - count
+        while pad > 0 {
+            self.push_byte(48)
+            pad = pad - 1
+        }
+        let mut index = count - 1
+        while index >= 0 {
+            self.push_byte(digits[index].to_i64())
+            index = index - 1
+        }
+    }
+
+    # Fixed-point decimal with `places` digits after the point (0..17),
+    # rounded half away from zero. Writes nan, inf, and -inf as such.
+    mut func push_f64(value: f64, places: i64) {
+        if places < 0 || places > 17 { panic("push_f64 places must be between 0 and 17") }
+        if value != value {
+            self.push("nan")
+            return
+        }
+        let mut magnitude = value
+        if value < 0.0 {
+            self.push_byte(45)
+            magnitude = -value
+        }
+        if magnitude > 1.7976931348623157e308 {
+            self.push("inf")
+            return
+        }
+        let mut scale: f64 = 1.0
+        for index in 0..places { scale = scale * 10.0 }
+        let scaled = magnitude * scale + 0.5
+        if scaled < 9.0e18 {
+            let whole = scaled.to_u64()
+            let divisor = scale.to_u64()
+            self.push_u64(whole / divisor)
+            if places > 0 {
+                self.push_byte(46)
+                self.push_radix(whole % divisor, 10, places, false)
+            }
+            return
+        }
+        # Too large for exact integer formatting: emit the integer digits
+        # from the float itself, then zeros for the fraction.
+        let mut digits = String.new()
+        let mut rest = magnitude
+        while rest >= 1.0 {
+            let tenth = rest / 10.0
+            let truncated = tenth - fraction_of(tenth)
+            let digit = (rest - truncated * 10.0 + 0.5).to_i64().clamp(0, 9)
+            digits.push_byte(48 + digit)
+            rest = truncated
+        }
+        digits.reverse()
+        self.push_string(&digits)
+        if places > 0 {
+            self.push_byte(46)
+            self.push_repeated(48, places)
+        }
+    }
+
+    # ----- changing --------------------------------------------------------
+
+    mut func clear() {
+        self.length = 0
+        self.terminate()
+    }
+
+    # Keep only the first `length` bytes.
+    mut func truncate(length: i64) {
+        if length < 0 { panic("truncate length cannot be negative") }
+        if length >= self.length { return }
+        self.length = length
+        self.terminate()
+    }
+
+    # Remove and return the last byte, or -1 when empty.
+    mut func pop_byte() -> i64 {
+        if self.length == 0 { return -1 }
+        let byte = self.byte_at(self.length - 1)
+        self.length = self.length - 1
+        self.terminate()
+        return byte
+    }
+
+    mut func set_byte(index: i64, byte: i64) {
+        self.check_index(index)
+        if byte <= 0 || byte > 255 { panic("set_byte expects a byte in 1..255") }
+        unsafe { self.data[index] = byte.to_u8() }
+    }
+
+    # Insert `text` before byte `index` (0..len).
+    mut func insert(index: i64, text: str) {
+        if index < 0 || index > self.length { panic("String insert index out of range") }
+        let count = text.len()
+        if count == 0 { return }
+        self.reserve(count)
+        unsafe {
+            let mut from = self.length - 1
+            while from >= index {
+                self.data[from + count] = self.data[from]
+                from = from - 1
+            }
+            let source = text.as_ptr()
+            for offset in 0..count { self.data[index + offset] = source[offset] }
+        }
+        self.length = self.length + count
+        self.terminate()
+    }
+
+    # Remove bytes in start..end.
+    mut func remove_range(start: i64, end: i64) {
+        self.check_range(start, end)
+        let count = end - start
+        if count == 0 { return }
+        unsafe {
+            for index in end..self.length {
+                self.data[index - count] = self.data[index]
+            }
+        }
+        self.length = self.length - count
+        self.terminate()
+    }
+
+    # Reverse the bytes in place (not code points).
+    mut func reverse() {
+        let mut low: i64 = 0
+        let mut high = self.length - 1
+        unsafe {
+            while low < high {
+                let byte = self.data[low]
+                self.data[low] = self.data[high]
+                self.data[high] = byte
+                low = low + 1
+                high = high - 1
+            }
+        }
+    }
+
+    mut func make_upper() {
+        unsafe {
+            for index in 0..self.length {
+                self.data[index] = to_upper(self.data[index].to_i64()).to_u8()
+            }
+        }
+    }
+
+    mut func make_lower() {
+        unsafe {
+            for index in 0..self.length {
+                self.data[index] = to_lower(self.data[index].to_i64()).to_u8()
+            }
+        }
+    }
+
+    # ----- comparing and searching -----------------------------------------
+
+    func equals(other: &String) -> bool {
+        return self.equals_str(other.as_str())
+    }
+
+    func equals_str(text: str) -> bool {
+        return self.as_str() == text
+    }
+
+    # ASCII case-insensitive equality.
+    func equals_ignore_case(text: str) -> bool {
+        if text.len() != self.length { return false }
+        for index in 0..self.length {
+            if to_lower(self.byte_at(index)) != to_lower(text.byte_at(index)) { return false }
+        }
+        return true
+    }
+
+    # Byte-wise ordering: negative, zero, or positive.
+    func compare(text: str) -> i64 {
+        return compare(self.as_str(), text)
+    }
+
+    func starts_with(prefix: str) -> bool { return self.as_str().starts_with(prefix) }
+    func ends_with(suffix: str) -> bool { return self.as_str().ends_with(suffix) }
+    func contains(needle: str) -> bool { return self.as_str().contains(needle) }
+
+    func find(needle: str) -> i64 { return find_from(self.as_str(), needle, 0) }
+    func find_from(needle: str, start: i64) -> i64 { return find_from(self.as_str(), needle, start) }
+    func rfind(needle: str) -> i64 { return rfind(self.as_str(), needle) }
+    func find_byte(byte: i64) -> i64 { return find_byte(self.as_str(), byte, 0) }
+    func count(needle: str) -> i64 { return count(self.as_str(), needle) }
+
+    # ----- new strings from this one ---------------------------------------
+
+    # Bytes in start..end as a new string.
+    func slice(start: i64, end: i64) -> String {
+        self.check_range(start, end)
+        let mut result = String.with_capacity(end - start)
+        for index in start..end { result.push_byte(self.byte_at(index)) }
+        return result
+    }
+
+    # Everything from `start` to the end.
+    func slice_from(start: i64) -> String {
+        return self.slice(start, self.length)
+    }
+
+    func to_upper() -> String {
+        let mut result = self.copy()
+        result.make_upper()
+        return result
+    }
+
+    func to_lower() -> String {
+        let mut result = self.copy()
+        result.make_lower()
+        return result
+    }
+
+    func trim() -> String {
+        let start = self.trim_start_index()
+        let end = self.trim_end_index()
+        if start >= end { return String.new() }
+        return self.slice(start, end)
+    }
+
+    func trim_start() -> String {
+        return self.slice(self.trim_start_index(), self.length)
+    }
+
+    func trim_end() -> String {
+        return self.slice(0, self.trim_end_index())
+    }
+
+    # Every occurrence of `from` replaced by `to`. `from` must not be empty.
+    func replace(from: str, to: str) -> String {
+        return replace(self.as_str(), from, to)
+    }
+
+    # Padded with `byte` on the left to at least `width` bytes.
+    func pad_left(width: i64, byte: i64) -> String {
+        let mut result = String.with_capacity(width.max(self.length))
+        result.push_repeated(byte, width - self.length)
+        result.push(self.as_str())
+        return result
+    }
+
+    func pad_right(width: i64, byte: i64) -> String {
+        let mut result = self.copy()
+        result.push_repeated(byte, width - self.length)
+        return result
+    }
+
+    # Centered in `width` bytes; extra padding goes on the right.
+    func center(width: i64, byte: i64) -> String {
+        let total = (width - self.length).max(0)
+        let mut result = String.with_capacity(self.length + total)
+        result.push_repeated(byte, total / 2)
+        result.push(self.as_str())
+        result.push_repeated(byte, total - total / 2)
+        return result
+    }
+
+    # ----- splitting -------------------------------------------------------
+
+    # Number of pieces when split on `separator` (always at least 1).
+    func field_count(separator: str) -> i64 {
+        return field_count(self.as_str(), separator)
+    }
+
+    # Piece `index` when split on `separator`, or an empty string.
+    func field(separator: str, index: i64) -> String {
+        return field(self.as_str(), separator, index)
+    }
+
+    # Number of lines; a trailing newline does not start a new line.
+    func line_count() -> i64 {
+        return line_count(self.as_str())
+    }
+
+    # Line `index` without its line ending ("\n" or "\r\n").
+    func line(index: i64) -> String {
+        return line(self.as_str(), index)
+    }
+
+    # ----- parsing ---------------------------------------------------------
+
+    func is_integer() -> bool { return is_integer(self.as_str()) }
+    func parse_i64_or(fallback: i64) -> i64 { return parse_i64_or(self.as_str(), fallback) }
+    func parse_f64_or(fallback: f64) -> f64 { return parse_f64_or(self.as_str(), fallback) }
+
+    # ----- Unicode ---------------------------------------------------------
+
+    func is_valid_utf8() -> bool { return is_valid_utf8(self.as_str()) }
+    func char_count() -> i64 { return char_count(self.as_str()) }
+
+    # ----- internals -------------------------------------------------------
+
+    priv mut func terminate() {
+        unsafe { self.data[self.length] = 0 }
+    }
+
+    priv func check_index(index: i64) {
+        if index < 0 || index >= self.length { panic("String index out of range") }
+    }
+
+    priv func check_range(start: i64, end: i64) {
+        if start < 0 || end > self.length || start > end { panic("String range out of bounds") }
+    }
+
+    priv func trim_start_index() -> i64 {
+        let mut start: i64 = 0
+        while start < self.length && is_space(self.byte_at(start)) { start = start + 1 }
+        return start
+    }
+
+    priv func trim_end_index() -> i64 {
+        let mut end = self.length
+        while end > 0 && is_space(self.byte_at(end - 1)) { end = end - 1 }
+        return end
+    }
+}
+
+# Fractional part of a non-negative float without libm.
+func fraction_of(value: f64) -> f64 {
+    if value < 9.0e18 { return value - value.to_u64().to_f64() }
+    return 0.0
+}

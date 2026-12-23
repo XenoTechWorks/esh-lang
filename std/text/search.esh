@@ -1,0 +1,235 @@
+package std.text
+
+# Searching, comparing, and splitting `str` values. Indexes are bytes.
+# Functions that build text return an owned String.
+
+# Byte-wise ordering of two strings: negative, zero, or positive.
+func compare(first: str, second: str) -> i64 {
+    let first_length = first.len()
+    let second_length = second.len()
+    let shared = first_length.min(second_length)
+    for index in 0..shared {
+        let difference = first.byte_at(index) - second.byte_at(index)
+        if difference != 0 { return difference }
+    }
+    return first_length - second_length
+}
+
+# First index of `needle` at or after `start`, or -1. An empty needle
+# matches at `start`.
+func find_from(text: str, needle: str, start: i64) -> i64 {
+    let length = text.len()
+    let needle_length = needle.len()
+    if start < 0 || start > length { return -1 }
+    let mut index = start
+    while index + needle_length <= length {
+        if text.slice_eq(index, needle_length, needle) { return index }
+        index = index + 1
+    }
+    return -1
+}
+
+func find(text: str, needle: str) -> i64 {
+    return find_from(text, needle, 0)
+}
+
+# Last index of `needle`, or -1.
+func rfind(text: str, needle: str) -> i64 {
+    let mut index = text.len() - needle.len()
+    while index >= 0 {
+        if text.slice_eq(index, needle.len(), needle) { return index }
+        index = index - 1
+    }
+    return -1
+}
+
+# First index of `byte` at or after `start`, or -1.
+func find_byte(text: str, byte: i64, start: i64) -> i64 {
+    let length = text.len()
+    let mut index = start.max(0)
+    while index < length {
+        if text.byte_at(index) == byte { return index }
+        index = index + 1
+    }
+    return -1
+}
+
+# First index at or after `start` whose byte is in `bytes`, or -1.
+func find_any(text: str, bytes: str, start: i64) -> i64 {
+    let length = text.len()
+    let mut index = start.max(0)
+    while index < length {
+        if find_byte(bytes, text.byte_at(index), 0) >= 0 { return index }
+        index = index + 1
+    }
+    return -1
+}
+
+# Non-overlapping occurrences of `needle`. An empty needle counts 0.
+func count(text: str, needle: str) -> i64 {
+    let needle_length = needle.len()
+    if needle_length == 0 { return 0 }
+    let mut total: i64 = 0
+    let mut index = find_from(text, needle, 0)
+    while index >= 0 {
+        total = total + 1
+        index = find_from(text, needle, index + needle_length)
+    }
+    return total
+}
+
+# Occurrences of a single byte.
+func count_byte(text: str, byte: i64) -> i64 {
+    let mut total: i64 = 0
+    for index in 0..text.len() {
+        if text.byte_at(index) == byte { total = total + 1 }
+    }
+    return total
+}
+
+# Bytes in start..end of `text` as an owned String.
+func substring(text: str, start: i64, end: i64) -> String {
+    if start < 0 || end > text.len() || start > end { panic("substring range out of bounds") }
+    let mut result = String.with_capacity(end - start)
+    for index in start..end { result.push_byte(text.byte_at(index)) }
+    return result
+}
+
+# Every occurrence of `from` replaced by `to`.
+func replace(text: str, from: str, to: str) -> String {
+    let from_length = from.len()
+    if from_length == 0 { panic("replace pattern cannot be empty") }
+    let mut result = String.with_capacity(text.len())
+    let mut start: i64 = 0
+    let mut index = find_from(text, from, 0)
+    while index >= 0 {
+        for position in start..index { result.push_byte(text.byte_at(position)) }
+        result.push(to)
+        start = index + from_length
+        index = find_from(text, from, start)
+    }
+    for position in start..text.len() { result.push_byte(text.byte_at(position)) }
+    return result
+}
+
+# Only the first occurrence of `from` replaced by `to`.
+func replace_first(text: str, from: str, to: str) -> String {
+    let index = find(text, from)
+    if index < 0 { return String.from(text) }
+    let mut result = substring(text, 0, index)
+    result.push(to)
+    let rest = substring(text, index + from.len(), text.len())
+    result.push_string(&rest)
+    return result
+}
+
+# Copies of `text` with ASCII letters changed case.
+func upper(text: str) -> String {
+    let mut result = String.from(text)
+    result.make_upper()
+    return result
+}
+
+func lower(text: str) -> String {
+    let mut result = String.from(text)
+    result.make_lower()
+    return result
+}
+
+# `text` without leading and trailing ASCII whitespace.
+func trim(text: str) -> String {
+    let mut start: i64 = 0
+    let mut end = text.len()
+    while start < end && is_space(text.byte_at(start)) { start = start + 1 }
+    while end > start && is_space(text.byte_at(end - 1)) { end = end - 1 }
+    return substring(text, start, end)
+}
+
+# `text` with `prefix` removed when present.
+func strip_prefix(text: str, prefix: str) -> String {
+    if text.starts_with(prefix) { return substring(text, prefix.len(), text.len()) }
+    return String.from(text)
+}
+
+func strip_suffix(text: str, suffix: str) -> String {
+    if text.ends_with(suffix) { return substring(text, 0, text.len() - suffix.len()) }
+    return String.from(text)
+}
+
+# ----- splitting ------------------------------------------------------------
+# Strings split into numbered fields: `field_count("a,b,c", ",")` is 3 and
+# `field("a,b,c", ",", 1)` is "b". Empty fields are kept.
+
+func field_count(text: str, separator: str) -> i64 {
+    if separator.len() == 0 { panic("separator cannot be empty") }
+    return count(text, separator) + 1
+}
+
+# Byte index where field `index` starts, or -1 when there is no such field.
+func field_start(text: str, separator: str, index: i64) -> i64 {
+    if separator.len() == 0 { panic("separator cannot be empty") }
+    if index < 0 { return -1 }
+    let mut start: i64 = 0
+    for skipped in 0..index {
+        let next = find_from(text, separator, start)
+        if next < 0 { return -1 }
+        start = next + separator.len()
+    }
+    return start
+}
+
+func field(text: str, separator: str, index: i64) -> String {
+    let start = field_start(text, separator, index)
+    if start < 0 { return String.new() }
+    let mut end = find_from(text, separator, start)
+    if end < 0 { end = text.len() }
+    return substring(text, start, end)
+}
+
+# Fields separated by runs of ASCII whitespace; leading and trailing
+# whitespace is ignored, so "  a  b " has 2 words.
+func word_count(text: str) -> i64 {
+    let mut total: i64 = 0
+    let mut inside = false
+    for index in 0..text.len() {
+        let space = is_space(text.byte_at(index))
+        if !space && !inside { total = total + 1 }
+        inside = !space
+    }
+    return total
+}
+
+func word(text: str, index: i64) -> String {
+    let length = text.len()
+    let mut seen: i64 = -1
+    let mut position: i64 = 0
+    while position < length {
+        while position < length && is_space(text.byte_at(position)) { position = position + 1 }
+        if position >= length { return String.new() }
+        let start = position
+        while position < length && !is_space(text.byte_at(position)) { position = position + 1 }
+        seen = seen + 1
+        if seen == index { return substring(text, start, position) }
+    }
+    return String.new()
+}
+
+# Lines end at "\n"; a final line without "\n" still counts, and a trailing
+# "\n" does not start another line. "" has 0 lines.
+func line_count(text: str) -> i64 {
+    let length = text.len()
+    if length == 0 { return 0 }
+    let mut total = count_byte(text, 10)
+    if text.byte_at(length - 1) != 10 { total = total + 1 }
+    return total
+}
+
+# Line `index` without "\n" or "\r\n", or an empty string.
+func line(text: str, index: i64) -> String {
+    if index < 0 || index >= line_count(text) { return String.new() }
+    let start = field_start(text, "\n", index)
+    let mut end = find_byte(text, 10, start)
+    if end < 0 { end = text.len() }
+    if end > start && text.byte_at(end - 1) == 13 { end = end - 1 }
+    return substring(text, start, end)
+}

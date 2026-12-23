@@ -2086,9 +2086,15 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             inner = self.inner_type(typ)
             counts = {'is_null': 0, 'address': 0, 'get': 1, 'set': 2, 'offset': 1,
                       'read_volatile': 1, 'write_volatile': 2}
+            if inner == 'u8':
+                counts['as_str'] = 0
             if name not in counts:
                 raise CompileError(token, f'type {typ} has no method {name!r}')
             arity(counts[name])
+            if name == 'as_str':
+                # A borrowed view: the bytes must stay alive and NUL-terminated.
+                self.require_unsafe(token, 'pointer as_str')
+                return 'str', f'((const char *)(esh_ptr_check({code}), {code}))'
             if name == 'is_null':
                 return 'bool', f'({code} == NULL)'
             if name == 'address':
@@ -2171,6 +2177,15 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             return self.string_method(token, code, arguments)
         raise CompileError(token, f'type {typ} has no method {name!r}')
 
+    def returned_local(self, value):
+        """(type, C name) when `value` is a plain owned local, else None."""
+        if value.kind != 'name' or self.lookup_local(value.token.text) is None:
+            return None
+        typ, _, cname = self.variable(value.token)
+        if not self.is_owned(typ) or cname == '(*esh_self)':
+            return None
+        return typ, cname
+
     def check_private(self, token, struct, info):
         if info.decl.private and self.current_struct != struct:
             raise CompileError(token, f'method {token.text!r} of {struct} is private')
@@ -2212,7 +2227,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
 
     def string_method(self, token, code, arguments):
         name = token.text
-        counts = {'len': 0, 'byte_at': 1, 'slice_eq': 3, 'starts_with': 1, 'ends_with': 1, 'contains': 1}
+        counts = {'len': 0, 'byte_at': 1, 'slice_eq': 3, 'starts_with': 1, 'ends_with': 1, 'contains': 1,
+                  'as_ptr': 0}
         if name not in counts:
             raise CompileError(token, f'type str has no method {name!r}')
         if len(arguments) != counts[name]:
@@ -2220,6 +2236,8 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
             raise CompileError(token, f'{name} expects {counts[name]} argument{plural}, found {len(arguments)}')
         if name == 'len':
             return 'i64', f'esh_str_len({code})'
+        if name == 'as_ptr':
+            return 'Ptr<u8>', f'((uint8_t *)({code}))'
         if name == 'byte_at':
             return 'i64', f'esh_str_byte_at({code}, {self.expect(arguments[0], "i64")[1]})'
         if name == 'slice_eq':
@@ -2294,6 +2312,7 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                 lines.append(self.assignment(node))
             elif kind == 'return':
                 value = node.items[0]
+                returned = None
                 if value is None:
                     actual, code = 'void', ''
                 elif result == 'void':
@@ -2301,9 +2320,21 @@ static void esh_list_{suffix}_clear({list_type} *list) {{ list->length = 0; }}
                     if actual == 'void':
                         raise CompileError(token, 'void return must not have a value')
                 else:
-                    actual, code = self.expect(value, result)
+                    returned = self.returned_local(value)
+                    if returned is not None:
+                        # `return name` moves an owned local out: the function ends here,
+                        # so this is safe even inside control flow.
+                        typ, cname = returned
+                        actual, code = typ, self.coerce(value.token, typ, cname, result)
+                    else:
+                        actual, code = self.expect(value, result)
                 self.require(token, actual, result)
-                lines.extend(self.drop_scopes(self.scopes))
+                if value is not None and returned is not None and cname not in self.moved:
+                    self.moved.add(cname)
+                    lines.extend(self.drop_scopes(self.scopes))
+                    self.moved.discard(cname)
+                else:
+                    lines.extend(self.drop_scopes(self.scopes))
                 lines.append(f'return {code};')
                 returns = True
             elif kind in ('break', 'continue'):
