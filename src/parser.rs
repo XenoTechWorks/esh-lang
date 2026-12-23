@@ -722,6 +722,10 @@ impl Parser {
             }
             "[" => {
                 self.newlines();
+                // `[]`: an empty list, typed by where it is used.
+                if self.accept("]").is_some() {
+                    return Ok(Expr::ArrayLiteral(token, Vec::new()));
+                }
                 let first = self.expression(0)?;
                 self.newlines();
                 if self.accept(";").is_some() {

@@ -1,0 +1,965 @@
+package std.compress
+
+import std.hash.*
+
+# Zstandard decompression (RFC 8878): the .zst files the zstd tool writes,
+# at any level, single or multiple frames, with or without checksums.
+#
+#     let bytes = zstd_decompress(&packed) ?? List<i64>()
+#     let safe = zstd_decompress_limit(&packed, 100000000)   # None past 100 MB
+#
+# Skippable frames are ignored. Frames that need a dictionary are not
+# supported and give None, as does any damaged or truncated input.
+
+const ZSTD_MAGIC: i64 = 0xFD2FB528
+const ZSTD_BLOCK_MAX: i64 = 131072
+
+const ZSTD_LL_DEFAULT: [i64; 36] = [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1]
+const ZSTD_ML_DEFAULT: [i64; 53] = [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1]
+const ZSTD_OF_DEFAULT: [i64; 29] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1]
+
+const ZSTD_LL_BASE: [i64; 36] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
+const ZSTD_LL_BITS: [i64; 36] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+const ZSTD_ML_BASE: [i64; 53] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539]
+const ZSTD_ML_BITS: [i64; 53] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+
+func zstd_decompress(data: &List<i64>) -> Option<List<i64>> { return zstd_decompress_limit(data, 1 << 62) }
+
+# As zstd_decompress, but None once the output would pass `limit` bytes
+# (a guard against small inputs that expand enormously).
+func zstd_decompress_limit(data: &List<i64>, limit: i64) -> Option<List<i64>> {
+    if data.len() == 0 { return None }
+    let mut decoder = ZstdDecoder.new(limit)
+    let mut at = 0
+    while at < data.len() {
+        if at + 4 > data.len() { return None }
+        let magic = read_u32_le(data, at)
+        if magic >= 0x184D2A50 && magic <= 0x184D2A5F {
+            if at + 8 > data.len() { return None }
+            at = at + 8 + read_u32_le(data, at + 4)
+            if at > data.len() { return None }
+            continue
+        }
+        if magic != ZSTD_MAGIC { return None }
+        at = decoder.frame(data, at + 4)
+        if at < 0 { return None }
+    }
+    return Some(decoder.output())
+}
+
+# Index of the highest set bit (value > 0).
+func zstd_high_bit(value: i64) -> i64 {
+    let mut bit = 0
+    let mut rest = value
+    while rest > 1 {
+        rest = rest >> 1
+        bit = bit + 1
+    }
+    return bit
+}
+
+# `count` bits (at most 48) of a little-endian bit string held in
+# data[start..end], beginning at bit `position`; bits before the start or
+# past the end read as zero.
+func zstd_bits_at(data: &List<i64>, start: i64, end: i64, position: i64, count: i64) -> i64 {
+    if count <= 0 { return 0 }
+    if position < 0 {
+        if count + position <= 0 { return 0 }
+        return zstd_bits_at(data, start, end, 0, count + position) << (-position)
+    }
+    let first = start + (position >> 3)
+    let shift = position & 7
+    let mut value = 0
+    let bytes = (shift + count + 7) >> 3
+    for k in 0..bytes {
+        let at = first + k
+        if at < end { value = value | (data.get(at) << (8 * k)) }
+    }
+    return (value >> shift) & ((1 << count) - 1)
+}
+
+# A backward bit stream: the encoder writes forward, ending with a 1 bit
+# marker; reading starts just below the marker in the last byte.
+struct ZstdBits {
+    start: i64
+    end: i64
+    left: i64
+
+    static func open(data: &List<i64>, start: i64, end: i64) -> Option<ZstdBits> {
+        if end <= start { return None }
+        let last = data.get(end - 1)
+        if last == 0 { return None }
+        return Some(ZstdBits(start: start, end: end, left: (end - start - 1) * 8 + zstd_high_bit(last)))
+    }
+
+    mut func read(data: &List<i64>, count: i64) -> i64 {
+        if count == 0 { return 0 }
+        self.left = self.left - count
+        return zstd_bits_at(data, self.start, self.end, self.left, count)
+    }
+
+    func peek(data: &List<i64>, count: i64) -> i64 { return zstd_bits_at(data, self.start, self.end, self.left - count, count) }
+
+    mut func skip(count: i64) { self.left = self.left - count }
+}
+
+# An FSE decoding table: per state, the symbol and how to reach the next
+# state (read `bits` bits, add `base`).
+struct ZstdFse {
+    symbols: List<i64>
+    bits: List<i64>
+    base: List<i64>
+    log: i64
+
+    static func empty() -> ZstdFse { return ZstdFse(symbols: List<i64>(), bits: List<i64>(), base: List<i64>(), log: 0) }
+
+    # A table that always gives `symbol` and reads nothing.
+    static func single(symbol: i64) -> ZstdFse {
+        let mut table = ZstdFse.empty()
+        table.symbols.add(symbol)
+        table.bits.add(0)
+        table.base.add(0)
+        return table
+    }
+
+    # From normalized counts (-1 is "less than one").
+    static func build(counts: &List<i64>, log: i64) -> ZstdFse {
+        let size = 1 << log
+        let mut table = ZstdFse.empty()
+        table.log = log
+        for k in 0..size {
+            table.symbols.add(0)
+            table.bits.add(0)
+            table.base.add(0)
+        }
+        let mut next = List<i64>()
+        let mut high = size - 1
+        for s in 0..counts.len() {
+            if counts.get(s) == -1 {
+                table.symbols.set(high, s)
+                high = high - 1
+                next.add(1)
+            } else {
+                next.add(counts.get(s))
+            }
+        }
+        let step = (size >> 1) + (size >> 3) + 3
+        let mut position = 0
+        for s in 0..counts.len() {
+            for k in 0..counts.get(s) {
+                table.symbols.set(position, s)
+                position = (position + step) & (size - 1)
+                while position > high { position = (position + step) & (size - 1) }
+            }
+        }
+        for state in 0..size {
+            let s = table.symbols.get(state)
+            let n = next.get(s)
+            next.set(s, n + 1)
+            let bits = log - zstd_high_bit(n)
+            table.bits.set(state, bits)
+            table.base.set(state, (n << bits) - size)
+        }
+        return table
+    }
+}
+
+# Normalized counts read from a table description.
+struct ZstdCounts {
+    counts: List<i64>
+    log: i64
+    size: i64
+}
+
+# Reads an FSE table description from data[start..end]. None when it is
+# malformed, uses more than `max_log` accuracy or more symbols than
+# max_symbol + 1.
+func zstd_read_counts(data: &List<i64>, start: i64, end: i64, max_symbol: i64, max_log: i64) -> Option<ZstdCounts> {
+    if start >= end { return None }
+    let log = (data.get(start) & 15) + 5
+    if log > max_log { return None }
+    let mut position = 4
+    let mut remaining = (1 << log) + 1
+    let mut threshold = 1 << log
+    let mut bits = log + 1
+    let mut counts = List<i64>()
+    while remaining > 1 {
+        if counts.len() > max_symbol { return None }
+        let max = 2 * threshold - 1 - remaining
+        let low = zstd_bits_at(data, start, end, position, bits - 1)
+        let mut value = 0
+        if low < max {
+            value = low
+            position = position + bits - 1
+        } else {
+            value = zstd_bits_at(data, start, end, position, bits)
+            if value >= threshold { value = value - max }
+            position = position + bits
+        }
+        let count = value - 1
+        if count < 0 { remaining = remaining - 1 } else { remaining = remaining - count }
+        counts.add(count)
+        if count == 0 {
+            while true {
+                let repeat = zstd_bits_at(data, start, end, position, 2)
+                position = position + 2
+                for k in 0..repeat { counts.add(0) }
+                if counts.len() > max_symbol + 1 { return None }
+                if repeat != 3 { break }
+            }
+        }
+        while remaining < threshold && threshold > 1 {
+            bits = bits - 1
+            threshold = threshold >> 1
+        }
+        if position > (end - start) * 8 { return None }
+    }
+    if remaining != 1 || counts.len() > max_symbol + 1 { return None }
+    return Some(ZstdCounts(counts: move counts, log: log, size: (position + 7) >> 3))
+}
+
+# A Huffman decoding table indexed by the next max_bits bits.
+struct ZstdHuffman {
+    symbols: List<i64>
+    lengths: List<i64>
+    max_bits: i64
+    size: i64
+
+    static func empty() -> ZstdHuffman { return ZstdHuffman(symbols: List<i64>(), lengths: List<i64>(), max_bits: 0, size: 0) }
+
+    # Reads a tree description at data[start..end]; `size` is the bytes used.
+    static func read(data: &List<i64>, start: i64, end: i64) -> Option<ZstdHuffman> {
+        if start >= end { return None }
+        let header = data.get(start)
+        let mut weights = List<i64>()
+        let mut used = 0
+        if header >= 128 {
+            let count = header - 127
+            used = 1 + (count + 1) / 2
+            if start + used > end { return None }
+            for i in 0..count {
+                let byte = data.get(start + 1 + i / 2)
+                if i % 2 == 0 { weights.add(byte >> 4) } else { weights.add(byte & 15) }
+            }
+        } else {
+            used = 1 + header
+            if start + used > end || header == 0 { return None }
+            let table_info = zstd_read_counts(data, start + 1, start + used, 255, 6)?
+            let table = ZstdFse.build(&table_info.counts, table_info.log)
+            let mut bits = ZstdBits.open(data, start + 1 + table_info.size, start + used)?
+            let mut one = bits.read(data, table.log)
+            let mut two = bits.read(data, table.log)
+            while true {
+                if weights.len() > 254 { return None }
+                weights.add(table.symbols.get(one))
+                one = table.base.get(one) + bits.read(data, table.bits.get(one))
+                if bits.left < 0 {
+                    weights.add(table.symbols.get(two))
+                    break
+                }
+                weights.add(table.symbols.get(two))
+                two = table.base.get(two) + bits.read(data, table.bits.get(two))
+                if bits.left < 0 {
+                    weights.add(table.symbols.get(one))
+                    break
+                }
+            }
+        }
+        # The last weight is implied: it completes a power of two.
+        let mut total = 0
+        for w in weights {
+            if w > 11 { return None }
+            if w > 0 { total = total + (1 << (w - 1)) }
+        }
+        if total == 0 || weights.len() > 255 { return None }
+        let max_bits = zstd_high_bit(total) + 1
+        if max_bits > 11 { return None }
+        let rest = (1 << max_bits) - total
+        if rest & (rest - 1) != 0 { return None }
+        weights.add(zstd_high_bit(rest) + 1)
+        let mut tree = ZstdHuffman.empty()
+        tree.max_bits = max_bits
+        tree.size = used
+        for w in 1..max_bits + 1 {
+            for s in 0..weights.len() {
+                if weights.get(s) == w {
+                    for k in 0..(1 << (w - 1)) {
+                        tree.symbols.add(s)
+                        tree.lengths.add(max_bits + 1 - w)
+                    }
+                }
+            }
+        }
+        return Some(move tree)
+    }
+}
+
+struct ZstdDecoder {
+    priv out: List<i64>
+    priv limit: i64
+    priv frame_start: i64
+    priv literals: List<i64>
+    priv huffman: ZstdHuffman
+    priv have_huffman: bool
+    priv ll: ZstdFse
+    priv of: ZstdFse
+    priv ml: ZstdFse
+    priv have_tables: bool
+    priv rep1: i64
+    priv rep2: i64
+    priv rep3: i64
+
+    static func new(limit: i64) -> ZstdDecoder {
+        return ZstdDecoder(out: List<i64>(), limit: limit, frame_start: 0, literals: List<i64>(), huffman: ZstdHuffman.empty(),
+                           have_huffman: false, ll: ZstdFse.empty(), of: ZstdFse.empty(), ml: ZstdFse.empty(),
+                           have_tables: false, rep1: 1, rep2: 4, rep3: 8)
+    }
+
+    func output() -> List<i64> { return self.out.copy() }
+
+    # Decodes one frame whose header starts at `at` (after the magic);
+    # the position after it, or -1.
+    mut func frame(data: &List<i64>, at: i64) -> i64 {
+        if at >= data.len() { return -1 }
+        let descriptor = data.get(at)
+        let size_flag = descriptor >> 6
+        let single_segment = (descriptor >> 5) & 1 == 1
+        let has_checksum = (descriptor >> 2) & 1 == 1
+        let dictionary_flag = descriptor & 3
+        if descriptor & 8 != 0 { return -1 }
+        let mut pos = at + 1
+        if !single_segment { pos = pos + 1 }
+        let dictionary_bytes = [0, 1, 2, 4][dictionary_flag]
+        if pos + dictionary_bytes > data.len() { return -1 }
+        let mut dictionary = 0
+        for k in 0..dictionary_bytes { dictionary = dictionary | (data.get(pos + k) << (8 * k)) }
+        if dictionary != 0 { return -1 }
+        pos = pos + dictionary_bytes
+        let mut size_bytes = [0, 2, 4, 8][size_flag]
+        if size_flag == 0 && single_segment { size_bytes = 1 }
+        if pos + size_bytes > data.len() { return -1 }
+        let mut content_size = -1
+        if size_bytes > 0 {
+            content_size = 0
+            for k in 0..size_bytes.min(7) { content_size = content_size | (data.get(pos + k) << (8 * k)) }
+            # Sizes of 2^56 and up can never match.
+            if size_bytes == 8 && data.get(pos + 7) != 0 { content_size = 0x7FFFFFFFFFFFFFFF }
+            if size_bytes == 2 { content_size = content_size + 256 }
+        }
+        pos = pos + size_bytes
+        if content_size > self.limit && content_size != 0x7FFFFFFFFFFFFFFF { return -1 }
+        # Each frame starts fresh.
+        self.frame_start = self.out.len()
+        self.have_huffman = false
+        self.have_tables = false
+        self.rep1 = 1
+        self.rep2 = 4
+        self.rep3 = 8
+        while true {
+            if pos + 3 > data.len() { return -1 }
+            let header = data.get(pos) | (data.get(pos + 1) << 8) | (data.get(pos + 2) << 16)
+            pos = pos + 3
+            let last = header & 1
+            let kind = (header >> 1) & 3
+            let size = header >> 3
+            if kind == 3 { return -1 }
+            if kind == 1 {
+                if pos >= data.len() || !self.room(size) { return -1 }
+                let byte = data.get(pos)
+                for k in 0..size { self.out.add(byte) }
+                pos = pos + 1
+            } else {
+                if pos + size > data.len() || size > ZSTD_BLOCK_MAX { return -1 }
+                if kind == 0 {
+                    if !self.room(size) { return -1 }
+                    for k in pos..pos + size { self.out.add(data.get(k)) }
+                } else if !self.block(data, pos, pos + size) {
+                    return -1
+                }
+                pos = pos + size
+            }
+            if last == 1 { break }
+        }
+        let produced = self.out.len() - self.frame_start
+        if content_size >= 0 && produced != content_size { return -1 }
+        if has_checksum {
+            if pos + 4 > data.len() { return -1 }
+            let mut content = List<i64>()
+            for k in self.frame_start..self.out.len() { content.add(self.out.get(k)) }
+            let expected = (xxh64(&content, 0) & 0xFFFFFFFF).to_i64()
+            if read_u32_le(data, pos) != expected { return -1 }
+            pos = pos + 4
+        }
+        return pos
+    }
+
+    priv func room(count: i64) -> bool { return self.out.len() + count <= self.limit }
+
+    # One compressed block in data[start..end].
+    priv mut func block(data: &List<i64>, start: i64, end: i64) -> bool {
+        let block_start = self.out.len()
+        let pos = self.literals_section(data, start, end)
+        if pos < 0 { return false }
+        if !self.sequences(data, pos, end) { return false }
+        return self.out.len() - block_start <= ZSTD_BLOCK_MAX
+    }
+
+    # Fills self.literals; the position after the section, or -1.
+    priv mut func literals_section(data: &List<i64>, start: i64, end: i64) -> i64 {
+        self.literals.clear()
+        if start >= end { return -1 }
+        let b0 = data.get(start)
+        let kind = b0 & 3
+        let format = (b0 >> 2) & 3
+        if kind <= 1 {
+            let mut header = 1
+            let mut regenerated = b0 >> 3
+            if format == 1 {
+                header = 2
+                if start + 2 > end { return -1 }
+                regenerated = (b0 >> 4) + (data.get(start + 1) << 4)
+            } else if format == 3 {
+                header = 3
+                if start + 3 > end { return -1 }
+                regenerated = (b0 >> 4) + (data.get(start + 1) << 4) + (data.get(start + 2) << 12)
+            }
+            if regenerated > ZSTD_BLOCK_MAX { return -1 }
+            let at = start + header
+            if kind == 0 {
+                if at + regenerated > end { return -1 }
+                for k in at..at + regenerated { self.literals.add(data.get(k)) }
+                return at + regenerated
+            }
+            if at >= end { return -1 }
+            let byte = data.get(at)
+            for k in 0..regenerated { self.literals.add(byte) }
+            return at + 1
+        }
+        let mut header = 3
+        let mut field = 10
+        let mut streams = 4
+        if format == 0 { streams = 1 }
+        if format == 2 {
+            header = 4
+            field = 14
+        } else if format == 3 {
+            header = 5
+            field = 18
+        }
+        if start + header > end { return -1 }
+        let mut value = 0
+        for k in 0..header { value = value | (data.get(start + k) << (8 * k)) }
+        let regenerated = (value >> 4) & ((1 << field) - 1)
+        let compressed = (value >> (4 + field)) & ((1 << field) - 1)
+        if regenerated > ZSTD_BLOCK_MAX { return -1 }
+        let mut at = start + header
+        let section_end = at + compressed
+        if section_end > end { return -1 }
+        if kind == 2 {
+            match ZstdHuffman.read(data, at, section_end) {
+                Some(tree) => {
+                    at = at + tree.size
+                    self.huffman = move tree
+                    self.have_huffman = true
+                }
+                None => { return -1 }
+            }
+        } else if !self.have_huffman {
+            return -1
+        }
+        if streams == 1 {
+            if !self.huffman_stream(data, at, section_end, regenerated) { return -1 }
+            return section_end
+        }
+        if at + 6 > section_end { return -1 }
+        let size1 = data.get(at) | (data.get(at + 1) << 8)
+        let size2 = data.get(at + 2) | (data.get(at + 3) << 8)
+        let size3 = data.get(at + 4) | (data.get(at + 5) << 8)
+        let first = at + 6
+        let size4 = section_end - first - size1 - size2 - size3
+        if size4 < 1 { return -1 }
+        let quarter = (regenerated + 3) / 4
+        let last_count = regenerated - 3 * quarter
+        if last_count < 0 { return -1 }
+        let mut begin = first
+        if !self.huffman_stream(data, begin, begin + size1, quarter) { return -1 }
+        begin = begin + size1
+        if !self.huffman_stream(data, begin, begin + size2, quarter) { return -1 }
+        begin = begin + size2
+        if !self.huffman_stream(data, begin, begin + size3, quarter) { return -1 }
+        begin = begin + size3
+        if !self.huffman_stream(data, begin, section_end, last_count) { return -1 }
+        return section_end
+    }
+
+    # Appends `count` Huffman-coded literals from data[start..end]; the
+    # stream must be used up exactly.
+    priv mut func huffman_stream(data: &List<i64>, start: i64, end: i64, count: i64) -> bool {
+        match ZstdBits.open(data, start, end) {
+            Some(opened) => {
+                let mut bits = opened
+                let max_bits = self.huffman.max_bits
+                for k in 0..count {
+                    let index = bits.peek(data, max_bits)
+                    self.literals.add(self.huffman.symbols.get(index))
+                    bits.skip(self.huffman.lengths.get(index))
+                    if bits.left < 0 { return false }
+                }
+                return bits.left == 0
+            }
+            None => { return false }
+        }
+    }
+
+    # Reads one table (mode 0 predefined, 1 RLE, 2 described, 3 repeat)
+    # for kind 0 literal lengths, 1 offsets, 2 match lengths; the
+    # position after its description, or -1.
+    priv mut func table(data: &List<i64>, at: i64, end: i64, mode: i64, kind: i64) -> i64 {
+        let mut max_symbol = 35
+        let mut max_log = 9
+        if kind == 1 {
+            max_symbol = 31
+            max_log = 8
+        } else if kind == 2 {
+            max_symbol = 52
+        }
+        let mut table = ZstdFse.empty()
+        let mut pos = at
+        if mode == 3 {
+            if !self.have_tables { return -1 }
+            return at
+        } else if mode == 0 {
+            let mut counts = List<i64>()
+            if kind == 0 { for c in ZSTD_LL_DEFAULT { counts.add(c) } }
+            if kind == 1 { for c in ZSTD_OF_DEFAULT { counts.add(c) } }
+            if kind == 2 { for c in ZSTD_ML_DEFAULT { counts.add(c) } }
+            let mut log = 6
+            if kind == 1 { log = 5 }
+            table = ZstdFse.build(&counts, log)
+        } else if mode == 1 {
+            if at >= end || data.get(at) > max_symbol { return -1 }
+            table = ZstdFse.single(data.get(at))
+            pos = at + 1
+        } else {
+            match zstd_read_counts(data, at, end, max_symbol, max_log) {
+                Some(described) => {
+                    table = ZstdFse.build(&described.counts, described.log)
+                    pos = at + described.size
+                }
+                None => { return -1 }
+            }
+        }
+        if kind == 0 {
+            self.ll = move table
+        } else if kind == 1 {
+            self.of = move table
+        } else {
+            self.ml = move table
+        }
+        return pos
+    }
+
+    # The sequences section in data[start..end], executed into the output.
+    priv mut func sequences(data: &List<i64>, start: i64, end: i64) -> bool {
+        if start >= end { return false }
+        let b0 = data.get(start)
+        let mut count = b0
+        let mut pos = start + 1
+        if b0 == 0 {
+            if pos != end || !self.room(self.literals.len()) { return false }
+            self.out.extend(&self.literals)
+            return true
+        }
+        if b0 >= 128 && b0 < 255 {
+            if pos >= end { return false }
+            count = ((b0 - 128) << 8) + data.get(pos)
+            pos = pos + 1
+        } else if b0 == 255 {
+            if pos + 2 > end { return false }
+            count = data.get(pos) + (data.get(pos + 1) << 8) + 0x7F00
+            pos = pos + 2
+        }
+        if pos >= end { return false }
+        let modes = data.get(pos)
+        pos = pos + 1
+        if modes & 3 != 0 { return false }
+        pos = self.table(data, pos, end, modes >> 6, 0)
+        if pos < 0 { return false }
+        pos = self.table(data, pos, end, (modes >> 4) & 3, 1)
+        if pos < 0 { return false }
+        pos = self.table(data, pos, end, (modes >> 2) & 3, 2)
+        if pos < 0 { return false }
+        self.have_tables = true
+        match ZstdBits.open(data, pos, end) {
+            Some(opened) => {
+                let mut bits = opened
+                let mut ll_state = bits.read(data, self.ll.log)
+                let mut of_state = bits.read(data, self.of.log)
+                let mut ml_state = bits.read(data, self.ml.log)
+                let mut literal_at = 0
+                for i in 0..count {
+                    let of_code = self.of.symbols.get(of_state)
+                    let ll_code = self.ll.symbols.get(ll_state)
+                    let ml_code = self.ml.symbols.get(ml_state)
+                    let offset_value = (1 << of_code) + bits.read(data, of_code)
+                    let match_length = ZSTD_ML_BASE[ml_code] + bits.read(data, ZSTD_ML_BITS[ml_code])
+                    let literal_length = ZSTD_LL_BASE[ll_code] + bits.read(data, ZSTD_LL_BITS[ll_code])
+                    if i < count - 1 {
+                        ll_state = self.ll.base.get(ll_state) + bits.read(data, self.ll.bits.get(ll_state))
+                        ml_state = self.ml.base.get(ml_state) + bits.read(data, self.ml.bits.get(ml_state))
+                        of_state = self.of.base.get(of_state) + bits.read(data, self.of.bits.get(of_state))
+                    }
+                    if bits.left < 0 { return false }
+                    let offset = self.offset(offset_value, literal_length)
+                    if literal_at + literal_length > self.literals.len() { return false }
+                    if !self.room(literal_length + match_length) { return false }
+                    for k in literal_at..literal_at + literal_length { self.out.add(self.literals.get(k)) }
+                    literal_at = literal_at + literal_length
+                    if offset <= 0 || offset > self.out.len() - self.frame_start { return false }
+                    let mut from = self.out.len() - offset
+                    for k in 0..match_length {
+                        self.out.add(self.out.get(from))
+                        from = from + 1
+                    }
+                }
+                if bits.left != 0 { return false }
+                let rest = self.literals.len() - literal_at
+                if !self.room(rest) { return false }
+                for k in literal_at..self.literals.len() { self.out.add(self.literals.get(k)) }
+                return true
+            }
+            None => { return false }
+        }
+    }
+
+    # The real offset for an offset value, updating the repeat offsets.
+    priv mut func offset(value: i64, literal_length: i64) -> i64 {
+        if value > 3 {
+            let offset = value - 3
+            self.rep3 = self.rep2
+            self.rep2 = self.rep1
+            self.rep1 = offset
+            return offset
+        }
+        let mut index = value
+        if literal_length == 0 { index = index + 1 }
+        if index == 1 { return self.rep1 }
+        if index == 2 {
+            let offset = self.rep2
+            self.rep2 = self.rep1
+            self.rep1 = offset
+            return offset
+        }
+        # Repeat offset 3, or (index 4) repeat offset 1 minus one.
+        let mut offset = self.rep3
+        if index == 4 { offset = self.rep1 - 1 }
+        self.rep3 = self.rep2
+        self.rep2 = self.rep1
+        self.rep1 = offset
+        return offset
+    }
+}
+
+# ----- compression ------------------------------------------------------------
+
+# A zstd frame (content size and checksum included) that the zstd tool
+# and zstd_decompress read. Greedy LZ matching with the predefined
+# sequence tables and raw literals: fast and simple, though it compresses
+# less than the zstd tool. Runs of one byte become RLE blocks and
+# incompressible blocks are stored.
+func zstd_compress(data: &List<i64>) -> List<i64> {
+    let mut writer = ZstdOut(out: List<i64>())
+    writer.le(ZSTD_MAGIC, 4)
+    let size = data.len()
+    let mut flag = 0
+    let mut field = 1
+    if size >= 256 {
+        flag = 1
+        field = 2
+    }
+    if size >= 65536 + 256 {
+        flag = 2
+        field = 4
+    }
+    if size >= 4294967296 {
+        flag = 3
+        field = 8
+    }
+    # Single segment, content checksum.
+    writer.out.add((flag << 6) | 0x24)
+    let mut stored = size
+    if flag == 1 { stored = size - 256 }
+    for k in 0..field { writer.out.add((stored >> (8 * k)) & 255) }
+    let mut encoder = ZstdEncoder.new()
+    let mut start = 0
+    while true {
+        let end = (start + ZSTD_BLOCK_MAX).min(size)
+        let last = end == size
+        let mut same = end > start
+        for k in start..end {
+            if data.get(k) != data.get(start) {
+                same = false
+                break
+            }
+        }
+        let mut header = 0
+        if last { header = 1 }
+        if same {
+            header = header | (1 << 1) | ((end - start) << 3)
+            writer.le(header, 3)
+            writer.out.add(data.get(start))
+        } else {
+            let block = encoder.block(data, start, end)
+            if block.len() > 0 && block.len() < end - start {
+                writer.le(header | (2 << 1) | (block.len() << 3), 3)
+                writer.out.extend(&block)
+            } else {
+                writer.le(header | ((end - start) << 3), 3)
+                for k in start..end { writer.out.add(data.get(k)) }
+            }
+        }
+        start = end
+        if last { break }
+    }
+    writer.le((xxh64(data, 0) & 0xFFFFFFFF).to_i64(), 4)
+    return writer.out.copy()
+}
+
+struct ZstdOut {
+    out: List<i64>
+
+    # `count` bytes of `value`, little-endian.
+    mut func le(value: i64, count: i64) {
+        for k in 0..count { self.out.add((value >> (8 * k)) & 255) }
+    }
+}
+
+# FSE encoding tables (the inverse of ZstdFse), as in the reference
+# encoder: per symbol a bit-count delta and a state-table offset.
+struct ZstdFseEncoder {
+    states: List<i64>
+    delta_bits: List<i64>
+    delta_find: List<i64>
+    log: i64
+
+    static func build(counts: &List<i64>, log: i64) -> ZstdFseEncoder {
+        let size = 1 << log
+        let mut symbols = List<i64>()
+        for k in 0..size { symbols.add(0) }
+        let mut cumulative = List<i64>()
+        cumulative.add(0)
+        let mut high = size - 1
+        for s in 0..counts.len() {
+            let count = counts.get(s)
+            if count == -1 {
+                cumulative.add(cumulative.get(s) + 1)
+                symbols.set(high, s)
+                high = high - 1
+            } else {
+                cumulative.add(cumulative.get(s) + count)
+            }
+        }
+        let step = (size >> 1) + (size >> 3) + 3
+        let mut position = 0
+        for s in 0..counts.len() {
+            for k in 0..counts.get(s) {
+                symbols.set(position, s)
+                position = (position + step) & (size - 1)
+                while position > high { position = (position + step) & (size - 1) }
+            }
+        }
+        let mut encoder = ZstdFseEncoder(states: List<i64>(), delta_bits: List<i64>(), delta_find: List<i64>(), log: log)
+        for k in 0..size { encoder.states.add(0) }
+        for u in 0..size {
+            let s = symbols.get(u)
+            encoder.states.set(cumulative.get(s), size + u)
+            cumulative.set(s, cumulative.get(s) + 1)
+        }
+        let mut total = 0
+        for s in 0..counts.len() {
+            let count = counts.get(s)
+            if count == 0 {
+                encoder.delta_bits.add(((log + 1) << 16) - size)
+                encoder.delta_find.add(0)
+            } else if count == -1 || count == 1 {
+                encoder.delta_bits.add((log << 16) - size)
+                encoder.delta_find.add(total - 1)
+                total = total + 1
+            } else {
+                let max_bits_out = log - zstd_high_bit(count - 1)
+                encoder.delta_bits.add((max_bits_out << 16) - (count << max_bits_out))
+                encoder.delta_find.add(total - count)
+                total = total + count
+            }
+        }
+        return encoder
+    }
+
+    # The starting state for the last symbol encoded (read first).
+    func first_state(symbol: i64) -> i64 {
+        let delta = self.delta_bits.get(symbol)
+        let bits = (delta + (1 << 15)) >> 16
+        let value = (((bits << 16) - delta) >> bits) + self.delta_find.get(symbol)
+        return self.states.get(value)
+    }
+}
+
+# Forward bit writer: bits fill each byte from the low end.
+struct ZstdBitWriter {
+    out: List<i64>
+    buffer: i64
+    count: i64
+
+    mut func add(value: i64, bits: i64) {
+        if bits == 0 { return }
+        self.buffer = self.buffer | ((value & ((1 << bits) - 1)) << self.count)
+        self.count = self.count + bits
+        while self.count >= 8 {
+            self.out.add(self.buffer & 255)
+            self.buffer = self.buffer >> 8
+            self.count = self.count - 8
+        }
+    }
+
+    # Encodes `symbol` from `state`, returning the new state.
+    mut func encode(table: &ZstdFseEncoder, state: i64, symbol: i64) -> i64 {
+        let bits = (state + table.delta_bits.get(symbol)) >> 16
+        self.add(state, bits)
+        return table.states.get((state >> bits) + table.delta_find.get(symbol))
+    }
+
+    # The end marker: a 1 bit, then zeros to the byte boundary.
+    mut func close() {
+        self.add(1, 1)
+        if self.count > 0 {
+            self.out.add(self.buffer & 255)
+            self.buffer = 0
+            self.count = 0
+        }
+    }
+}
+
+struct ZstdEncoder {
+    priv table: List<i64>
+    priv ll: ZstdFseEncoder
+    priv ml: ZstdFseEncoder
+    priv of: ZstdFseEncoder
+
+    static func new() -> ZstdEncoder {
+        let mut table = List<i64>()
+        for k in 0..65536 { table.add(-1) }
+        let mut ll = List<i64>()
+        for c in ZSTD_LL_DEFAULT { ll.add(c) }
+        let mut ml = List<i64>()
+        for c in ZSTD_ML_DEFAULT { ml.add(c) }
+        let mut of = List<i64>()
+        for c in ZSTD_OF_DEFAULT { of.add(c) }
+        return ZstdEncoder(table: move table, ll: ZstdFseEncoder.build(&ll, 6), ml: ZstdFseEncoder.build(&ml, 6),
+                           of: ZstdFseEncoder.build(&of, 5))
+    }
+
+    # The body of a compressed block for data[start..end] (matches may
+    # reach back before `start`).
+    mut func block(data: &List<i64>, start: i64, end: i64) -> List<i64> {
+        let mut literals = List<i64>()
+        let mut lls = List<i64>()
+        let mut mls = List<i64>()
+        let mut offsets = List<i64>()
+        let mut anchor = start
+        let mut at = start
+        while at + 4 <= end {
+            let sequence = data.get(at) | (data.get(at + 1) << 8) | (data.get(at + 2) << 16) | (data.get(at + 3) << 24)
+            let slot = ((sequence.wrapping_mul(2654435761) & 0xFFFFFFFF) >> 16) & 65535
+            let candidate = self.table.get(slot)
+            self.table.set(slot, at)
+            let mut length = 0
+            if candidate >= 0 && at - candidate < (1 << 27) {
+                while at + length < end && data.get(candidate + length) == data.get(at + length) { length = length + 1 }
+            }
+            if length < 4 {
+                at = at + 1
+                continue
+            }
+            for k in anchor..at { literals.add(data.get(k)) }
+            lls.add(at - anchor)
+            mls.add(length)
+            offsets.add(at - candidate)
+            at = at + length
+            anchor = at
+        }
+        for k in anchor..end { literals.add(data.get(k)) }
+        let mut out = ZstdBitWriter(out: List<i64>(), buffer: 0, count: 0)
+        # Raw literals section.
+        let count = literals.len()
+        if count < 32 {
+            out.out.add(count << 3)
+        } else if count < 4096 {
+            out.out.add(((count << 4) & 255) | 4)
+            out.out.add(count >> 4)
+        } else {
+            out.out.add(((count << 4) & 255) | 12)
+            out.out.add((count >> 4) & 255)
+            out.out.add(count >> 12)
+        }
+        out.out.extend(&literals)
+        # Sequences section with the predefined tables.
+        let n = lls.len()
+        if n < 128 {
+            out.out.add(n)
+        } else if n < 0x7F00 {
+            out.out.add((n >> 8) + 128)
+            out.out.add(n & 255)
+        } else {
+            out.out.add(255)
+            out.out.add((n - 0x7F00) & 255)
+            out.out.add((n - 0x7F00) >> 8)
+        }
+        if n == 0 { return out.out.copy() }
+        out.out.add(0)
+        let mut ll_codes = List<i64>()
+        let mut ml_codes = List<i64>()
+        let mut of_codes = List<i64>()
+        for i in 0..n {
+            ll_codes.add(zstd_code(lls.get(i), 0))
+            ml_codes.add(zstd_code(mls.get(i), 1))
+            of_codes.add(zstd_high_bit(offsets.get(i) + 3))
+        }
+        # Encoded last to first so the decoder reads first to last.
+        let last = n - 1
+        let mut ml_state = self.ml.first_state(ml_codes.get(last))
+        let mut of_state = self.of.first_state(of_codes.get(last))
+        let mut ll_state = self.ll.first_state(ll_codes.get(last))
+        let mut i = last
+        while i >= 0 {
+            if i < last {
+                of_state = out.encode(&self.of, of_state, of_codes.get(i))
+                ml_state = out.encode(&self.ml, ml_state, ml_codes.get(i))
+                ll_state = out.encode(&self.ll, ll_state, ll_codes.get(i))
+            }
+            let llc = ll_codes.get(i)
+            let mlc = ml_codes.get(i)
+            let ofc = of_codes.get(i)
+            out.add(lls.get(i) - ZSTD_LL_BASE[llc], ZSTD_LL_BITS[llc])
+            out.add(mls.get(i) - ZSTD_ML_BASE[mlc], ZSTD_ML_BITS[mlc])
+            out.add(offsets.get(i) + 3 - (1 << ofc), ofc)
+            i = i - 1
+        }
+        out.add(ml_state, self.ml.log)
+        out.add(of_state, self.of.log)
+        out.add(ll_state, self.ll.log)
+        out.close()
+        return out.out.copy()
+    }
+}
+
+# The literal-length (kind 0) or match-length (kind 1) code for a value.
+func zstd_code(value: i64, kind: i64) -> i64 {
+    if kind == 0 {
+        let mut code = 35
+        while ZSTD_LL_BASE[code] > value { code = code - 1 }
+        return code
+    }
+    let mut code = 52
+    while ZSTD_ML_BASE[code] > value { code = code - 1 }
+    return code
+}

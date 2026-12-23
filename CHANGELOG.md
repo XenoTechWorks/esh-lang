@@ -91,6 +91,10 @@
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
   base32, base32hex, base58 and Z85 in `std.encoding`
+- `std.compress` gains Zstandard: `zstd_decompress` (any level, several
+  frames, checksums, a size limit) and `zstd_compress`
+- A `[a, b]` literal builds a new list where an owned `List<T>` is expected,
+  and `[]` is an empty list
 - New package `std.cbor` (RFC 8949: writer, checking pull reader, diagnostic
   notation, JsonDoc conversion); `std.text` gains `format_shortest` and
   `format_js`

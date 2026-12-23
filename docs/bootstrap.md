@@ -96,7 +96,7 @@ The standard library is ordinary ESH source in `std/`:
 | `std.semver` | `Version` (parse, compare by precedence, bump), `satisfies` with `^ ~ = < <= > >= x *` ranges | all |
 | `std.uuid` | `Uuid`: `random` (version 4), `from_random`, `parse`, `to_string`, `version` | hosted for `random` |
 | `std.ini` | `Ini`: `parse`, `get`, `get_i64`, `get_f64`, `get_bool`, `set`, `remove`, `section_names`, `to_text` | all |
-| `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `lz4_compress`, `lz4_decompress` (LZ4 frames, readable by the lz4 tool), `lz4_compress_block`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
+| `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `zstd_decompress` and `zstd_decompress_limit` (Zstandard frames from the zstd tool at any level), `zstd_compress`, `lz4_compress`, `lz4_decompress` (LZ4 frames, readable by the lz4 tool), `lz4_compress_block`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
 | `std.toml` | `parse_toml`: TOML 1.0 into a `JsonDoc` (tables, arrays of tables, inline tables, all string and number forms) | all |
 | `std.yaml` | `parse_yaml`: YAML 1.2 configuration into a `JsonDoc` (block and flow collections, every scalar style, block scalars with chomping, anchors, aliases, merge keys); one document | all |
 | `std.unicode` | `text_width` and `char_width` (terminal columns: wide CJK and emoji, zero-width marks), `fit_width`, `pad_width`, `center_width`, `uppercase`, `lowercase`, `titlecase`, `is_letter`, `code_points`, `reverse_text` | all |
@@ -348,7 +348,11 @@ bytes of a `str`, copying each element (for owned elements, loop over
 works too: `for x in rows[i]` walks that row in place. Changing the list
 inside the loop is safe: every access is bounds checked. Where a function
 takes `&List<T>` of copyable items, a literal can be passed directly:
-`join(["a", "b"], ", ")`. Built-in methods for every list:
+`join(["a", "b"], ", ")`. Where an owned `List<T>` is expected (a typed
+`let`, an argument, a field, a return value, the default after `??`),
+`[a, b]` builds a new list and `[]` an empty one; owned items are moved in:
+`let names: List<String> = [move first, String.from("b")]`,
+`let values = maybe_values() ?? []`. Built-in methods for every list:
 `is_empty`, `reverse`, `truncate(n)`; for copyable elements: `first`, `last`
 (Options), `copy`, `extend(&other)`, `fill(value)`; with `==`: `contains`,
 `index_of` (Option), `count`, `dedup` (drops repeats next to each other); for

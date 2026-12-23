@@ -1,0 +1,72 @@
+import std.compress.*
+import std.encoding.*
+import std.text.*
+
+# Frames written by the zstd tool (v1.5): level 19 (Huffman literals,
+# FSE tables, checksum) and the default level without a checksum.
+const LEVEL_19: str = "28b52ffd64db0b350600c2ca1e1770d90150fa43e90fa58fffffd5ee5d1111e11f9fde4d1cf91c17eacb7ff76ee65dd5f48c0ffdf5b36f2be7be7a764786fbf4d3bf9d7b59375963c27ffeeddccbbaa99febb121bf7df5ec67df564edda830dfbf7b37f32ea00e810aa76d42331917e4a8c8b1169741877b30681a1c432896e48ca472813ae3519a77a811c0b7cf7e06f035d61268e08805ffff8f7f11d69de7cf7ecbdfecdebce6ee7a62f07eede5e68e7bdbf5e7fbedf7cddff861f69fb1c47a47cfdfff18d827f89525a05a00641571c5a623"
+const DEFAULT: str = "28b52ffd0058d5010002840d15a025cd018f762e923fffe50532bee9d73576f92f6a2d2c578f01a6cfae1ae645da746049874d423c604fc90de475b4b90a4ab1304600"
+
+func corpus() -> List<i64> {
+    let mut text = String.new()
+    for i in 1..61 {
+        text.push("line ")
+        text.push_i64(i)
+        text.push(": the quick brown fox jumps over the lazy dog ")
+        text.push_i64(i % 7)
+        text.push("\n")
+    }
+    let mut bytes = List<i64>()
+    for byte in text.as_str() { bytes.add(byte) }
+    return bytes
+}
+
+func same(a: &List<i64>, b: &List<i64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a.get(i) != b.get(i) { return false }
+    }
+    return true
+}
+
+func main() {
+    let expected = corpus()
+    let frame = hex_decode(LEVEL_19) ?? List<i64>()
+    print(frame.len())
+    let decoded = zstd_decompress(&frame) ?? List<i64>()
+    print(decoded.len())
+    print(same(&decoded, &expected))
+    let small = zstd_decompress(&(hex_decode(DEFAULT) ?? List<i64>())) ?? List<i64>()
+    print(String.from_bytes(&small).as_str())
+
+    # Our frames.
+    let ours = zstd_compress(&expected)
+    print(ours.len() < expected.len() / 2)
+    print(same(&(zstd_decompress(&ours) ?? List<i64>()), &expected))
+    let mut zeros = List<i64>()
+    for i in 0..300000 { zeros.add(0) }
+    let zero_frame = zstd_compress(&zeros)
+    print(zero_frame.len())
+    print((zstd_decompress(&zero_frame) ?? List<i64>()).len())
+    let empty = zstd_compress(&List<i64>())
+    print(empty.len())
+    print((zstd_decompress(&empty) ?? [1]).len())
+
+    # Two frames and a skippable frame in between.
+    let mut joined = ours.copy()
+    joined.extend(&[0x50, 0x2A, 0x4D, 0x18, 2, 0, 0, 0, 7, 7])
+    joined.extend(&frame)
+    print((zstd_decompress(&joined) ?? List<i64>()).len())
+
+    # Limits and damage.
+    print(zstd_decompress_limit(&zero_frame, 1000).is_none())
+    print(zstd_decompress_limit(&zero_frame, 300000).is_some())
+    let mut broken = frame.copy()
+    broken.set(40, broken.get(40) ^ 16)
+    print(zstd_decompress(&broken).is_none())
+    let mut cut = frame.copy()
+    cut.truncate(100)
+    print(zstd_decompress(&cut).is_none())
+    print(zstd_decompress(&[0x28, 0xB5, 0x2F, 0xFD]).is_none())
+    print(zstd_decompress(&[1, 2, 3, 4, 5]).is_none())
+}

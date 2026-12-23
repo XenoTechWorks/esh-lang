@@ -1160,6 +1160,12 @@ impl Compiler {
                 }
             }
         }
+        // `[a, b]` where an owned `List<T>` is expected: a new list.
+        if let Expr::ArrayLiteral(token, items) = node {
+            if is_list(expected) {
+                return self.owned_list_literal(token, items, expected);
+            }
+        }
         if let Expr::Call { token, .. } = node {
             if token.text == "Box" && is_box(expected) {
                 return self.box_value(node, Some(inner_type(expected)));
@@ -1200,6 +1206,10 @@ impl Compiler {
 
     pub fn array_value(&mut self, node: &Expr, element: Option<&str>) -> CResult<Typed> {
         match node {
+            Expr::ArrayLiteral(token, items) if items.is_empty() => fail(
+                token,
+                "an empty [] needs a known list type, such as `let xs: List<i64> = []`; fixed-size arrays cannot be empty",
+            ),
             Expr::ArrayRepeat(token, value, count_token) => {
                 let count = parse_int(count_token)?;
                 let (typ, code) = match element {
@@ -1278,6 +1288,29 @@ impl Compiler {
             self.prelude.push(format!("{}(&{}, {});", add, cname, code));
         }
         Ok((format!("&{}", list_type), format!("&{}", cname)))
+    }
+
+    /// A new `List<T>` from `[a, b, ...]`, built in a C temporary. Items are
+    /// checked like arguments, so owned ones must be moved in. The setup
+    /// runs in the prelude, which lazy contexts keep inside their branch.
+    fn owned_list_literal(&mut self, token: &Token, items: &[Expr], list_type: &str) -> CResult<Typed> {
+        let list_type = list_type.to_string();
+        let element = list_element(&list_type).to_string();
+        self.check_type(token, &list_type, false)?;
+        let mut codes = Vec::with_capacity(items.len());
+        for item in items {
+            codes.push(self.expect(item, &element)?.1);
+        }
+        self.counter += 1;
+        let name = format!("esh_t{}", self.counter);
+        let ctype = self.c_type(&list_type);
+        let new = self.list_function(&element, "new");
+        let add = self.list_function(&element, "add");
+        self.prelude.push(format!("{} {} = {}();", ctype, name, new));
+        for code in codes {
+            self.prelude.push(format!("{}(&{}, {});", add, name, code));
+        }
+        Ok((list_type, name))
     }
 
     pub fn box_value(&mut self, node: &Expr, element: Option<&str>) -> CResult<Typed> {

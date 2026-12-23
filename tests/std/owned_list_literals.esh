@@ -1,0 +1,40 @@
+import std.text.*
+
+struct Bag {
+    items: List<i64>
+    names: List<String>
+}
+
+func total(values: List<i64>) -> i64 {
+    let mut sum = 0
+    for v in values { sum = sum + v }
+    return sum
+}
+
+func pair() -> List<i64> { return [10, 20] }
+
+func maybe(flag: bool) -> Option<List<i64>> {
+    if flag { return Some([7, 8, 9]) }
+    return None
+}
+
+func main() {
+    let xs: List<i64> = [1, 2, 3]
+    print(xs.len())
+    print(total([4, 5, 6]))
+    print(total(pair()))
+    let nested: List<List<i64>> = [[1], [2, 3], []]
+    print(nested.len())
+    print(nested[1].len())
+    let a = String.from("a")
+    let names: List<String> = [move a, String.from("b")]
+    print(names[0].as_str())
+    print(names[1].as_str())
+    let bag = Bag(items: [5, 6], names: [String.from("x")])
+    print(bag.items.len() + bag.names.len())
+    # The default only runs when the value is missing.
+    print((maybe(true) ?? [1]).len())
+    print((maybe(false) ?? [1, 1]).len())
+    let floats: List<f64> = [1.5, -2.0]
+    print(floats[1])
+}
