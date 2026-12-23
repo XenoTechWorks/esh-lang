@@ -1,0 +1,163 @@
+import std.geometry.*
+import std.graph.*
+import std.bigint.*
+import std.random.*
+import std.math.*
+import std.text.*
+
+func big(text: str) -> BigInt {
+    return BigInt.parse(text) ?? BigInt.zero()
+}
+
+func say(value: &BigInt) {
+    let text = value.to_string()
+    print(text.as_str())
+}
+
+func main() {
+    # geometry
+    let a = Vec2.new(3.0, 4.0)
+    print(a.length())
+    print(a.normalized().approx_eq(Vec2.new(0.6, 0.8), 0.000001))
+    print(a.dot(Vec2.new(1.0, 0.0)))
+    print(Vec2.new(1.0, 0.0).cross(Vec2.new(0.0, 1.0)))
+    print(Vec2.new(1.0, 0.0).rotate(PI / 2.0).approx_eq(Vec2.new(0.0, 1.0), 0.000001))
+    print(a.project(Vec2.new(1.0, 0.0)).x)
+    print(Vec2.new(1.0, -1.0).reflect(Vec2.new(0.0, 1.0)).y)
+    print(a.clamp_length(1.0).length())
+    let v = Vec3.new(1.0, 0.0, 0.0).cross(Vec3.new(0.0, 1.0, 0.0))
+    print(v.z)
+    print(round(degrees(Vec3.new(1.0, 0.0, 0.0).angle_to(Vec3.new(0.0, 0.0, 1.0)))))
+    let box = Rect.new(0.0, 0.0, 10.0, 5.0)
+    print(box.contains(Vec2.new(3.0, 4.0)))
+    print(box.contains(Vec2.new(10.0, 1.0)))
+    let overlap = box.intersection(Rect.new(8.0, 3.0, 5.0, 5.0))
+    print(overlap.unwrap().area())
+    print(box.intersection(Rect.new(20.0, 0.0, 1.0, 1.0)).is_none())
+    print(box.union(Rect.new(-2.0, 1.0, 1.0, 1.0)).width)
+    print(Circle.new(Vec2.zero(), 1.0).intersects_rect(Rect.new(0.5, 0.5, 2.0, 2.0)))
+    print(Circle.new(Vec2.zero(), 1.0).intersects_rect(Rect.new(0.8, 0.8, 2.0, 2.0)))
+    let s1 = Segment.new(Vec2.new(0.0, 0.0), Vec2.new(4.0, 4.0))
+    let s2 = Segment.new(Vec2.new(0.0, 4.0), Vec2.new(4.0, 0.0))
+    let hit = s1.intersection(s2).unwrap()
+    print(hit.x)
+    print(round(s1.distance_to(Vec2.new(4.0, 0.0)) * s1.distance_to(Vec2.new(4.0, 0.0))))
+    let mut xs = List<f64>()
+    let mut ys = List<f64>()
+    for p in [0.0, 4.0, 4.0, 0.0, 2.0] { xs.add(p) }
+    for p in [0.0, 0.0, 3.0, 3.0, 1.0] { ys.add(p) }
+    let hull = convex_hull(&xs, &ys)
+    print(join_i64(&hull, " ").as_str())
+    let mut sx = List<f64>()
+    let mut sy = List<f64>()
+    for i in 0..4 {
+        sx.add(xs.get(i))
+        sy.add(ys.get(i))
+    }
+    print(polygon_area(&sx, &sy))
+    print(polygon_contains(&sx, &sy, Vec2.new(2.0, 1.0)))
+    print(polygon_contains(&sx, &sy, Vec2.new(5.0, 1.0)))
+    let t = Transform.translation(5.0, 0.0).then_after(Transform.rotation(PI / 2.0))
+    print(t.apply(Vec2.new(1.0, 0.0)).approx_eq(Vec2.new(5.0, 1.0), 0.000001))
+    let back = t.inverse().unwrap().apply(Vec2.new(5.0, 1.0))
+    print(back.approx_eq(Vec2.new(1.0, 0.0), 0.000001))
+    print(Transform.scaling(0.0, 1.0).inverse().is_none())
+
+    # graph
+    let mut g = Graph.directed(6)
+    g.add_edge(0, 1)
+    g.add_edge(0, 2)
+    g.add_edge(1, 3)
+    g.add_edge(2, 3)
+    g.add_edge(3, 4)
+    print(join_i64(&g.bfs_order(0), " ").as_str())
+    print(join_i64(&g.dfs_order(0), " ").as_str())
+    print(join_i64(&g.hops_from(0), " ").as_str())
+    print(join_i64(&(g.shortest_path(0, 4) ?? List<i64>()), " ").as_str())
+    print(g.shortest_path(4, 0).is_none())
+    print(join_i64(&(g.topological_order() ?? List<i64>()), " ").as_str())
+    print(g.has_cycle())
+    print(g.component_count())
+    g.add_edge(4, 0)
+    print(g.topological_order().is_none())
+    print(g.has_cycle())
+
+    let mut roads = Graph.undirected(5)
+    roads.add_weighted(0, 1, 4.0)
+    roads.add_weighted(0, 2, 1.0)
+    roads.add_weighted(2, 1, 2.0)
+    roads.add_weighted(1, 3, 5.0)
+    roads.add_weighted(2, 3, 8.0)
+    print(join_i64(&(roads.cheapest_path(0, 3) ?? List<i64>()), " ").as_str())
+    print(roads.path_cost(0, 3) ?? -1.0)
+    print(roads.path_cost(0, 4).is_none())
+    print(roads.spanning_tree_weight())
+    print(roads.has_cycle())
+    print(roads.component_count())
+    let paths = roads.shortest_paths(1)
+    print(paths.cost_to(2) ?? -1.0)
+    let mut sets = UnionFind.new(10)
+    sets.union(1, 2)
+    sets.union(3, 4)
+    sets.union(2, 4)
+    print(sets.connected(1, 3))
+    print(sets.connected(1, 5))
+    print(sets.count())
+    print(sets.set_size(4))
+
+    # bigint
+    say(&BigInt.factorial(30))
+    say(&big("2").pow(128))
+    say(&big("-123456789012345678901234567890").add(&big("123456789012345678901234567891")))
+    say(&big("1000000000000000000000").sub(&big("1")))
+    let p = big("170141183460469231731687303715884105727")
+    let q = big("618970019642690137449562111")
+    let product = p.mul(&q)
+    say(&product)
+    say(&product.div(&q))
+    say(&product.add_i64(12345).rem(&p))
+    say(&big("-7").div(&big("2")))
+    say(&big("-7").rem(&big("2")))
+    say(&big("1071").gcd(&big("462")))
+    print(big("99999999999999999999").digit_count())
+    let grouped = big("-1234567890").to_grouped_string()
+    print(grouped.as_str())
+    print(big("9223372036854775807").to_i64() == Some(9223372036854775807))
+    print(big("-9223372036854775808").to_i64() == Some(-9223372036854775807 - 1))
+    print(big("9223372036854775808").to_i64().is_none())
+    print(BigInt.parse("12x").is_none())
+    print(BigInt.parse("-").is_none())
+    print(big("-0").is_zero())
+    print(big("5").compare(&big("-5")))
+    let mut rng = Random.seeded(99)
+    let mut wrong = 0
+    for i in 0..3000 {
+        let x = rng.int(-3037000499, 3037000499)
+        let y = rng.int(-3037000499, 3037000499)
+        let bx = BigInt.from_i64(x)
+        let by = BigInt.from_i64(y)
+        if bx.mul(&by).to_i64() != Some(x * y) { wrong = wrong + 1 }
+        if bx.add(&by).to_i64() != Some(x + y) { wrong = wrong + 1 }
+        if bx.sub(&by).to_i64() != Some(x - y) { wrong = wrong + 1 }
+        if y != 0 {
+            if bx.div(&by).to_i64() != Some(x / y) { wrong = wrong + 1 }
+            if bx.rem(&by).to_i64() != Some(x % y) { wrong = wrong + 1 }
+        }
+        if sgn(bx.compare(&by)) != sgn(x - y) { wrong = wrong + 1 }
+    }
+    print(wrong)
+    let mut identity_ok = true
+    for i in 0..200 {
+        let x = BigInt.from_i64(rng.next_i64()).mul_i64(rng.next_i64()).add_i64(rng.int(-1000, 1000))
+        let y = BigInt.from_i64(rng.next_i64() / (rng.below(1000000) + 1)).add_i64(1)
+        let rebuilt = x.div(&y).mul(&y).add(&x.rem(&y))
+        if !rebuilt.equals(&x) { identity_ok = false }
+    }
+    print(identity_ok)
+}
+
+func sgn(value: i64) -> i64 {
+    if value < 0 { return -1 }
+    if value > 0 { return 1 }
+    return 0
+}

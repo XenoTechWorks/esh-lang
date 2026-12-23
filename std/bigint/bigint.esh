@@ -1,0 +1,387 @@
+package std.bigint
+
+import std.text.*
+
+# Integers of any size. Digits are stored in base 10^9, least significant
+# first, so printing is fast and every step fits in an i64.
+#
+#     let a = BigInt.parse("123456789012345678901234567890") ?? BigInt.zero()
+#     let b = BigInt.from_i64(42)
+#     let c = a.mul(&b)
+#     print(c.to_string().as_str())
+#     print(BigInt.factorial(30).to_string().as_str())
+
+const BASE: i64 = 1000000000
+
+struct BigInt {
+    # Base 10^9 limbs, least significant first; no leading zero limbs, and
+    # zero has no limbs.
+    priv limbs: List<i64>
+    # -1, 0 or 1.
+    priv sign: i64
+
+    static func zero() -> BigInt { return BigInt(limbs: List<i64>(), sign: 0) }
+    static func one() -> BigInt { return BigInt.from_i64(1) }
+
+    static func from_i64(value: i64) -> BigInt {
+        let mut limbs = List<i64>()
+        if value == 0 { return BigInt(limbs: move limbs, sign: 0) }
+        let mut sign = 1
+        if value < 0 { sign = -1 }
+        # Work with negative remainders so the most negative i64 is fine.
+        let mut rest = value
+        while rest != 0 {
+            let digit = rest % BASE
+            limbs.add(digit.abs())
+            rest = rest / BASE
+        }
+        return BigInt(limbs: move limbs, sign: sign)
+    }
+
+    # Decimal digits with an optional sign; None for anything else.
+    static func parse(text: str) -> Option<BigInt> {
+        let mut start = 0
+        let mut sign = 1
+        if text.len() > 0 && (text.byte_at(0) == 45 || text.byte_at(0) == 43) {
+            if text.byte_at(0) == 45 { sign = -1 }
+            start = 1
+        }
+        if start >= text.len() { return None }
+        let mut limbs = List<i64>()
+        let mut end = text.len()
+        while end > start {
+            let mut chunk_start = end - 9
+            if chunk_start < start { chunk_start = start }
+            let mut value = 0
+            for i in chunk_start..end {
+                let byte = text.byte_at(i)
+                if byte < 48 || byte > 57 { return None }
+                value = value * 10 + byte - 48
+            }
+            limbs.add(value)
+            end = chunk_start
+        }
+        return Some(BigInt.make(move limbs, sign))
+    }
+
+    # n! for n >= 0.
+    static func factorial(n: i64) -> BigInt {
+        if n < 0 { panic("factorial of a negative number") }
+        let mut result = BigInt.one()
+        for i in 2..n + 1 {
+            result = result.mul_i64(i)
+        }
+        return result
+    }
+
+    # Normalizes: strips leading zero limbs and fixes the sign of zero.
+    priv static func make(limbs: List<i64>, sign: i64) -> BigInt {
+        let mut trimmed = move limbs
+        while trimmed.len() > 0 && trimmed.last() == Some(0) {
+            trimmed.pop()
+        }
+        let mut final_sign = sign
+        if trimmed.len() == 0 { final_sign = 0 }
+        return BigInt(limbs: move trimmed, sign: final_sign)
+    }
+
+    func is_zero() -> bool { return self.sign == 0 }
+    func is_negative() -> bool { return self.sign < 0 }
+    func signum() -> i64 { return self.sign }
+
+    func copy() -> BigInt {
+        return BigInt(limbs: self.limbs.copy(), sign: self.sign)
+    }
+
+    func negate() -> BigInt {
+        return BigInt(limbs: self.limbs.copy(), sign: -self.sign)
+    }
+
+    func abs() -> BigInt {
+        return BigInt(limbs: self.limbs.copy(), sign: self.sign.abs())
+    }
+
+    # Negative, zero, or positive as this is less than, equal to, or greater than `other`.
+    func compare(other: &BigInt) -> i64 {
+        if self.sign != other.sign {
+            if self.sign < other.sign { return -1 }
+            return 1
+        }
+        let magnitude = compare_magnitude(&self.limbs, &other.limbs)
+        return magnitude * self.sign
+    }
+
+    func equals(other: &BigInt) -> bool { return self.compare(other) == 0 }
+
+    func add(other: &BigInt) -> BigInt {
+        if self.sign == 0 { return other.copy() }
+        if other.sign == 0 { return self.copy() }
+        if self.sign == other.sign {
+            return BigInt.make(add_magnitude(&self.limbs, &other.limbs), self.sign)
+        }
+        let order = compare_magnitude(&self.limbs, &other.limbs)
+        if order == 0 { return BigInt.zero() }
+        if order > 0 { return BigInt.make(sub_magnitude(&self.limbs, &other.limbs), self.sign) }
+        return BigInt.make(sub_magnitude(&other.limbs, &self.limbs), other.sign)
+    }
+
+    func sub(other: &BigInt) -> BigInt {
+        let negated = other.negate()
+        return self.add(&negated)
+    }
+
+    func mul(other: &BigInt) -> BigInt {
+        if self.sign == 0 || other.sign == 0 { return BigInt.zero() }
+        return BigInt.make(mul_magnitude(&self.limbs, &other.limbs), self.sign * other.sign)
+    }
+
+    func mul_i64(factor: i64) -> BigInt {
+        let other = BigInt.from_i64(factor)
+        return self.mul(&other)
+    }
+
+    func add_i64(amount: i64) -> BigInt {
+        let other = BigInt.from_i64(amount)
+        return self.add(&other)
+    }
+
+    # Quotient rounded toward zero, like i64 division. Traps on zero.
+    func div(other: &BigInt) -> BigInt {
+        if other.sign == 0 { panic("division by zero") }
+        let quotient = divide_magnitude(&self.limbs, &other.limbs, true)
+        return BigInt.make(move quotient, self.sign * other.sign)
+    }
+
+    # Remainder with the sign of this number, like i64 %.
+    func rem(other: &BigInt) -> BigInt {
+        if other.sign == 0 { panic("division by zero") }
+        let remainder = divide_magnitude(&self.limbs, &other.limbs, false)
+        return BigInt.make(move remainder, self.sign)
+    }
+
+    # This number raised to `exponent` (>= 0), by repeated squaring.
+    func pow(exponent: i64) -> BigInt {
+        if exponent < 0 { panic("pow needs a non-negative exponent") }
+        let mut result = BigInt.one()
+        let mut base = self.copy()
+        let mut e = exponent
+        while e > 0 {
+            if e & 1 == 1 { result = result.mul(&base) }
+            e = e >> 1
+            if e > 0 { base = base.mul(&base) }
+        }
+        return result
+    }
+
+    # Greatest common divisor (never negative).
+    func gcd(other: &BigInt) -> BigInt {
+        let mut a = self.abs()
+        let mut b = other.abs()
+        while !b.is_zero() {
+            let rest = a.rem(&b)
+            a = move b
+            b = move rest
+        }
+        return a
+    }
+
+    # The value as an i64, if it fits.
+    func to_i64() -> Option<i64> {
+        if self.limbs.len() > 3 { return None }
+        let mut value = 0
+        let mut i = self.limbs.len() - 1
+        while i >= 0 {
+            # value * BASE - limb, kept negative so the most negative i64 fits.
+            if value < -9223372036 { return None }
+            value = value * BASE
+            if value < -9223372036854775807 - 1 + self.limbs.get(i) { return None }
+            value = value - self.limbs.get(i)
+            i = i - 1
+        }
+        if self.sign >= 0 {
+            if value == -9223372036854775807 - 1 { return None }
+            return Some(-value)
+        }
+        return Some(value)
+    }
+
+    # How many decimal digits (1 for zero).
+    func digit_count() -> i64 {
+        if self.sign == 0 { return 1 }
+        let top = self.limbs.last() ?? 0
+        let mut digits = 1
+        let mut rest = top
+        while rest >= 10 {
+            rest = rest / 10
+            digits = digits + 1
+        }
+        return digits + (self.limbs.len() - 1) * 9
+    }
+
+    func to_string() -> String {
+        let mut out = String.new()
+        if self.sign == 0 {
+            out.push("0")
+            return out
+        }
+        if self.sign < 0 { out.push("-") }
+        let count = self.limbs.len()
+        out.push_i64(self.limbs.get(count - 1))
+        let mut i = count - 2
+        while i >= 0 {
+            let limb = self.limbs.get(i)
+            out.push_radix(limb.to_u64(), 10, 9, false)
+            i = i - 1
+        }
+        return out
+    }
+
+    # Digits grouped by thousands: 1,234,567,890.
+    func to_grouped_string() -> String {
+        let plain = self.to_string()
+        return format_thousands_text(plain.as_str())
+    }
+}
+
+# ----- magnitudes (lists of base 10^9 limbs) ----------------------------------
+
+func compare_magnitude(a: &List<i64>, b: &List<i64>) -> i64 {
+    if a.len() != b.len() {
+        if a.len() < b.len() { return -1 }
+        return 1
+    }
+    let mut i = a.len() - 1
+    while i >= 0 {
+        if a.get(i) != b.get(i) {
+            if a.get(i) < b.get(i) { return -1 }
+            return 1
+        }
+        i = i - 1
+    }
+    return 0
+}
+
+func add_magnitude(a: &List<i64>, b: &List<i64>) -> List<i64> {
+    let mut out = List<i64>()
+    let mut carry = 0
+    let count = a.len().max(b.len())
+    for i in 0..count {
+        let mut sum = carry
+        if i < a.len() { sum = sum + a.get(i) }
+        if i < b.len() { sum = sum + b.get(i) }
+        out.add(sum % BASE)
+        carry = sum / BASE
+    }
+    if carry > 0 { out.add(carry) }
+    return out
+}
+
+# a - b, where a >= b.
+func sub_magnitude(a: &List<i64>, b: &List<i64>) -> List<i64> {
+    let mut out = List<i64>()
+    let mut borrow = 0
+    for i in 0..a.len() {
+        let mut difference = a.get(i) - borrow
+        if i < b.len() { difference = difference - b.get(i) }
+        if difference < 0 {
+            difference = difference + BASE
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        out.add(difference)
+    }
+    while out.len() > 0 && out.last() == Some(0) { out.pop() }
+    return out
+}
+
+func mul_magnitude(a: &List<i64>, b: &List<i64>) -> List<i64> {
+    let mut out = List<i64>()
+    for i in 0..a.len() + b.len() { out.add(0) }
+    for i in 0..a.len() {
+        let mut carry = 0
+        let digit = a.get(i)
+        if digit == 0 { continue }
+        for j in 0..b.len() {
+            # < 10^18 + 2 * 10^9: fits in an i64.
+            let current = out.get(i + j) + digit * b.get(j) + carry
+            out.set(i + j, current % BASE)
+            carry = current / BASE
+        }
+        let mut k = i + b.len()
+        while carry > 0 {
+            let current = out.get(k) + carry
+            out.set(k, current % BASE)
+            carry = current / BASE
+            k = k + 1
+        }
+    }
+    return out
+}
+
+# a * small, for 0 <= small < BASE.
+func mul_small(a: &List<i64>, small: i64) -> List<i64> {
+    let mut out = List<i64>()
+    let mut carry = 0
+    for i in 0..a.len() {
+        let current = a.get(i) * small + carry
+        out.add(current % BASE)
+        carry = current / BASE
+    }
+    if carry > 0 { out.add(carry) }
+    return out
+}
+
+# Long division of magnitudes; the quotient when `want_quotient`, else the
+# remainder. Each quotient limb is found by binary search.
+func divide_magnitude(a: &List<i64>, b: &List<i64>, want_quotient: bool) -> List<i64> {
+    let mut quotient = List<i64>()
+    let mut remainder = List<i64>()
+    if compare_magnitude(a, b) < 0 {
+        if want_quotient { return quotient }
+        return a.copy()
+    }
+    for i in 0..a.len() { quotient.add(0) }
+    let mut i = a.len() - 1
+    while i >= 0 {
+        # remainder = remainder * BASE + a[i]
+        remainder.insert(0, a.get(i))
+        let mut trimmed = remainder.copy()
+        while trimmed.len() > 0 && trimmed.last() == Some(0) { trimmed.pop() }
+        remainder = move trimmed
+        let mut low = 0
+        let mut high = BASE - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            let product = mul_small(b, middle)
+            if compare_magnitude(&product, &remainder) <= 0 {
+                low = middle
+            } else {
+                high = middle - 1
+            }
+        }
+        if low > 0 {
+            let product = mul_small(b, low)
+            remainder = sub_magnitude(&remainder, &product)
+        }
+        quotient.set(i, low)
+        i = i - 1
+    }
+    if want_quotient { return quotient }
+    return remainder
+}
+
+# "1234567" -> "1,234,567" for decimal text with an optional "-".
+func format_thousands_text(text: str) -> String {
+    let mut out = String.new()
+    let mut start = 0
+    if text.len() > 0 && text.byte_at(0) == 45 {
+        out.push("-")
+        start = 1
+    }
+    for i in start..text.len() {
+        if i > start && (text.len() - i) % 3 == 0 { out.push(",") }
+        out.push_byte(text.byte_at(i))
+    }
+    return out
+}

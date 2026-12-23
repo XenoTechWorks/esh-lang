@@ -1214,3 +1214,13 @@ fn owned_reassignment_errors() {
         assert!(error.contains(message), "{}\n  expected {:?}, got {:?}", source, message, error);
     }
 }
+
+/// `f().is_some()` on an owned Option must free the temporary (checked by
+/// looking for the drop in the generated C).
+#[test]
+fn owned_sum_flag_check_frees_temporary() {
+    let source = "func make() -> Option<List<i64>> { return Some(List<i64>()) }\nfunc main() { print(make().is_some()) }\n";
+    let c = compile_source(source, false, &[]).expect("compiles");
+    let call = c.find("bool esh_t").expect("flag temporary");
+    assert!(c[call..].contains("_drop"), "the temporary is not dropped");
+}

@@ -1,0 +1,427 @@
+package std.geometry
+
+import std.math.*
+
+# 2D and 3D geometry with f64: vectors, rectangles, circles, line segments,
+# and 3x3 transforms for 2D (translate, rotate, scale).
+#
+#     let a = Vec2.new(1.0, 2.0)
+#     let b = a.add(Vec2.new(3.0, 0.5)).scale(2.0)
+#     print(b.length())
+#     let box = Rect.new(0.0, 0.0, 10.0, 5.0)
+#     print(box.contains(Vec2.new(3.0, 4.0)))
+
+# ----- Vec2 ------------------------------------------------------------------
+
+struct Vec2 {
+    x: f64
+    y: f64
+
+    static func new(x: f64, y: f64) -> Vec2 { return Vec2(x: x, y: y) }
+    static func zero() -> Vec2 { return Vec2(x: 0.0, y: 0.0) }
+    # The unit vector at `angle` radians from the x axis.
+    static func from_angle(angle: f64) -> Vec2 { return Vec2(x: cos(angle), y: sin(angle)) }
+
+    func add(other: Vec2) -> Vec2 { return Vec2(x: self.x + other.x, y: self.y + other.y) }
+    func sub(other: Vec2) -> Vec2 { return Vec2(x: self.x - other.x, y: self.y - other.y) }
+    func mul(other: Vec2) -> Vec2 { return Vec2(x: self.x * other.x, y: self.y * other.y) }
+    func scale(factor: f64) -> Vec2 { return Vec2(x: self.x * factor, y: self.y * factor) }
+    func negate() -> Vec2 { return Vec2(x: -self.x, y: -self.y) }
+
+    func dot(other: Vec2) -> f64 { return self.x * other.x + self.y * other.y }
+    # The z of the 3D cross product: positive when `other` is counter-clockwise.
+    func cross(other: Vec2) -> f64 { return self.x * other.y - self.y * other.x }
+
+    func length() -> f64 { return sqrt(self.dot(self)) }
+    func length_squared() -> f64 { return self.dot(self) }
+    func distance(other: Vec2) -> f64 { return self.sub(other).length() }
+
+    # Length 1 in the same direction (zero stays zero).
+    func normalized() -> Vec2 {
+        let length = self.length()
+        if length == 0.0 { return self }
+        return self.scale(1.0 / length)
+    }
+
+    # Rotated 90 degrees counter-clockwise.
+    func perpendicular() -> Vec2 { return Vec2(x: -self.y, y: self.x) }
+
+    func rotate(angle: f64) -> Vec2 {
+        let c = cos(angle)
+        let s = sin(angle)
+        return Vec2(x: self.x * c - self.y * s, y: self.x * s + self.y * c)
+    }
+
+    # Angle from the x axis, in radians (-PI to PI).
+    func angle() -> f64 { return atan2(self.y, self.x) }
+
+    # Angle from this vector to `other`, in radians (-PI to PI).
+    func angle_to(other: Vec2) -> f64 { return atan2(self.cross(other), self.dot(other)) }
+
+    func lerp(other: Vec2, t: f64) -> Vec2 {
+        return Vec2(x: self.x + (other.x - self.x) * t, y: self.y + (other.y - self.y) * t)
+    }
+
+    # This vector's part along `onto`.
+    func project(onto: Vec2) -> Vec2 {
+        let denominator = onto.dot(onto)
+        if denominator == 0.0 { return Vec2.zero() }
+        return onto.scale(self.dot(onto) / denominator)
+    }
+
+    # Mirrored across a surface with unit `normal`.
+    func reflect(normal: Vec2) -> Vec2 {
+        return self.sub(normal.scale(2.0 * self.dot(normal)))
+    }
+
+    # Shortened to at most `limit` long.
+    func clamp_length(limit: f64) -> Vec2 {
+        let length = self.length()
+        if length <= limit || length == 0.0 { return self }
+        return self.scale(limit / length)
+    }
+
+    func min(other: Vec2) -> Vec2 { return Vec2(x: self.x.min(other.x), y: self.y.min(other.y)) }
+    func max(other: Vec2) -> Vec2 { return Vec2(x: self.x.max(other.x), y: self.y.max(other.y)) }
+
+    func approx_eq(other: Vec2, tolerance: f64) -> bool {
+        return (self.x - other.x).abs() <= tolerance && (self.y - other.y).abs() <= tolerance
+    }
+}
+
+# ----- Vec3 ------------------------------------------------------------------
+
+struct Vec3 {
+    x: f64
+    y: f64
+    z: f64
+
+    static func new(x: f64, y: f64, z: f64) -> Vec3 { return Vec3(x: x, y: y, z: z) }
+    static func zero() -> Vec3 { return Vec3(x: 0.0, y: 0.0, z: 0.0) }
+
+    func add(other: Vec3) -> Vec3 { return Vec3(x: self.x + other.x, y: self.y + other.y, z: self.z + other.z) }
+    func sub(other: Vec3) -> Vec3 { return Vec3(x: self.x - other.x, y: self.y - other.y, z: self.z - other.z) }
+    func mul(other: Vec3) -> Vec3 { return Vec3(x: self.x * other.x, y: self.y * other.y, z: self.z * other.z) }
+    func scale(factor: f64) -> Vec3 { return Vec3(x: self.x * factor, y: self.y * factor, z: self.z * factor) }
+    func negate() -> Vec3 { return Vec3(x: -self.x, y: -self.y, z: -self.z) }
+
+    func dot(other: Vec3) -> f64 { return self.x * other.x + self.y * other.y + self.z * other.z }
+
+    func cross(other: Vec3) -> Vec3 {
+        return Vec3(x: self.y * other.z - self.z * other.y,
+                    y: self.z * other.x - self.x * other.z,
+                    z: self.x * other.y - self.y * other.x)
+    }
+
+    func length() -> f64 { return sqrt(self.dot(self)) }
+    func length_squared() -> f64 { return self.dot(self) }
+    func distance(other: Vec3) -> f64 { return self.sub(other).length() }
+
+    func normalized() -> Vec3 {
+        let length = self.length()
+        if length == 0.0 { return self }
+        return self.scale(1.0 / length)
+    }
+
+    func lerp(other: Vec3, t: f64) -> Vec3 {
+        return self.add(other.sub(self).scale(t))
+    }
+
+    func project(onto: Vec3) -> Vec3 {
+        let denominator = onto.dot(onto)
+        if denominator == 0.0 { return Vec3.zero() }
+        return onto.scale(self.dot(onto) / denominator)
+    }
+
+    func reflect(normal: Vec3) -> Vec3 {
+        return self.sub(normal.scale(2.0 * self.dot(normal)))
+    }
+
+    # Angle between the two vectors, in radians (0 to PI).
+    func angle_to(other: Vec3) -> f64 {
+        return atan2(self.cross(other).length(), self.dot(other))
+    }
+
+    func approx_eq(other: Vec3, tolerance: f64) -> bool {
+        return (self.x - other.x).abs() <= tolerance && (self.y - other.y).abs() <= tolerance && (self.z - other.z).abs() <= tolerance
+    }
+}
+
+# ----- shapes ----------------------------------------------------------------
+
+# An axis-aligned rectangle: top-left corner (x, y), width and height.
+struct Rect {
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+
+    static func new(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        return Rect(x: x, y: y, width: width, height: height)
+    }
+
+    # The smallest rectangle holding both corner points.
+    static func from_corners(a: Vec2, b: Vec2) -> Rect {
+        let low = a.min(b)
+        let high = a.max(b)
+        return Rect(x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y)
+    }
+
+    func left() -> f64 { return self.x }
+    func top() -> f64 { return self.y }
+    func right() -> f64 { return self.x + self.width }
+    func bottom() -> f64 { return self.y + self.height }
+    func area() -> f64 { return self.width * self.height }
+    func perimeter() -> f64 { return 2.0 * (self.width + self.height) }
+    func center() -> Vec2 { return Vec2(x: self.x + self.width / 2.0, y: self.y + self.height / 2.0) }
+    func is_empty() -> bool { return self.width <= 0.0 || self.height <= 0.0 }
+
+    # Points on the left and top edges are inside; on the right and bottom, not.
+    func contains(point: Vec2) -> bool {
+        return point.x >= self.x && point.x < self.right() && point.y >= self.y && point.y < self.bottom()
+    }
+
+    func contains_rect(other: Rect) -> bool {
+        return other.x >= self.x && other.y >= self.y && other.right() <= self.right() && other.bottom() <= self.bottom()
+    }
+
+    func intersects(other: Rect) -> bool {
+        return self.x < other.right() && other.x < self.right() && self.y < other.bottom() && other.y < self.bottom()
+    }
+
+    # The overlap, if any.
+    func intersection(other: Rect) -> Option<Rect> {
+        let left = self.x.max(other.x)
+        let top = self.y.max(other.y)
+        let right = self.right().min(other.right())
+        let bottom = self.bottom().min(other.bottom())
+        if right <= left || bottom <= top { return None }
+        return Some(Rect(x: left, y: top, width: right - left, height: bottom - top))
+    }
+
+    # The smallest rectangle holding both.
+    func union(other: Rect) -> Rect {
+        let left = self.x.min(other.x)
+        let top = self.y.min(other.y)
+        return Rect(x: left, y: top, width: self.right().max(other.right()) - left,
+                    height: self.bottom().max(other.bottom()) - top)
+    }
+
+    # Grown by `amount` on every side (shrunk when negative).
+    func inflate(amount: f64) -> Rect {
+        return Rect(x: self.x - amount, y: self.y - amount, width: self.width + 2.0 * amount,
+                    height: self.height + 2.0 * amount)
+    }
+
+    func translate(offset: Vec2) -> Rect {
+        return Rect(x: self.x + offset.x, y: self.y + offset.y, width: self.width, height: self.height)
+    }
+
+    # The point of the rectangle nearest to `point`.
+    func clamp_point(point: Vec2) -> Vec2 {
+        return Vec2(x: point.x.clamp(self.x, self.right()), y: point.y.clamp(self.y, self.bottom()))
+    }
+}
+
+struct Circle {
+    center: Vec2
+    radius: f64
+
+    static func new(center: Vec2, radius: f64) -> Circle { return Circle(center: center, radius: radius) }
+
+    func area() -> f64 { return PI * self.radius * self.radius }
+    func circumference() -> f64 { return TAU * self.radius }
+
+    func contains(point: Vec2) -> bool {
+        return point.sub(self.center).length_squared() <= self.radius * self.radius
+    }
+
+    func intersects(other: Circle) -> bool {
+        let reach = self.radius + other.radius
+        return self.center.sub(other.center).length_squared() <= reach * reach
+    }
+
+    func intersects_rect(rect: Rect) -> bool {
+        let nearest = rect.clamp_point(self.center)
+        return self.contains(nearest)
+    }
+
+    # The smallest axis-aligned rectangle holding the circle.
+    func bounds() -> Rect {
+        return Rect(x: self.center.x - self.radius, y: self.center.y - self.radius,
+                    width: 2.0 * self.radius, height: 2.0 * self.radius)
+    }
+}
+
+# A line segment from `start` to `end`.
+struct Segment {
+    start: Vec2
+    end: Vec2
+
+    static func new(start: Vec2, end: Vec2) -> Segment { return Segment(start: start, end: end) }
+
+    func length() -> f64 { return self.start.distance(self.end) }
+    func midpoint() -> Vec2 { return self.start.lerp(self.end, 0.5) }
+
+    # The point of the segment nearest to `point`.
+    func closest_point(point: Vec2) -> Vec2 {
+        let direction = self.end.sub(self.start)
+        let length_squared = direction.length_squared()
+        if length_squared == 0.0 { return self.start }
+        let t = (point.sub(self.start).dot(direction) / length_squared).clamp(0.0, 1.0)
+        return self.start.add(direction.scale(t))
+    }
+
+    func distance_to(point: Vec2) -> f64 {
+        return self.closest_point(point).distance(point)
+    }
+
+    # Where the two segments cross, if they do (parallel segments never do).
+    func intersection(other: Segment) -> Option<Vec2> {
+        let r = self.end.sub(self.start)
+        let s = other.end.sub(other.start)
+        let denominator = r.cross(s)
+        if denominator == 0.0 { return None }
+        let offset = other.start.sub(self.start)
+        let t = offset.cross(s) / denominator
+        let u = offset.cross(r) / denominator
+        if t < 0.0 || t > 1.0 || u < 0.0 || u > 1.0 { return None }
+        return Some(self.start.add(r.scale(t)))
+    }
+}
+
+# ----- polygons -------------------------------------------------------------
+
+# Signed area of a polygon given as x and y lists (positive when the points
+# go counter-clockwise, with y pointing up).
+func polygon_area(xs: &List<f64>, ys: &List<f64>) -> f64 {
+    let count = xs.len()
+    if count != ys.len() { panic("polygon_area needs as many x as y values") }
+    let mut total = 0.0
+    for i in 0..count {
+        let j = (i + 1) % count
+        total = total + xs.get(i) * ys.get(j) - xs.get(j) * ys.get(i)
+    }
+    return total / 2.0
+}
+
+# Whether `point` is inside the polygon (even-odd rule).
+func polygon_contains(xs: &List<f64>, ys: &List<f64>, point: Vec2) -> bool {
+    let count = xs.len()
+    let mut inside = false
+    let mut j = count - 1
+    for i in 0..count {
+        let xi = xs.get(i)
+        let yi = ys.get(i)
+        let xj = xs.get(j)
+        let yj = ys.get(j)
+        if (yi > point.y) != (yj > point.y) && point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi {
+            inside = !inside
+        }
+        j = i
+    }
+    return inside
+}
+
+# Indexes of the convex hull of the points, counter-clockwise (monotone chain).
+func convex_hull(xs: &List<f64>, ys: &List<f64>) -> List<i64> {
+    let count = xs.len()
+    let mut order = List<i64>()
+    for i in 0..count { order.add(i) }
+    # Insertion sort by (x, y): hulls are usually small inputs.
+    for i in 1..count {
+        let mut j = i
+        while j > 0 && point_before(xs, ys, order.get(j), order.get(j - 1)) {
+            order.swap(j, j - 1)
+            j = j - 1
+        }
+    }
+    let mut hull = List<i64>()
+    if count < 3 {
+        hull.extend(&order)
+        return hull
+    }
+    for pass in 0..2 {
+        let start = hull.len()
+        for k in 0..count {
+            let mut index = order.get(k)
+            if pass == 1 { index = order.get(count - 1 - k) }
+            while hull.len() >= start + 2 && turn(xs, ys, hull.get(hull.len() - 2), hull.get(hull.len() - 1), index) <= 0.0 {
+                hull.pop()
+            }
+            hull.add(index)
+        }
+        hull.pop()
+    }
+    return hull
+}
+
+func point_before(xs: &List<f64>, ys: &List<f64>, a: i64, b: i64) -> bool {
+    if xs.get(a) != xs.get(b) { return xs.get(a) < xs.get(b) }
+    return ys.get(a) < ys.get(b)
+}
+
+# Positive for a counter-clockwise turn o -> a -> b.
+func turn(xs: &List<f64>, ys: &List<f64>, o: i64, a: i64, b: i64) -> f64 {
+    return (xs.get(a) - xs.get(o)) * (ys.get(b) - ys.get(o)) - (ys.get(a) - ys.get(o)) * (xs.get(b) - xs.get(o))
+}
+
+# ----- 2D transforms ---------------------------------------------------------
+
+# A 3x3 matrix for 2D affine transforms (row-major; the last row is 0 0 1).
+struct Transform {
+    a: f64
+    b: f64
+    c: f64
+    d: f64
+    e: f64
+    f: f64
+
+    static func identity() -> Transform { return Transform(a: 1.0, b: 0.0, c: 0.0, d: 0.0, e: 1.0, f: 0.0) }
+    static func translation(x: f64, y: f64) -> Transform { return Transform(a: 1.0, b: 0.0, c: x, d: 0.0, e: 1.0, f: y) }
+    static func scaling(x: f64, y: f64) -> Transform { return Transform(a: x, b: 0.0, c: 0.0, d: 0.0, e: y, f: 0.0) }
+
+    static func rotation(angle: f64) -> Transform {
+        let c = cos(angle)
+        let s = sin(angle)
+        return Transform(a: c, b: -s, c: 0.0, d: s, e: c, f: 0.0)
+    }
+
+    # `other` applied first, then this.
+    func then_after(other: Transform) -> Transform {
+        return Transform(a: self.a * other.a + self.b * other.d,
+                         b: self.a * other.b + self.b * other.e,
+                         c: self.a * other.c + self.b * other.f + self.c,
+                         d: self.d * other.a + self.e * other.d,
+                         e: self.d * other.b + self.e * other.e,
+                         f: self.d * other.c + self.e * other.f + self.f)
+    }
+
+    # This applied first, then `next`.
+    func then(next: Transform) -> Transform {
+        return next.then_after(self)
+    }
+
+    func apply(point: Vec2) -> Vec2 {
+        return Vec2(x: self.a * point.x + self.b * point.y + self.c, y: self.d * point.x + self.e * point.y + self.f)
+    }
+
+    # Directions ignore translation.
+    func apply_vector(vector: Vec2) -> Vec2 {
+        return Vec2(x: self.a * vector.x + self.b * vector.y, y: self.d * vector.x + self.e * vector.y)
+    }
+
+    func determinant() -> f64 { return self.a * self.e - self.b * self.d }
+
+    # The undoing transform, if there is one.
+    func inverse() -> Option<Transform> {
+        let det = self.determinant()
+        if det == 0.0 { return None }
+        let ia = self.e / det
+        let ib = -self.b / det
+        let id = -self.d / det
+        let ie = self.a / det
+        return Some(Transform(a: ia, b: ib, c: -(ia * self.c + ib * self.f), d: id, e: ie,
+                              f: -(id * self.c + ie * self.f)))
+    }
+}

@@ -1,0 +1,60 @@
+abc  ~  xxabcxx  =>  2..5 abc
+a.c  ~  abc a
+c  =>  0..3 abc
+colou?r  ~  my color  =>  3..8 color
+colou?r  ~  my colour  =>  3..9 colour
+a*  ~  bbb  =>  0..0 
+a+  ~  baaab  =>  1..4 aaa
+a+?  ~  baaab  =>  1..2 a
+<.*>  ~  <a><b>  =>  0..6 <a><b>
+<.*?>  ~  <a><b>  =>  0..3 <a>
+[0-9]+  ~  abc 12345 x  =>  4..9 12345
+[^a-z ]+  ~  hello WORLD 42  =>  6..11 WORLD
+\d{3}-\d{4}  ~  call 555-1234 now  =>  5..13 555-1234
+x{2,3}  ~  xxxxx  =>  0..3 xxx
+x{2,}  ~  xxxxx  =>  0..5 xxxxx
+x{2,3}?  ~  xxxxx  =>  0..2 xx
+cat|dog  ~  hotdog  =>  3..6 dog
+(ab)+  ~  xababab  =>  1..7 ababab
+(?:ab|cd)+e  ~  abcdabe  =>  0..7 abcdabe
+^abc  ~  abcabc  =>  0..3 abc
+^abc  ~  xabc  =>  none
+abc$  ~  abcabc  =>  3..6 abc
+^$  ~    =>  0..0 
+\bis\b  ~  this is it  =>  5..7 is
+\Bis\b  ~  this is it  =>  2..4 is
+\w+@\w+\.com  ~  mail ada@example.com  =>  5..20 ada@example.com
+\s+  ~  a 	 b  =>  1..4  	 
+[\d.]+  ~  v1.2.3!  =>  1..6 1.2.3
+[a\-z]+  ~  -az-b  =>  0..4 -az-
+[]a]+  ~  ]a]b  =>  0..3 ]a]
+a|  ~  b  =>  0..0 
+(a|ab)(c|bcd)  ~  abcd  =>  0..4 abcd
+a{0}b  ~  ab  =>  1..2 b
+\.  ~  a.b  =>  1..2 .
+[[:x]  ~  x  =>  0..1 x
+4
+one|two|three
+a|b|c|d
+r_g_l_r _xpr_ss__n
+f0o
+true
+false
+true
+4
+true
+false
+a\.b\*c
+false
+false
+true
+missing ')'
+unmatched ')'
+nothing to repeat
+ok
+missing ']'
+repetition range is backwards
+repetition count is too large
+pattern ends with '\'
+unknown escape
+class range is backwards

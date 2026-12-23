@@ -258,6 +258,19 @@ impl Compiler {
             let plural = if count == 1 { "" } else { "s" };
             return fail(token, format!("{} expects {} argument{}, found {}", name, count, plural, arguments.len()));
         }
+        let temporary = !matches!(receiver, Expr::Name(_) | Expr::Field(..) | Expr::Index(..));
+        if temporary && self.is_owned(typ) && matches!(name, "is_some" | "is_none" | "is_ok" | "is_err") {
+            // Only the flag is needed: free the owned temporary right away.
+            let value = self.sum_once(typ, code);
+            self.counter += 1;
+            let result = format!("esh_t{}", self.counter);
+            let not = if matches!(name, "is_none" | "is_err") { "!" } else { "" };
+            self.prelude.push(format!("bool {} = {}{}.{};", result, not, value, flag));
+            if let Some(drop) = self.sum_drop(typ, &value) {
+                self.prelude.push(drop);
+            }
+            return Ok(("bool".into(), result));
+        }
         let ctype = self.c_type(typ);
         match name {
             "is_some" | "is_ok" => return Ok(("bool".into(), format!("({}.{})", code, flag))),

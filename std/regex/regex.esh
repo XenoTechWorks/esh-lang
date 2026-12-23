@@ -1,0 +1,769 @@
+package std.regex
+
+import std.text.*
+
+# Regular expressions that run in linear time (a Pike VM: no backtracking,
+# so no pattern can take exponential time). Patterns work on bytes; `.`
+# matches one byte other than "\n".
+#
+# Syntax: literals, `.`, classes `[abc]` `[a-z]` `[^0-9]`, escapes `\d \w \s`
+# and `\D \W \S`, `\b` `\B` (word boundary), `\n \t \r`, `\` before any
+# punctuation; `^` and `$` (start and end of the text), groups `( )` and
+# `(?: )`, alternation `|`, and repetition `* + ? {n} {n,} {n,m}`, each lazy
+# with a trailing `?`. The leftmost match wins; among matches starting
+# there, the one the pattern prefers (greedy repetition takes as much as it
+# can), as in Perl and most engines.
+#
+#     let re = Regex.compile("[a-z]+@[a-z]+\\.com") ?? Regex.never()
+#     print(re.is_match("mail ada@example.com now"))
+#     let words = Regex.compile("\\w+") ?? Regex.never()
+#     print(words.count("one two three"))
+
+# Instructions.
+const OP_BYTE: i64 = 0
+const OP_ANY: i64 = 1
+const OP_CLASS: i64 = 2
+const OP_SPLIT: i64 = 3
+const OP_JUMP: i64 = 4
+const OP_MATCH: i64 = 5
+const OP_TEXT_START: i64 = 6
+const OP_TEXT_END: i64 = 7
+const OP_WORD_BOUNDARY: i64 = 8
+const OP_NOT_WORD_BOUNDARY: i64 = 9
+
+# Syntax tree node kinds.
+const NODE_EMPTY: i64 = 0
+const NODE_BYTE: i64 = 1
+const NODE_ANY: i64 = 2
+const NODE_CLASS: i64 = 3
+const NODE_CONCAT: i64 = 4
+const NODE_ALTERNATE: i64 = 5
+const NODE_REPEAT: i64 = 6
+const NODE_ASSERT: i64 = 7
+
+# Repetition counts above this are refused (each copy is compiled).
+const MAX_REPEAT: i64 = 1000
+
+# A match: bytes start .. end of the searched text.
+struct Match {
+    start: i64
+    end: i64
+
+    func len() -> i64 { return self.end - self.start }
+    func is_empty() -> bool { return self.end == self.start }
+    # The matched part of the text that was searched.
+    func text(source: str) -> str { return source.slice(self.start, self.end) }
+}
+
+struct Regex {
+    priv ops: List<i64>
+    priv args1: List<i64>
+    priv args2: List<i64>
+    # 256 flags per character class.
+    priv classes: List<bool>
+
+    # Compiles a pattern; Err holds a description of the first problem.
+    static func compile(pattern: str) -> Result<Regex, String> {
+        let mut parser = Parser.new(pattern)
+        let root = parser.parse()
+        if parser.failed() { return Err(String.from(parser.message())) }
+        let mut program = Regex(ops: List<i64>(), args1: List<i64>(), args2: List<i64>(), classes: parser.classes())
+        program.emit_node(&parser, root)
+        program.add(OP_MATCH, 0, 0)
+        return Ok(move program)
+    }
+
+    # A regex that matches nothing (a default for `??`).
+    static func never() -> Regex {
+        let mut classes = List<bool>()
+        for i in 0..256 { classes.add(false) }
+        let mut program = Regex(ops: List<i64>(), args1: List<i64>(), args2: List<i64>(), classes: move classes)
+        program.add(OP_CLASS, 0, 0)
+        program.add(OP_MATCH, 0, 0)
+        return program
+    }
+
+    # The pattern for exactly `text` (every special character escaped).
+    static func literal(text: str) -> Regex {
+        let escaped = escape(text)
+        return Regex.compile(escaped.as_str()) ?? Regex.never()
+    }
+
+    # Whether the pattern matches anywhere in `text`.
+    func is_match(text: str) -> bool {
+        let mut vm = self.machine()
+        return vm.run(text, 0, false).is_some()
+    }
+
+    # Whether the pattern matches all of `text`.
+    func matches_all(text: str) -> bool {
+        let mut vm = self.machine()
+        vm.require_end()
+        return vm.run(text, 0, true).is_some()
+    }
+
+    func find(text: str) -> Option<Match> {
+        let mut vm = self.machine()
+        return vm.run(text, 0, false)
+    }
+
+    # The leftmost match starting at or after `start`.
+    func find_from(text: str, start: i64) -> Option<Match> {
+        if start < 0 || start > text.len() { return None }
+        let mut vm = self.machine()
+        return vm.run(text, start, false)
+    }
+
+    # The matched text of the first match, if any.
+    func find_text(text: str) -> Option<str> {
+        let found = self.find(text)?
+        return Some(text.slice(found.start, found.end))
+    }
+
+    # All matches, left to right, not overlapping. After an empty match the
+    # search moves on by one byte.
+    func find_all(text: str) -> List<Match> {
+        let mut vm = self.machine()
+        let mut out = List<Match>()
+        let mut position = 0
+        while position <= text.len() {
+            match vm.run(text, position, false) {
+                Some(m) => {
+                    out.add(m)
+                    if m.end == m.start {
+                        position = m.end + 1
+                    } else {
+                        position = m.end
+                    }
+                }
+                None => { break }
+            }
+        }
+        return out
+    }
+
+    func count(text: str) -> i64 {
+        let all = self.find_all(text)
+        return all.len()
+    }
+
+    # The text of every match.
+    func find_all_text(text: str) -> List<str> {
+        let all = self.find_all(text)
+        let mut out = List<str>()
+        for m in all { out.add(text.slice(m.start, m.end)) }
+        return out
+    }
+
+    # Every match replaced with `replacement` (taken literally).
+    func replace_all(text: str, replacement: str) -> String {
+        let all = self.find_all(text)
+        let mut out = String.with_capacity(text.len())
+        let mut last = 0
+        for m in all {
+            out.push(text.slice(last, m.start))
+            out.push(replacement)
+            last = m.end
+        }
+        out.push(text.slice(last, text.len()))
+        return out
+    }
+
+    # The first match replaced.
+    func replace_first(text: str, replacement: str) -> String {
+        let mut out = String.with_capacity(text.len())
+        match self.find(text) {
+            Some(m) => {
+                out.push(text.slice(0, m.start))
+                out.push(replacement)
+                out.push(text.slice(m.end, text.len()))
+            }
+            None => { out.push(text) }
+        }
+        return out
+    }
+
+    # The pieces between matches (empty matches at the ends are ignored).
+    func split(text: str) -> List<str> {
+        let all = self.find_all(text)
+        let mut out = List<str>()
+        let mut last = 0
+        for m in all {
+            if m.end == m.start && (m.start == 0 || m.start == text.len()) { continue }
+            out.add(text.slice(last, m.start))
+            last = m.end
+        }
+        out.add(text.slice(last, text.len()))
+        return out
+    }
+
+    # Number of instructions.
+    func size() -> i64 { return self.ops.len() }
+
+    priv func machine() -> Vm {
+        return Vm.new(&self.ops, &self.args1, &self.args2, &self.classes)
+    }
+
+    # ----- code generation ---------------------------------------------------
+
+    priv mut func add(op: i64, a: i64, b: i64) -> i64 {
+        self.ops.add(op)
+        self.args1.add(a)
+        self.args2.add(b)
+        return self.ops.len() - 1
+    }
+
+    priv mut func patch(at: i64, a: i64, b: i64) {
+        self.args1.set(at, a)
+        self.args2.set(at, b)
+    }
+
+    priv mut func emit_node(parser: &Parser, node: i64) {
+        let kind = parser.kind_of(node)
+        if kind == NODE_EMPTY { return }
+        if kind == NODE_BYTE {
+            self.add(OP_BYTE, parser.value_of(node), 0)
+            return
+        }
+        if kind == NODE_ANY {
+            self.add(OP_ANY, 0, 0)
+            return
+        }
+        if kind == NODE_CLASS {
+            self.add(OP_CLASS, parser.value_of(node), 0)
+            return
+        }
+        if kind == NODE_ASSERT {
+            self.add(parser.value_of(node), 0, 0)
+            return
+        }
+        if kind == NODE_CONCAT {
+            self.emit_node(parser, parser.left_of(node))
+            self.emit_node(parser, parser.right_of(node))
+            return
+        }
+        if kind == NODE_ALTERNATE {
+            # split first, second; first: left; jump end; second: right; end:
+            let split = self.add(OP_SPLIT, 0, 0)
+            self.emit_node(parser, parser.left_of(node))
+            let jump = self.add(OP_JUMP, 0, 0)
+            let second = self.ops.len()
+            self.emit_node(parser, parser.right_of(node))
+            self.patch(split, split + 1, second)
+            self.patch(jump, self.ops.len(), 0)
+            return
+        }
+        # NODE_REPEAT: `low` required copies, then optional copies or a loop.
+        let child = parser.left_of(node)
+        let low = parser.value_of(node)
+        let high = parser.high_of(node)
+        let greedy = parser.greedy_of(node)
+        for i in 0..low {
+            self.emit_node(parser, child)
+        }
+        if high < 0 {
+            # loop: split body, end; body; jump loop; end:
+            let split = self.add(OP_SPLIT, 0, 0)
+            self.emit_node(parser, child)
+            self.add(OP_JUMP, split, 0)
+            self.prefer(split, split + 1, self.ops.len(), greedy)
+            return
+        }
+        let mut splits = List<i64>()
+        for i in low..high {
+            splits.add(self.add(OP_SPLIT, 0, 0))
+            self.emit_node(parser, child)
+        }
+        let end = self.ops.len()
+        for at in splits {
+            self.prefer(at, at + 1, end, greedy)
+        }
+    }
+
+    # A split that tries `take` first when greedy, `skip` first when lazy.
+    priv mut func prefer(at: i64, take: i64, skip: i64, greedy: bool) {
+        if greedy {
+            self.patch(at, take, skip)
+        } else {
+            self.patch(at, skip, take)
+        }
+    }
+}
+
+# `text` with every regex special character escaped by `\`.
+func escape(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    for byte in text {
+        if !is_alnum(byte) && byte != 95 && byte < 128 && byte > 32 { out.push_byte(92) }
+        out.push_byte(byte)
+    }
+    return out
+}
+
+func is_word_byte(byte: i64) -> bool {
+    return is_alnum(byte) || byte == 95
+}
+
+# ----- the virtual machine -----------------------------------------------------
+
+# Runs a program over a text. Threads advance in lockstep, one byte at a
+# time; each remembers where its match started. Two thread lists (current
+# and next) are kept in `pcs`/`starts` slots 0 and 1.
+struct Vm {
+    priv ops: List<i64>
+    priv args1: List<i64>
+    priv args2: List<i64>
+    priv classes: List<bool>
+    priv pcs0: List<i64>
+    priv starts0: List<i64>
+    priv pcs1: List<i64>
+    priv starts1: List<i64>
+    priv marks: List<i64>
+    priv generation: i64
+    priv must_end: bool
+
+    static func new(ops: &List<i64>, args1: &List<i64>, args2: &List<i64>, classes: &List<bool>) -> Vm {
+        let mut marks = List<i64>()
+        for i in 0..ops.len() { marks.add(0) }
+        return Vm(ops: ops.copy(), args1: args1.copy(), args2: args2.copy(), classes: classes.copy(),
+                  pcs0: List<i64>(), starts0: List<i64>(), pcs1: List<i64>(), starts1: List<i64>(),
+                  marks: move marks, generation: 0, must_end: false)
+    }
+
+    # Accept a match only where the text ends.
+    mut func require_end() { self.must_end = true }
+
+    # The preferred leftmost match at or after `start` (only at `start` when
+    # `anchored`).
+    mut func run(text: str, start: i64, anchored: bool) -> Option<Match> {
+        self.pcs0.clear()
+        self.starts0.clear()
+        let mut current = 0
+        let mut found = false
+        let mut best_start = -1
+        let mut best_end = -1
+        let mut position = start
+        while true {
+            if !found && (!anchored || position == start) {
+                self.add_thread(current, 0, position, position, text)
+            }
+            if self.count(current) == 0 {
+                # No thread is alive here: try the next start position.
+                if found || anchored || position >= text.len() { break }
+                self.generation = self.generation + 1
+                position = position + 1
+                continue
+            }
+            self.generation = self.generation + 1
+            let other = 1 - current
+            self.clear_list(other)
+            let byte = byte_or_end(text, position)
+            for t in 0..self.count(current) {
+                let pc = self.pc_of(current, t)
+                let thread_start = self.start_of(current, t)
+                let op = self.ops.get(pc)
+                if op == OP_MATCH {
+                    if !self.must_end || position == text.len() {
+                        found = true
+                        best_start = thread_start
+                        best_end = position
+                        # Threads after this one have lower priority.
+                        break
+                    }
+                    continue
+                }
+                if byte < 0 { continue }
+                let mut advance = false
+                if op == OP_BYTE {
+                    advance = self.args1.get(pc) == byte
+                } else if op == OP_ANY {
+                    advance = byte != 10
+                } else if op == OP_CLASS {
+                    advance = self.classes.get(self.args1.get(pc) * 256 + byte)
+                }
+                if advance {
+                    self.add_thread(other, pc + 1, thread_start, position + 1, text)
+                }
+            }
+            current = other
+            # Past the end no thread can advance, so nothing is left to run.
+            if position >= text.len() { break }
+            position = position + 1
+        }
+        if !found { return None }
+        return Some(Match(start: best_start, end: best_end))
+    }
+
+    # Adds `pc` to list `which`, following jumps, splits (in priority order)
+    # and assertions that hold at `position`.
+    priv mut func add_thread(which: i64, pc: i64, thread_start: i64, position: i64, text: str) {
+        if self.marks.get(pc) == self.generation + 1 { return }
+        self.marks.set(pc, self.generation + 1)
+        let op = self.ops.get(pc)
+        if op == OP_JUMP {
+            self.add_thread(which, self.args1.get(pc), thread_start, position, text)
+            return
+        }
+        if op == OP_SPLIT {
+            self.add_thread(which, self.args1.get(pc), thread_start, position, text)
+            self.add_thread(which, self.args2.get(pc), thread_start, position, text)
+            return
+        }
+        if op == OP_TEXT_START {
+            if position == 0 { self.add_thread(which, pc + 1, thread_start, position, text) }
+            return
+        }
+        if op == OP_TEXT_END {
+            if position == text.len() { self.add_thread(which, pc + 1, thread_start, position, text) }
+            return
+        }
+        if op == OP_WORD_BOUNDARY || op == OP_NOT_WORD_BOUNDARY {
+            let before = position > 0 && is_word_byte(text.byte_at(position - 1))
+            let after = position < text.len() && is_word_byte(text.byte_at(position))
+            let boundary = before != after
+            if boundary == (op == OP_WORD_BOUNDARY) { self.add_thread(which, pc + 1, thread_start, position, text) }
+            return
+        }
+        if which == 0 {
+            self.pcs0.add(pc)
+            self.starts0.add(thread_start)
+        } else {
+            self.pcs1.add(pc)
+            self.starts1.add(thread_start)
+        }
+    }
+
+    priv func count(which: i64) -> i64 {
+        if which == 0 { return self.pcs0.len() }
+        return self.pcs1.len()
+    }
+
+    priv func pc_of(which: i64, index: i64) -> i64 {
+        if which == 0 { return self.pcs0.get(index) }
+        return self.pcs1.get(index)
+    }
+
+    priv func start_of(which: i64, index: i64) -> i64 {
+        if which == 0 { return self.starts0.get(index) }
+        return self.starts1.get(index)
+    }
+
+    priv mut func clear_list(which: i64) {
+        if which == 0 {
+            self.pcs0.clear()
+            self.starts0.clear()
+        } else {
+            self.pcs1.clear()
+            self.starts1.clear()
+        }
+    }
+}
+
+func byte_or_end(text: str, position: i64) -> i64 {
+    if position < text.len() { return text.byte_at(position) }
+    return -1
+}
+
+# ----- parsing -------------------------------------------------------------------
+
+# Recursive descent into a syntax tree kept in parallel lists.
+struct Parser {
+    priv pattern: str
+    priv position: i64
+    priv error: str
+    priv kinds: List<i64>
+    priv values: List<i64>
+    priv lefts: List<i64>
+    priv rights: List<i64>
+    priv highs: List<i64>
+    priv greedies: List<bool>
+    priv class_flags: List<bool>
+
+    static func new(pattern: str) -> Parser {
+        return Parser(pattern: pattern, position: 0, error: "", kinds: List<i64>(), values: List<i64>(),
+                      lefts: List<i64>(), rights: List<i64>(), highs: List<i64>(), greedies: List<bool>(),
+                      class_flags: List<bool>())
+    }
+
+    func failed() -> bool { return self.error.len() > 0 }
+    func message() -> str { return self.error }
+    func classes() -> List<bool> { return self.class_flags.copy() }
+
+    func kind_of(node: i64) -> i64 { return self.kinds.get(node) }
+    func value_of(node: i64) -> i64 { return self.values.get(node) }
+    func left_of(node: i64) -> i64 { return self.lefts.get(node) }
+    func right_of(node: i64) -> i64 { return self.rights.get(node) }
+    func high_of(node: i64) -> i64 { return self.highs.get(node) }
+    func greedy_of(node: i64) -> bool { return self.greedies.get(node) }
+
+    # The whole pattern.
+    mut func parse() -> i64 {
+        let root = self.alternation(0)
+        if !self.failed() && self.position < self.pattern.len() {
+            self.fail("unmatched ')'")
+        }
+        return root
+    }
+
+    priv mut func node(kind: i64, value: i64, left: i64, right: i64) -> i64 {
+        self.kinds.add(kind)
+        self.values.add(value)
+        self.lefts.add(left)
+        self.rights.add(right)
+        self.highs.add(0)
+        self.greedies.add(true)
+        return self.kinds.len() - 1
+    }
+
+    priv mut func fail(message: str) {
+        if self.error.len() == 0 { self.error = message }
+    }
+
+    priv func at_end() -> bool { return self.position >= self.pattern.len() }
+    priv func peek() -> i64 { return self.pattern.byte_at(self.position) }
+
+    priv mut func alternation(depth: i64) -> i64 {
+        if depth > 200 {
+            self.fail("pattern nests too deeply")
+            return self.node(NODE_EMPTY, 0, -1, -1)
+        }
+        let mut left = self.sequence(depth)
+        while !self.failed() && !self.at_end() && self.peek() == 124 {
+            self.position = self.position + 1
+            let right = self.sequence(depth)
+            left = self.node(NODE_ALTERNATE, 0, left, right)
+        }
+        return left
+    }
+
+    priv mut func sequence(depth: i64) -> i64 {
+        let mut result = self.node(NODE_EMPTY, 0, -1, -1)
+        while !self.failed() && !self.at_end() {
+            let byte = self.peek()
+            if byte == 124 || byte == 41 { break }
+            let item = self.repetition(depth)
+            result = self.node(NODE_CONCAT, 0, result, item)
+        }
+        return result
+    }
+
+    priv mut func repetition(depth: i64) -> i64 {
+        let mut item = self.atom(depth)
+        while !self.failed() && !self.at_end() {
+            let byte = self.peek()
+            let mut low = 0
+            let mut high = -1
+            if byte == 42 {
+                self.position = self.position + 1
+            } else if byte == 43 {
+                low = 1
+                self.position = self.position + 1
+            } else if byte == 63 {
+                high = 1
+                self.position = self.position + 1
+            } else if byte == 123 && self.counted_ahead() {
+                self.position = self.position + 1
+                low = self.number()
+                high = low
+                if !self.at_end() && self.peek() == 44 {
+                    self.position = self.position + 1
+                    if !self.at_end() && self.peek() == 125 {
+                        high = -1
+                    } else {
+                        high = self.number()
+                    }
+                }
+                self.position = self.position + 1
+                if high >= 0 && high < low {
+                    self.fail("repetition range is backwards")
+                    return item
+                }
+                if low > MAX_REPEAT || high > MAX_REPEAT {
+                    self.fail("repetition count is too large")
+                    return item
+                }
+            } else {
+                break
+            }
+            let kind = self.kinds.get(item)
+            if kind == NODE_EMPTY || kind == NODE_ASSERT {
+                self.fail("nothing to repeat")
+                return item
+            }
+            let repeat = self.node(NODE_REPEAT, low, item, -1)
+            self.highs.set(repeat, high)
+            if !self.at_end() && self.peek() == 63 {
+                self.greedies.set(repeat, false)
+                self.position = self.position + 1
+            }
+            item = repeat
+        }
+        return item
+    }
+
+    # Whether a `{` starts a valid count like {3}, {2,} or {2,5}.
+    priv func counted_ahead() -> bool {
+        let mut i = self.position + 1
+        let mut digits = 0
+        while i < self.pattern.len() && is_digit(self.pattern.byte_at(i)) {
+            i = i + 1
+            digits = digits + 1
+        }
+        if digits == 0 || i >= self.pattern.len() { return false }
+        if self.pattern.byte_at(i) == 125 { return true }
+        if self.pattern.byte_at(i) != 44 { return false }
+        i = i + 1
+        while i < self.pattern.len() && is_digit(self.pattern.byte_at(i)) { i = i + 1 }
+        return i < self.pattern.len() && self.pattern.byte_at(i) == 125
+    }
+
+    priv mut func number() -> i64 {
+        let mut value = 0
+        while !self.at_end() && is_digit(self.peek()) {
+            if value <= MAX_REPEAT { value = value * 10 + self.peek() - 48 }
+            self.position = self.position + 1
+        }
+        return value
+    }
+
+    priv mut func atom(depth: i64) -> i64 {
+        let byte = self.peek()
+        self.position = self.position + 1
+        if byte == 40 {
+            if self.position + 1 < self.pattern.len() && self.peek() == 63 && self.pattern.byte_at(self.position + 1) == 58 {
+                self.position = self.position + 2
+            }
+            let inner = self.alternation(depth + 1)
+            if self.at_end() || self.peek() != 41 {
+                self.fail("missing ')'")
+                return inner
+            }
+            self.position = self.position + 1
+            return inner
+        }
+        if byte == 91 { return self.class_set() }
+        if byte == 46 { return self.node(NODE_ANY, 0, -1, -1) }
+        if byte == 94 { return self.node(NODE_ASSERT, OP_TEXT_START, -1, -1) }
+        if byte == 36 { return self.node(NODE_ASSERT, OP_TEXT_END, -1, -1) }
+        if byte == 42 || byte == 43 || byte == 63 {
+            self.fail("nothing to repeat")
+            return self.node(NODE_EMPTY, 0, -1, -1)
+        }
+        if byte == 92 { return self.escape_atom() }
+        return self.node(NODE_BYTE, byte, -1, -1)
+    }
+
+    priv mut func escape_atom() -> i64 {
+        if self.at_end() {
+            self.fail("pattern ends with '\\'")
+            return self.node(NODE_EMPTY, 0, -1, -1)
+        }
+        let byte = self.peek()
+        self.position = self.position + 1
+        if byte == 98 { return self.node(NODE_ASSERT, OP_WORD_BOUNDARY, -1, -1) }
+        if byte == 66 { return self.node(NODE_ASSERT, OP_NOT_WORD_BOUNDARY, -1, -1) }
+        if is_class_escape(byte) {
+            let class = self.new_class()
+            self.add_escape(class, byte)
+            return self.node(NODE_CLASS, class, -1, -1)
+        }
+        let literal = escaped_byte(byte)
+        if literal < 0 {
+            self.fail("unknown escape")
+            return self.node(NODE_EMPTY, 0, -1, -1)
+        }
+        return self.node(NODE_BYTE, literal, -1, -1)
+    }
+
+    # `[...]` after the `[`.
+    priv mut func class_set() -> i64 {
+        let class = self.new_class()
+        let mut negated = false
+        if !self.at_end() && self.peek() == 94 {
+            negated = true
+            self.position = self.position + 1
+        }
+        let mut first = true
+        while true {
+            if self.at_end() {
+                self.fail("missing ']'")
+                return self.node(NODE_EMPTY, 0, -1, -1)
+            }
+            let byte = self.peek()
+            if byte == 93 && !first { break }
+            first = false
+            self.position = self.position + 1
+            let mut low = byte
+            if byte == 92 {
+                if self.at_end() { continue }
+                let escape = self.peek()
+                self.position = self.position + 1
+                if is_class_escape(escape) {
+                    self.add_escape(class, escape)
+                    continue
+                }
+                low = escaped_byte(escape)
+                if low < 0 {
+                    self.fail("unknown escape")
+                    return self.node(NODE_EMPTY, 0, -1, -1)
+                }
+            }
+            let mut high = low
+            if self.position + 1 < self.pattern.len() && self.peek() == 45 && self.pattern.byte_at(self.position + 1) != 93 {
+                self.position = self.position + 1
+                high = self.peek()
+                self.position = self.position + 1
+                if high == 92 && !self.at_end() {
+                    high = escaped_byte(self.peek())
+                    self.position = self.position + 1
+                }
+                if high < low {
+                    self.fail("class range is backwards")
+                    return self.node(NODE_EMPTY, 0, -1, -1)
+                }
+            }
+            for b in low..high + 1 { self.class_flags.set(class * 256 + b, true) }
+        }
+        self.position = self.position + 1
+        if negated {
+            for b in 0..256 {
+                let at = class * 256 + b
+                self.class_flags.set(at, !self.class_flags.get(at))
+            }
+        }
+        return self.node(NODE_CLASS, class, -1, -1)
+    }
+
+    priv mut func new_class() -> i64 {
+        let id = self.class_flags.len() / 256
+        for i in 0..256 { self.class_flags.add(false) }
+        return id
+    }
+
+    # \d \w \s and their negations into class `class`.
+    priv mut func add_escape(class: i64, escape: i64) {
+        let lower = to_lower(escape)
+        for b in 0..256 {
+            let mut member = false
+            if lower == 100 { member = is_digit(b) }
+            if lower == 119 { member = is_word_byte(b) }
+            if lower == 115 { member = is_space(b) }
+            if escape != lower { member = !member }
+            if member { self.class_flags.set(class * 256 + b, true) }
+        }
+    }
+}
+
+func is_class_escape(byte: i64) -> bool {
+    return byte == 100 || byte == 68 || byte == 119 || byte == 87 || byte == 115 || byte == 83
+}
+
+# The byte an escape stands for, or -1 for an unknown letter escape.
+func escaped_byte(byte: i64) -> i64 {
+    if byte == 110 { return 10 }
+    if byte == 116 { return 9 }
+    if byte == 114 { return 13 }
+    if byte == 48 { return 0 }
+    if is_alnum(byte) { return -1 }
+    return byte
+}

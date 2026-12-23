@@ -1,0 +1,111 @@
+import std.regex.*
+import std.text.*
+
+func re(pattern: str) -> Regex {
+    return Regex.compile(pattern) ?? Regex.never()
+}
+
+# "start..end" of the first match, or "none".
+func first(pattern: str, text: str) -> String {
+    let r = re(pattern)
+    let mut out = String.new()
+    match r.find(text) {
+        Some(m) => {
+            out.push_i64(m.start)
+            out.push("..")
+            out.push_i64(m.end)
+            out.push(" ")
+            out.push(m.text(text))
+        }
+        None => { out.push("none") }
+    }
+    return out
+}
+
+func check(pattern: str, text: str) {
+    let result = first(pattern, text)
+    let mut line = String.from(pattern)
+    line.push("  ~  ")
+    line.push(text)
+    line.push("  =>  ")
+    line.push(result.as_str())
+    print(line.as_str())
+}
+
+func error_of(pattern: str) -> String {
+    match Regex.compile(pattern) {
+        Ok(r) => { return String.from("ok") }
+        Err(message) => { return message }
+    }
+}
+
+func main() {
+    check("abc", "xxabcxx")
+    check("a.c", "abc a\nc")
+    check("colou?r", "my color")
+    check("colou?r", "my colour")
+    check("a*", "bbb")
+    check("a+", "baaab")
+    check("a+?", "baaab")
+    check("<.*>", "<a><b>")
+    check("<.*?>", "<a><b>")
+    check("[0-9]+", "abc 12345 x")
+    check("[^a-z ]+", "hello WORLD 42")
+    check("\\d{3}-\\d{4}", "call 555-1234 now")
+    check("x{2,3}", "xxxxx")
+    check("x{2,}", "xxxxx")
+    check("x{2,3}?", "xxxxx")
+    check("cat|dog", "hotdog")
+    check("(ab)+", "xababab")
+    check("(?:ab|cd)+e", "abcdabe")
+    check("^abc", "abcabc")
+    check("^abc", "xabc")
+    check("abc$", "abcabc")
+    check("^$", "")
+    check("\\bis\\b", "this is it")
+    check("\\Bis\\b", "this is it")
+    check("\\w+@\\w+\\.com", "mail ada@example.com")
+    check("\\s+", "a \t b")
+    check("[\\d.]+", "v1.2.3!")
+    check("[a\\-z]+", "-az-b")
+    check("[]a]+", "]a]b")
+    check("a|", "b")
+    check("(a|ab)(c|bcd)", "abcd")
+    check("a{0}b", "ab")
+    check("\\.", "a.b")
+    check("[[:x]", "x")
+
+    let words = re("\\w+")
+    print(words.count("the quick brown fox"))
+    let parts = words.find_all_text("one, two;three")
+    print(join(&parts, "|").as_str())
+    let commas = re("\\s*,\\s*")
+    let pieces = commas.split("a , b,c ,d")
+    print(join(&pieces, "|").as_str())
+    let replaced = re("[aeiou]").replace_all("regular expression", "_")
+    print(replaced.as_str())
+    let once = re("o").replace_first("foo", "0")
+    print(once.as_str())
+    print(re("\\d+").matches_all("12345"))
+    print(re("\\d+").matches_all("123a45"))
+    print(re("a|ab").matches_all("ab"))
+    let empty_matches = re("x*").find_all("abc")
+    print(empty_matches.len())
+    let literal = Regex.literal("1+1=2?")
+    print(literal.is_match("is 1+1=2? yes"))
+    print(literal.is_match("11=2"))
+    let escaped = escape("a.b*c")
+    print(escaped.as_str())
+
+    # Patterns that take exponential time with backtracking engines.
+    let mut long = String.new()
+    for i in 0..5000 { long.push("a") }
+    print(re("(a|aa)*b").is_match(long.as_str()))
+    print(re("(a*)*b").is_match(long.as_str()))
+    print(re("(a+)+$").is_match(long.as_str()))
+
+    for bad in ["(ab", "ab)", "*a", "a**", "[abc", "a{3,1}", "x{5000}", "\\", "\\q", "[z-a]"] {
+        let message = error_of(bad)
+        print(message.as_str())
+    }
+}

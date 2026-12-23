@@ -1,0 +1,490 @@
+package std.graph
+
+# Graphs over nodes numbered 0 .. count-1, with optional edge weights:
+# breadth- and depth-first search, shortest paths (BFS and Dijkstra),
+# topological order, connected components, minimum spanning tree, and a
+# union-find structure.
+#
+#     let mut roads = Graph.undirected(4)
+#     roads.add_weighted(0, 1, 2.5)
+#     roads.add_weighted(1, 2, 1.0)
+#     let route = roads.cheapest_path(0, 2) ?? List<i64>()
+#     print(roads.distances_from(0)[2])
+
+# The cost of an unreachable node.
+func infinity() -> f64 { return 1.0 / 0.0 }
+
+struct Graph {
+    priv targets: List<List<i64>>
+    priv weights: List<List<f64>>
+    priv directed: bool
+    priv edges: i64
+
+    static func directed(count: i64) -> Graph { return Graph.make(count, true) }
+    static func undirected(count: i64) -> Graph { return Graph.make(count, false) }
+
+    static func make(count: i64, directed: bool) -> Graph {
+        if count < 0 { panic("a graph cannot have a negative node count") }
+        let mut targets = List<List<i64>>()
+        let mut weights = List<List<f64>>()
+        for i in 0..count {
+            targets.add(List<i64>())
+            weights.add(List<f64>())
+        }
+        return Graph(targets: move targets, weights: move weights, directed: directed, edges: 0)
+    }
+
+    func node_count() -> i64 { return self.targets.len() }
+    func edge_count() -> i64 { return self.edges }
+    func is_directed() -> bool { return self.directed }
+
+    # Adds a node with no edges; returns its number.
+    mut func add_node() -> i64 {
+        self.targets.add(List<i64>())
+        self.weights.add(List<f64>())
+        return self.targets.len() - 1
+    }
+
+    mut func add_edge(from: i64, to: i64) {
+        self.add_weighted(from, to, 1.0)
+    }
+
+    mut func add_weighted(from: i64, to: i64, weight: f64) {
+        self.check(from)
+        self.check(to)
+        self.targets[from].add(to)
+        self.weights[from].add(weight)
+        if !self.directed && from != to {
+            self.targets[to].add(from)
+            self.weights[to].add(weight)
+        }
+        self.edges = self.edges + 1
+    }
+
+    func has_edge(from: i64, to: i64) -> bool {
+        self.check(from)
+        return self.targets[from].contains(to)
+    }
+
+    # Nodes reached by one edge from `node`.
+    func neighbors(node: i64) -> List<i64> {
+        self.check(node)
+        return self.targets[node].copy()
+    }
+
+    # Edges leaving `node` (for undirected graphs, edges touching it).
+    func degree(node: i64) -> i64 {
+        self.check(node)
+        return self.targets[node].len()
+    }
+
+    # Nodes in the order a breadth-first search from `start` visits them.
+    func bfs_order(start: i64) -> List<i64> {
+        self.check(start)
+        let mut seen = self.marks()
+        let mut order = List<i64>()
+        seen.set(start, true)
+        order.add(start)
+        let mut next = 0
+        while next < order.len() {
+            let node = order.get(next)
+            next = next + 1
+            for i in 0..self.targets[node].len() {
+                let target = self.targets[node].get(i)
+                if !seen.get(target) {
+                    seen.set(target, true)
+                    order.add(target)
+                }
+            }
+        }
+        return order
+    }
+
+    # Nodes in depth-first preorder from `start` (neighbors in insertion order).
+    func dfs_order(start: i64) -> List<i64> {
+        self.check(start)
+        let mut seen = self.marks()
+        let mut order = List<i64>()
+        let mut stack = List<i64>()
+        stack.add(start)
+        while stack.len() > 0 {
+            let node = stack.pop()
+            if seen.get(node) { continue }
+            seen.set(node, true)
+            order.add(node)
+            let mut i = self.targets[node].len() - 1
+            while i >= 0 {
+                let target = self.targets[node].get(i)
+                if !seen.get(target) { stack.add(target) }
+                i = i - 1
+            }
+        }
+        return order
+    }
+
+    # Fewest edges from `start` to every node (-1 when unreachable).
+    func hops_from(start: i64) -> List<i64> {
+        self.check(start)
+        let mut hops = List<i64>()
+        for i in 0..self.node_count() { hops.add(-1) }
+        let mut queue = List<i64>()
+        hops.set(start, 0)
+        queue.add(start)
+        let mut next = 0
+        while next < queue.len() {
+            let node = queue.get(next)
+            next = next + 1
+            for i in 0..self.targets[node].len() {
+                let target = self.targets[node].get(i)
+                if hops.get(target) < 0 {
+                    hops.set(target, hops.get(node) + 1)
+                    queue.add(target)
+                }
+            }
+        }
+        return hops
+    }
+
+    # A path with the fewest edges, start and goal included.
+    func shortest_path(start: i64, goal: i64) -> Option<List<i64>> {
+        self.check(start)
+        self.check(goal)
+        let mut previous = List<i64>()
+        for i in 0..self.node_count() { previous.add(-2) }
+        previous.set(start, -1)
+        let mut queue = List<i64>()
+        queue.add(start)
+        let mut next = 0
+        while next < queue.len() && previous.get(goal) == -2 {
+            let node = queue.get(next)
+            next = next + 1
+            for i in 0..self.targets[node].len() {
+                let target = self.targets[node].get(i)
+                if previous.get(target) == -2 {
+                    previous.set(target, node)
+                    queue.add(target)
+                }
+            }
+        }
+        if previous.get(goal) == -2 { return None }
+        return Some(walk_back(&previous, goal))
+    }
+
+    # Cheapest paths from `start` to every node (Dijkstra; weights must not be
+    # negative).
+    func shortest_paths(start: i64) -> ShortestPaths {
+        self.check(start)
+        let count = self.node_count()
+        let mut distance = List<f64>()
+        let mut previous = List<i64>()
+        for i in 0..count {
+            distance.add(infinity())
+            previous.add(-1)
+        }
+        let mut done = self.marks()
+        let mut queue = MinQueue.new()
+        distance.set(start, 0.0)
+        queue.push(0.0, start)
+        while queue.len() > 0 {
+            let node = queue.pop()
+            if done.get(node) { continue }
+            done.set(node, true)
+            for i in 0..self.targets[node].len() {
+                let target = self.targets[node].get(i)
+                let weight = self.weights[node].get(i)
+                if weight < 0.0 { panic("shortest_paths needs weights that are not negative") }
+                let through = distance.get(node) + weight
+                if through < distance.get(target) {
+                    distance.set(target, through)
+                    previous.set(target, node)
+                    queue.push(through, target)
+                }
+            }
+        }
+        return ShortestPaths.of(move distance, move previous)
+    }
+
+    # Cheapest total weight from `start` to every node (infinity when unreachable).
+    func distances_from(start: i64) -> List<f64> {
+        let paths = self.shortest_paths(start)
+        return paths.distances()
+    }
+
+    # A path with the cheapest total weight, start and goal included.
+    func cheapest_path(start: i64, goal: i64) -> Option<List<i64>> {
+        self.check(goal)
+        let paths = self.shortest_paths(start)
+        return paths.path_to(goal)
+    }
+
+    # Total weight of the cheapest path, if there is one.
+    func path_cost(start: i64, goal: i64) -> Option<f64> {
+        self.check(goal)
+        let paths = self.shortest_paths(start)
+        return paths.cost_to(goal)
+    }
+
+    # Nodes ordered so every edge goes forward (Kahn's algorithm); None when
+    # the graph has a cycle. Only for directed graphs.
+    func topological_order() -> Option<List<i64>> {
+        if !self.directed { panic("topological_order needs a directed graph") }
+        let count = self.node_count()
+        let mut incoming = List<i64>()
+        for i in 0..count { incoming.add(0) }
+        for node in 0..count {
+            for i in 0..self.targets[node].len() {
+                let target = self.targets[node].get(i)
+                incoming.set(target, incoming.get(target) + 1)
+            }
+        }
+        let mut order = List<i64>()
+        for node in 0..count {
+            if incoming.get(node) == 0 { order.add(node) }
+        }
+        let mut next = 0
+        while next < order.len() {
+            let node = order.get(next)
+            next = next + 1
+            for i in 0..self.targets[node].len() {
+                let target = self.targets[node].get(i)
+                incoming.set(target, incoming.get(target) - 1)
+                if incoming.get(target) == 0 { order.add(target) }
+            }
+        }
+        if order.len() != count { return None }
+        return Some(move order)
+    }
+
+    func has_cycle() -> bool {
+        if self.directed { return self.topological_order().is_none() }
+        # Undirected: a forest has exactly nodes - components edges.
+        let mut sets = UnionFind.new(self.node_count())
+        for node in 0..self.node_count() {
+            for i in 0..self.targets[node].len() {
+                let target = self.targets[node].get(i)
+                if node == target { return true }
+                if node < target && !sets.union(node, target) { return true }
+            }
+        }
+        return self.edge_count() > self.node_count() - sets.count()
+    }
+
+    # A component number for every node; nodes joined by edges (in either
+    # direction) share a number. Numbers start at 0 in node order.
+    func components() -> List<i64> {
+        let count = self.node_count()
+        let mut sets = UnionFind.new(count)
+        for node in 0..count {
+            for i in 0..self.targets[node].len() {
+                sets.union(node, self.targets[node].get(i))
+            }
+        }
+        let mut label = List<i64>()
+        let mut numbers = List<i64>()
+        for i in 0..count {
+            label.add(-1)
+            numbers.add(-1)
+        }
+        let mut next = 0
+        for node in 0..count {
+            let root = sets.find(node)
+            if numbers.get(root) < 0 {
+                numbers.set(root, next)
+                next = next + 1
+            }
+            label.set(node, numbers.get(root))
+        }
+        return label
+    }
+
+    func component_count() -> i64 {
+        let labels = self.components()
+        return (labels.max() ?? -1) + 1
+    }
+
+    # Total weight of a minimum spanning forest (Prim). Undirected only.
+    func spanning_tree_weight() -> f64 {
+        if self.directed { panic("spanning_tree_weight needs an undirected graph") }
+        let count = self.node_count()
+        let mut in_tree = self.marks()
+        let mut best = List<f64>()
+        for i in 0..count { best.add(infinity()) }
+        let mut total = 0.0
+        for root in 0..count {
+            if in_tree.get(root) { continue }
+            best.set(root, 0.0)
+            while true {
+                let mut node = -1
+                for candidate in 0..count {
+                    if !in_tree.get(candidate) && best.get(candidate) < infinity() {
+                        if node < 0 || best.get(candidate) < best.get(node) { node = candidate }
+                    }
+                }
+                if node < 0 { break }
+                in_tree.set(node, true)
+                total = total + best.get(node)
+                for i in 0..self.targets[node].len() {
+                    let target = self.targets[node].get(i)
+                    let weight = self.weights[node].get(i)
+                    if !in_tree.get(target) && weight < best.get(target) { best.set(target, weight) }
+                }
+            }
+        }
+        return total
+    }
+
+    priv func marks() -> List<bool> {
+        let mut marks = List<bool>()
+        for i in 0..self.node_count() { marks.add(false) }
+        return marks
+    }
+
+    priv func check(node: i64) {
+        if node < 0 || node >= self.targets.len() { panic("graph node out of range") }
+    }
+}
+
+# Follows `previous` links back from `goal` and returns the path in order.
+func walk_back(previous: &List<i64>, goal: i64) -> List<i64> {
+    let mut path = List<i64>()
+    let mut node = goal
+    while node >= 0 {
+        path.add(node)
+        node = previous.get(node)
+    }
+    path.reverse()
+    return path
+}
+
+# Disjoint sets with path halving and union by size.
+struct UnionFind {
+    priv parent: List<i64>
+    priv size: List<i64>
+    priv sets: i64
+
+    static func new(count: i64) -> UnionFind {
+        let mut parent = List<i64>()
+        let mut size = List<i64>()
+        for i in 0..count {
+            parent.add(i)
+            size.add(1)
+        }
+        return UnionFind(parent: move parent, size: move size, sets: count)
+    }
+
+    # The representative of the set holding `item`.
+    mut func find(item: i64) -> i64 {
+        let mut node = item
+        while self.parent.get(node) != node {
+            let grandparent = self.parent.get(self.parent.get(node))
+            self.parent.set(node, grandparent)
+            node = grandparent
+        }
+        return node
+    }
+
+    # Joins the two sets; false if they were already one.
+    mut func union(a: i64, b: i64) -> bool {
+        let mut root_a = self.find(a)
+        let mut root_b = self.find(b)
+        if root_a == root_b { return false }
+        if self.size.get(root_a) < self.size.get(root_b) {
+            let swap = root_a
+            root_a = root_b
+            root_b = swap
+        }
+        self.parent.set(root_b, root_a)
+        self.size.set(root_a, self.size.get(root_a) + self.size.get(root_b))
+        self.sets = self.sets - 1
+        return true
+    }
+
+    mut func connected(a: i64, b: i64) -> bool {
+        return self.find(a) == self.find(b)
+    }
+
+    # How many separate sets there are.
+    func count() -> i64 { return self.sets }
+
+    # Size of the set holding `item`.
+    mut func set_size(item: i64) -> i64 {
+        let root = self.find(item)
+        return self.size.get(root)
+    }
+}
+
+# The result of Graph.shortest_paths: costs and routes from one start node.
+struct ShortestPaths {
+    priv distance: List<f64>
+    priv previous: List<i64>
+
+    static func of(distance: List<f64>, previous: List<i64>) -> ShortestPaths {
+        return ShortestPaths(distance: move distance, previous: move previous)
+    }
+
+    func cost_to(goal: i64) -> Option<f64> {
+        let cost = self.distance.get(goal)
+        if cost == infinity() { return None }
+        return Some(cost)
+    }
+
+    func reaches(goal: i64) -> bool {
+        return self.distance.get(goal) != infinity()
+    }
+
+    func path_to(goal: i64) -> Option<List<i64>> {
+        if !self.reaches(goal) { return None }
+        return Some(walk_back(&self.previous, goal))
+    }
+
+    func distances() -> List<f64> {
+        return self.distance.copy()
+    }
+}
+
+# A binary heap of (cost, node) pairs, cheapest first.
+struct MinQueue {
+    priv costs: List<f64>
+    priv nodes: List<i64>
+
+    static func new() -> MinQueue {
+        return MinQueue(costs: List<f64>(), nodes: List<i64>())
+    }
+
+    func len() -> i64 { return self.nodes.len() }
+
+    mut func push(cost: f64, node: i64) {
+        self.costs.add(cost)
+        self.nodes.add(node)
+        let mut child = self.nodes.len() - 1
+        while child > 0 {
+            let parent = (child - 1) / 2
+            if self.costs.get(child) >= self.costs.get(parent) { break }
+            self.costs.swap(child, parent)
+            self.nodes.swap(child, parent)
+            child = parent
+        }
+    }
+
+    # The node with the smallest cost (the queue must not be empty).
+    mut func pop() -> i64 {
+        let last = self.nodes.len() - 1
+        self.costs.swap(0, last)
+        self.nodes.swap(0, last)
+        self.costs.pop()
+        let top = self.nodes.pop()
+        let size = last
+        let mut parent = 0
+        while true {
+            let left = parent * 2 + 1
+            if left >= size { break }
+            let mut best = left
+            if left + 1 < size && self.costs.get(left + 1) < self.costs.get(left) { best = left + 1 }
+            if self.costs.get(best) >= self.costs.get(parent) { break }
+            self.costs.swap(best, parent)
+            self.nodes.swap(best, parent)
+            parent = best
+        }
+        return top
+    }
+}
