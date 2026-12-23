@@ -1,0 +1,61 @@
+0.1
+1e+300
+6.103515625e-05
+5.960464477539063e-08
+-2.5
+100000
+1e+21
+1e-7
+0.000001
+123.456
+0
+a3646e616d656365736864746167738324f93e001bffffffffffffffff63726177d818430100ff
+{"name": "esh", "tags": [-5, 1.5, 18446744073709551615], "raw": 24(h'0100ff')}
+f90000
+f98000
+f97bff
+fa477fe100
+fa47c35000
+fb3ff199999999999a
+f90001
+f97c00
+bf6346756ef563416d7421ff
+18446744073709551616
+-18446744073709551616
+-18446744073709551617
+1.0e+300
+5.960464477539063e-8
+0("2013-03-21T20:04:00Z")
+"𐅑"
+"\"\\"
+[_ 1, [2, 3], [_ 4, 5]]
+{_ "a": 1, "b": [_ 2, 3]}
+(_ h'0102', h'030405')
+simple(255)
+undefined
+"\u0000a"
+error: no data
+error: unexpected end of data at byte 1
+error: string longer than the data at byte 5
+error: container longer than the data at byte 1
+error: reserved additional information at byte 1
+error: simple value below 32 in two bytes at byte 2
+error: indefinite string chunks must be definite strings of the same type at byte 2
+error: map key without a value at byte 3
+error: unexpected break at byte 1
+error: extra data after the item
+error: text string is not valid UTF-8 at byte 3
+map text uint text array uint uint end end 
+a36161860121f93e00f5f661786162a16163fb7e37e43c8800759c636269671b0020000000000001
+{"a":[1,-2,1.5,true,null,"x"],"b":{"c":1e+300},"big":9007199254740993}
+{"1":2,"3":4}
+["AQAAAAAAAAAA","~AQAAAAAAAAAA","01020304"]
+["AQIDBA","AAA=","ff00"]
+[null,null,null,null]
+1.8446744073709552e+19
+error: map keys must be text or integers
+error: text with a NUL byte cannot be stored in a JsonDoc
+"abc"
+AAAB
+-_8A
+true

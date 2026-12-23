@@ -1,0 +1,798 @@
+package std.cbor
+
+import std.text.*
+import std.json.*
+import std.bigint.*
+import std.encoding.*
+
+# CBOR (RFC 8949), the compact binary relative of JSON.
+#
+#     let mut w = CborWriter.new()
+#     w.map(2)
+#     w.text("name")
+#     w.text("esh")
+#     w.text("tags")
+#     w.array(2)
+#     w.int(-5)
+#     w.float(1.5)                          # written as a 2-byte half float
+#     let bytes = w.bytes()
+#     print(cbor_diagnostic(&bytes) ?? String.new())   # {"name": "esh", "tags": [-5, 1.5]}
+#
+#     let doc = cbor_to_json(&bytes) ?? JsonDoc.new()  # and cbor_from_json(&doc)
+#
+# CborReader is a pull reader that checks the input is well-formed
+# (lengths, nesting, breaks, reserved bytes, UTF-8 in text strings) as it
+# goes; CBOR sequences (several items in a row) read naturally.
+
+const CBOR_MAX_DEPTH: i64 = 1000
+
+enum CborKind { Unsigned, Negative, Bytes, Text, Array, Map, Tag, Simple, Bool, Null, Undefined, Float, End, Done, Error }
+
+# ----- writing ----------------------------------------------------------------
+
+struct CborWriter {
+    priv out: List<i64>
+
+    static func new() -> CborWriter { return CborWriter(out: List<i64>()) }
+
+    func bytes() -> List<i64> { return self.out.copy() }
+    func len() -> i64 { return self.out.len() }
+
+    # A major type with its argument in the shortest form.
+    mut func head(major: i64, value: u64) {
+        let top = major << 5
+        if value < 24 {
+            self.out.add(top | value.to_i64())
+        } else if value < 256 {
+            self.out.add(top | 24)
+            self.out.add(value.to_i64())
+        } else if value < 65536 {
+            self.out.add(top | 25)
+            self.big_endian(value, 2)
+        } else if value < 4294967296 {
+            self.out.add(top | 26)
+            self.big_endian(value, 4)
+        } else {
+            self.out.add(top | 27)
+            self.big_endian(value, 8)
+        }
+    }
+
+    priv mut func big_endian(value: u64, count: i64) {
+        let mut shift = (count - 1) * 8
+        while shift >= 0 {
+            self.out.add(((value >> shift.to_u64()) & 255).to_i64())
+            shift = shift - 8
+        }
+    }
+
+    mut func uint(value: u64) { self.head(0, value) }
+
+    mut func int(value: i64) {
+        if value >= 0 {
+            self.head(0, value.to_u64())
+        } else {
+            # -1 - value without overflow: the bitwise complement.
+            self.head(1, (~value).to_u64())
+        }
+    }
+
+    # The negative integer -1 - n (reaches down to -2^64).
+    mut func negative(n: u64) { self.head(1, n) }
+
+    mut func byte_string(data: &List<i64>) {
+        self.head(2, data.len().to_u64())
+        self.out.extend(data)
+    }
+
+    mut func text(value: str) {
+        self.head(3, value.len().to_u64())
+        for byte in value { self.out.add(byte) }
+    }
+
+    mut func array(count: i64) { self.head(4, count.to_u64()) }
+    mut func map(pairs: i64) { self.head(5, pairs.to_u64()) }
+    mut func tag(number: u64) { self.head(6, number) }
+
+    # Indefinite-length items, closed with end().
+    mut func start_byte_string() { self.out.add(0x5F) }
+    mut func start_text() { self.out.add(0x7F) }
+    mut func start_array() { self.out.add(0x9F) }
+    mut func start_map() { self.out.add(0xBF) }
+    mut func end() { self.out.add(0xFF) }
+
+    mut func bool(value: bool) {
+        if value { self.out.add(0xF5) } else { self.out.add(0xF4) }
+    }
+
+    mut func null() { self.out.add(0xF6) }
+    mut func undefined() { self.out.add(0xF7) }
+
+    # Simple values 0-19 and 32-255.
+    mut func simple(value: i64) {
+        if value < 24 {
+            self.out.add(0xE0 | value)
+        } else {
+            self.out.add(0xF8)
+            self.out.add(value & 255)
+        }
+    }
+
+    # The shortest of half, single and double precision that holds the
+    # value exactly; NaN is written as the half 0xf97e00.
+    mut func float(value: f64) {
+        if value != value {
+            self.out.add(0xF9)
+            self.out.add(0x7E)
+            self.out.add(0x00)
+            return
+        }
+        let half = half_bits(value)
+        if half >= 0 {
+            self.out.add(0xF9)
+            self.big_endian(half.to_u64(), 2)
+            return
+        }
+        let magnitude = value.abs()
+        if magnitude <= 3.4028234663852886e38 {
+            let single = value.to_f32()
+            if single.to_f64() == value {
+                self.out.add(0xFA)
+                self.big_endian(single.to_bits().to_u64(), 4)
+                return
+            }
+        }
+        self.float64(value)
+    }
+
+    # Always eight bytes.
+    mut func float64(value: f64) {
+        self.out.add(0xFB)
+        self.big_endian(value.to_bits(), 8)
+    }
+
+    # An item that is already encoded.
+    mut func raw(data: &List<i64>) { self.out.extend(data) }
+
+    # A JsonDoc node and everything under it (an explicit stack, so deep
+    # documents cannot overflow the call stack).
+    mut func json(doc: &JsonDoc, id: i64) {
+        let mut stack = List<i64>()
+        let mut keyed = List<bool>()
+        stack.add(id)
+        keyed.add(false)
+        while stack.len() > 0 {
+            let node = stack.pop()
+            let with_key = keyed.pop()
+            if with_key { self.text(doc.key_of(node)) }
+            let kind = doc.kind(node)
+            if kind == JsonKind.Null {
+                self.null()
+            } else if kind == JsonKind.Bool {
+                self.bool(doc.bool_at(node) ?? false)
+            } else if kind == JsonKind.Int {
+                self.int(doc.int_at(node) ?? 0)
+            } else if kind == JsonKind.Float {
+                self.float(doc.float_at(node) ?? 0.0)
+            } else if kind == JsonKind.Text {
+                self.text(doc.string_at(node))
+            } else {
+                let children = doc.children(node)
+                let is_object = kind == JsonKind.Object
+                if is_object { self.map(children.len()) } else { self.array(children.len()) }
+                let mut i = children.len() - 1
+                while i >= 0 {
+                    stack.add(children.get(i))
+                    keyed.add(is_object)
+                    i = i - 1
+                }
+            }
+        }
+    }
+}
+
+# The IEEE half-precision bits of `value` if it is exactly representable
+# (not NaN), else -1.
+func half_bits(value: f64) -> i64 {
+    let bits = value.to_bits()
+    let mut sign = 0
+    if (bits >> 63) != 0 { sign = 0x8000 }
+    let exponent = ((bits >> 52) & 0x7FF).to_i64()
+    let mantissa = bits & 0xFFFFFFFFFFFFF
+    if exponent == 0 && mantissa == 0 { return sign }
+    if exponent == 0x7FF {
+        if mantissa == 0 { return sign | 0x7C00 }
+        return -1
+    }
+    let power = exponent - 1023
+    if power >= -14 && power <= 15 {
+        if mantissa & 0x3FFFFFFFFFF != 0 { return -1 }
+        return sign | ((power + 15) << 10) | (mantissa >> 42).to_i64()
+    }
+    # Subnormal halves: m * 2^-24 for m in 1..1023.
+    if power < -14 && power >= -24 {
+        let scaled = value.abs() * 16777216.0
+        let whole = scaled.to_i64()
+        if whole.to_f64() == scaled && whole >= 1 && whole < 1024 { return sign | whole }
+    }
+    return -1
+}
+
+func half_to_f64(half: i64) -> f64 {
+    let mut sign: u64 = 0
+    if half & 0x8000 != 0 { sign = 0x8000000000000000 }
+    let exponent = (half >> 10) & 31
+    let mantissa = half & 1023
+    if exponent == 0 {
+        let magnitude = mantissa.to_f64() / 16777216.0
+        if sign != 0 { return -magnitude }
+        return magnitude
+    }
+    if exponent == 31 { return (sign | 0x7FF0000000000000 | (mantissa.to_u64() << 42)).bits_to_f64() }
+    return (sign | ((exponent - 15 + 1023).to_u64() << 52) | (mantissa.to_u64() << 42)).bits_to_f64()
+}
+
+# ----- reading ----------------------------------------------------------------
+
+struct CborReader {
+    priv data: List<i64>
+    priv at: i64
+    # Open containers: 0 array, 1 map, 2 tag, 3 byte-string chunks,
+    # 4 text chunks; total items (-1 when indefinite) and items seen.
+    priv frame_kind: List<i64>
+    priv frame_total: List<i64>
+    priv frame_seen: List<i64>
+    priv kind: CborKind
+    priv number: u64
+    priv indefinite: bool
+    priv float_value: f64
+    priv chunk: List<i64>
+    priv message: String
+
+    static func new(data: &List<i64>) -> CborReader {
+        return CborReader(data: data.copy(), at: 0, frame_kind: List<i64>(), frame_total: List<i64>(),
+                          frame_seen: List<i64>(), kind: CborKind.Done, number: 0, indefinite: false,
+                          float_value: 0.0, chunk: List<i64>(), message: String.new())
+    }
+
+    # The current event's details.
+    func kind() -> CborKind { return self.kind }
+    # Unsigned value, n of a negative (-1 - n), tag number, simple value,
+    # or the count of a definite array (items) or map (pairs).
+    func number() -> u64 { return self.number }
+    func is_indefinite() -> bool { return self.indefinite }
+    func float_value() -> f64 { return self.float_value }
+    func bool_value() -> bool { return self.number != 0 }
+    # Content of a definite byte or text string (or one chunk).
+    func chunk() -> List<i64> { return self.chunk.copy() }
+    # The text of a Text event; None when it holds a NUL byte, which ESH
+    # strings cannot (chunk() has the raw bytes).
+    func chunk_text() -> Option<String> {
+        for byte in self.chunk {
+            if byte == 0 { return None }
+        }
+        return Some(String.from_bytes(&self.chunk))
+    }
+    func error() -> str { return self.message.as_str() }
+    func offset() -> i64 { return self.at }
+    # How many containers are open.
+    func depth() -> i64 { return self.frame_kind.len() }
+
+    # Advances to the next event. Containers and tags give one event when
+    # they open and an End event when they close; a whole definite
+    # string is one event. Done at the end of the data between items.
+    mut func next() -> CborKind {
+        if self.kind == CborKind.Error { return CborKind.Error }
+        self.indefinite = false
+        self.chunk.clear()
+        let open = self.frame_kind.len()
+        if open > 0 && self.frame_total.get(open - 1) >= 0 && self.frame_seen.get(open - 1) == self.frame_total.get(open - 1) {
+            self.pop()
+            return self.found(CborKind.End)
+        }
+        if self.at >= self.data.len() {
+            if open > 0 { return self.fail("unexpected end of data") }
+            return self.found(CborKind.Done)
+        }
+        let initial = self.data.get(self.at)
+        self.at = self.at + 1
+        let major = initial >> 5
+        let info = initial & 31
+        if initial == 0xFF {
+            if open == 0 || self.frame_total.get(open - 1) >= 0 { return self.fail("unexpected break") }
+            if self.frame_kind.get(open - 1) == 1 && self.frame_seen.get(open - 1) % 2 == 1 { return self.fail("map key without a value") }
+            self.pop()
+            return self.found(CborKind.End)
+        }
+        if open > 0 {
+            let parent = self.frame_kind.get(open - 1)
+            if parent >= 3 && (major != parent - 1 || info == 31) { return self.fail("indefinite string chunks must be definite strings of the same type") }
+            self.frame_seen.set(open - 1, self.frame_seen.get(open - 1) + 1)
+        }
+        if info >= 28 && info <= 30 { return self.fail("reserved additional information") }
+        if info == 31 && (major < 2 || major > 5) {
+            if major == 7 { return self.fail("unexpected break") }
+            return self.fail("indefinite length not allowed for this type")
+        }
+        let mut argument: u64 = info.to_u64()
+        if info >= 24 && info <= 27 {
+            let size = 1 << (info - 24)
+            if self.at + size > self.data.len() { return self.fail("unexpected end of data") }
+            argument = 0
+            for k in 0..size { argument = (argument << 8) | self.data.get(self.at + k).to_u64() }
+            self.at = self.at + size
+        }
+        let remaining = (self.data.len() - self.at).to_u64()
+        self.number = argument
+        if major == 0 { return self.found(CborKind.Unsigned) }
+        if major == 1 { return self.found(CborKind.Negative) }
+        if major == 2 || major == 3 {
+            let mut found = CborKind.Bytes
+            if major == 3 { found = CborKind.Text }
+            if info == 31 {
+                self.indefinite = true
+                return self.open(major + 1, -1, found)
+            }
+            if argument > remaining { return self.fail("string longer than the data") }
+            let length = argument.to_i64()
+            for k in self.at..self.at + length { self.chunk.add(self.data.get(k)) }
+            self.at = self.at + length
+            if major == 3 {
+                # NUL is valid UTF-8 but cannot sit in a String; 1 checks the same.
+                let mut copy = self.chunk.copy()
+                for k in 0..copy.len() {
+                    if copy.get(k) == 0 { copy.set(k, 1) }
+                }
+                let text = String.from_bytes(&copy)
+                if !is_valid_utf8(text.as_str()) { return self.fail("text string is not valid UTF-8") }
+            }
+            return self.found(found)
+        }
+        if major == 4 || major == 5 {
+            let mut found = CborKind.Array
+            if major == 5 { found = CborKind.Map }
+            if info == 31 {
+                self.indefinite = true
+                return self.open(major - 4, -1, found)
+            }
+            # Every item takes at least one byte.
+            if argument > remaining || (major == 5 && argument * 2 > remaining) { return self.fail("container longer than the data") }
+            let mut total = argument.to_i64()
+            if major == 5 { total = total * 2 }
+            return self.open(major - 4, total, found)
+        }
+        if major == 6 { return self.open(2, 1, CborKind.Tag) }
+        if info < 20 { return self.found(CborKind.Simple) }
+        if info == 20 || info == 21 {
+            self.number = (info - 20).to_u64()
+            return self.found(CborKind.Bool)
+        }
+        if info == 22 { return self.found(CborKind.Null) }
+        if info == 23 { return self.found(CborKind.Undefined) }
+        if info == 24 {
+            if argument < 32 { return self.fail("simple value below 32 in two bytes") }
+            return self.found(CborKind.Simple)
+        }
+        if info == 25 {
+            self.float_value = half_to_f64(argument.to_i64())
+        } else if info == 26 {
+            self.float_value = argument.to_u32().bits_to_f32().to_f64()
+        } else {
+            self.float_value = argument.bits_to_f64()
+        }
+        return self.found(CborKind.Float)
+    }
+
+    # Skips the rest of the item whose opening event was just read (a
+    # no-op for scalars).
+    mut func skip() {
+        let target = self.frame_kind.len() - 1
+        let opened = self.kind == CborKind.Array || self.kind == CborKind.Map || self.kind == CborKind.Tag || self.indefinite
+        if !opened { return }
+        while self.frame_kind.len() > target {
+            let event = self.next()
+            if event == CborKind.Error || event == CborKind.Done { return }
+        }
+    }
+
+    priv mut func open(frame: i64, total: i64, found: CborKind) -> CborKind {
+        if self.frame_kind.len() >= CBOR_MAX_DEPTH { return self.fail("nested too deeply") }
+        self.frame_kind.add(frame)
+        self.frame_total.add(total)
+        self.frame_seen.add(0)
+        return self.found(found)
+    }
+
+    priv mut func pop() {
+        let ignored_kind = self.frame_kind.pop()
+        let ignored_total = self.frame_total.pop()
+        let ignored_seen = self.frame_seen.pop()
+    }
+
+    priv mut func found(kind: CborKind) -> CborKind {
+        self.kind = kind
+        return kind
+    }
+
+    priv mut func fail(message: str) -> CborKind {
+        self.message = String.from(message)
+        self.message.push(" at byte ")
+        self.message.push_i64(self.at)
+        self.kind = CborKind.Error
+        return CborKind.Error
+    }
+}
+
+# ----- diagnostic notation ----------------------------------------------------
+
+# RFC 8949 diagnostic notation for one item: 1.5, h'0102', "text",
+# [1, [2, 3]], {_ "a": 1}, 0("2013-03-21T20:04:00Z"), simple(16).
+# Bignums (tags 2 and 3 on byte strings) are shown as decimal numbers.
+# Err for malformed data or bytes after the item.
+func cbor_diagnostic(data: &List<i64>) -> Result<String, String> {
+    let mut reader = CborReader.new(data)
+    let mut out = String.new()
+    # Open items: 0 array, 1 map, 2 tag, 3 string chunks; with the
+    # number of children so far and the closing text.
+    let mut kinds = List<i64>()
+    let mut counts = List<i64>()
+    let mut closers = List<String>()
+    let mut pending_bignum = -1
+    let mut items = 0
+    while true {
+        let event = reader.next()
+        if event == CborKind.Error { return Err(String.from(reader.error())) }
+        if event == CborKind.Done {
+            if items == 0 { return Err(String.from("no data")) }
+            break
+        }
+        if event == CborKind.End {
+            let ignored_kind = kinds.pop()
+            let ignored_count = counts.pop()
+            let close = closers.pop()
+            out.push(close.as_str())
+        } else {
+            if items > 0 && kinds.len() == 0 { return Err(String.from("extra data after the item")) }
+            # Separator from the previous sibling.
+            let open = kinds.len()
+            if open > 0 {
+                let parent = kinds.get(open - 1)
+                let index = counts.get(open - 1)
+                if parent == 1 && index % 2 == 1 {
+                    out.push(": ")
+                } else if parent != 2 && index > 0 {
+                    out.push(", ")
+                }
+                counts.set(open - 1, index + 1)
+            }
+            if pending_bignum >= 0 {
+                if event == CborKind.Bytes && !reader.is_indefinite() {
+                    let mut value = BigInt.zero()
+                    for byte in reader.chunk() { value = value.mul_i64(256).add_i64(byte) }
+                    if pending_bignum == 3 { value = value.add_i64(1).negate() }
+                    out.push(value.to_string().as_str())
+                    closers.set(closers.len() - 1, String.new())
+                } else {
+                    out.push_i64(pending_bignum)
+                    out.push("(")
+                }
+                pending_bignum = -1
+                if event == CborKind.Bytes && !reader.is_indefinite() {
+                    if kinds.len() == 1 { items = items + 1 }
+                    continue
+                }
+            }
+            if event == CborKind.Unsigned {
+                out.push_u64(reader.number())
+            } else if event == CborKind.Negative {
+                let n = reader.number()
+                out.push("-")
+                if n == 0xFFFFFFFFFFFFFFFF { out.push("18446744073709551616") } else { out.push_u64(n + 1) }
+            } else if event == CborKind.Bytes || event == CborKind.Text {
+                if reader.is_indefinite() {
+                    out.push("(_ ")
+                    kinds.add(3)
+                    counts.add(0)
+                    closers.add(String.from(")"))
+                } else if event == CborKind.Bytes {
+                    out.push("h'")
+                    out.push(hex_encode_bytes(&reader.chunk()).as_str())
+                    out.push("'")
+                } else {
+                    out.push(quoted(&reader.chunk()).as_str())
+                }
+            } else if event == CborKind.Array || event == CborKind.Map {
+                let mut opener = "["
+                let mut closer = "]"
+                kinds.add(0)
+                if event == CborKind.Map {
+                    opener = "{"
+                    closer = "}"
+                    kinds.set(kinds.len() - 1, 1)
+                }
+                out.push(opener)
+                if reader.is_indefinite() { out.push("_ ") }
+                counts.add(0)
+                closers.add(String.from(closer))
+            } else if event == CborKind.Tag {
+                kinds.add(2)
+                counts.add(0)
+                closers.add(String.from(")"))
+                if reader.number() == 2 || reader.number() == 3 {
+                    pending_bignum = reader.number().to_i64()
+                } else {
+                    out.push_u64(reader.number())
+                    out.push("(")
+                }
+            } else if event == CborKind.Simple {
+                out.push("simple(")
+                out.push_u64(reader.number())
+                out.push(")")
+            } else if event == CborKind.Bool {
+                if reader.bool_value() { out.push("true") } else { out.push("false") }
+            } else if event == CborKind.Null {
+                out.push("null")
+            } else if event == CborKind.Undefined {
+                out.push("undefined")
+            } else if event == CborKind.Float {
+                out.push(diagnostic_float(reader.float_value()).as_str())
+            }
+        }
+        if kinds.len() == 0 { items = items + 1 }
+    }
+    return Ok(move out)
+}
+
+# Floats always show a point or exponent: 1.0, -0.0, 1.0e+300, NaN.
+func diagnostic_float(value: f64) -> String {
+    if value == 0.0 && (value.to_bits() >> 63) != 0 { return String.from("-0.0") }
+    let text = format_js(value)
+    let source = text.as_str()
+    if source == "NaN" || source == "Infinity" || source == "-Infinity" { return text }
+    if find(source, ".") >= 0 { return text }
+    let exponent = find(source, "e")
+    let mut out = String.new()
+    if exponent < 0 {
+        out.push(source)
+        out.push(".0")
+    } else {
+        out.push(source.slice(0, exponent))
+        out.push(".0")
+        out.push(source.slice(exponent, source.len()))
+    }
+    return out
+}
+
+# A diagnostic-notation string literal from UTF-8 bytes.
+func quoted(text: &List<i64>) -> String {
+    let mut result = String.new()
+    result.push("\"")
+    for byte in text {
+        if byte == 34 {
+            result.push("\\\"")
+        } else if byte == 92 {
+            result.push("\\\\")
+        } else if byte < 32 {
+            result.push("\\u")
+            result.push_hex(byte.to_u64(), 4)
+        } else {
+            result.push_byte(byte)
+        }
+    }
+    result.push("\"")
+    return result
+}
+
+# ----- JSON -------------------------------------------------------------------
+
+# A JsonDoc as CBOR: integers as integers, floats in their shortest exact
+# width, objects as maps with text keys.
+func cbor_from_json(doc: &JsonDoc) -> List<i64> {
+    let mut writer = CborWriter.new()
+    writer.json(doc, doc.root())
+    return writer.bytes()
+}
+
+# One CBOR item as a JsonDoc, converted as RFC 8949 section 6.1 advises:
+# byte strings become base64url text (tags 21, 22 and 23 choose
+# base64url, base64 or hex; bignums, tags 2 and 3, become base64url with
+# "~" before negative ones); integer map keys become decimal text; NaN,
+# infinities, undefined and other simple values become null; other tags
+# are dropped, keeping their content. Integers beyond i64 become floats.
+# Err for malformed data, other map keys, or bytes after the item.
+func cbor_to_json(data: &List<i64>) -> Result<JsonDoc, String> {
+    let mut reader = CborReader.new(data)
+    let mut builder = JsonBuilder.new()
+    let mut items = 0
+    while true {
+        let event = reader.next()
+        if event == CborKind.Error { return Err(String.from(reader.error())) }
+        if event == CborKind.Done {
+            if items == 0 { return Err(String.from("no data")) }
+            break
+        }
+        if items > 0 && builder.depth() == 0 { return Err(String.from("extra data after the item")) }
+        if !builder.event(&reader) { return Err(String.from(builder.error())) }
+        if builder.depth() == 0 { items = items + 1 }
+    }
+    return Ok(builder.finish())
+}
+
+struct JsonBuilder {
+    priv doc: JsonDoc
+    # Open items: 0 array, 1 map, 2 tag, 3 string chunks; the JsonDoc node
+    # (arrays and maps), the pending key (maps), and the tag number (tags)
+    # or 1 for text chunks.
+    priv kinds: List<i64>
+    priv nodes: List<i64>
+    priv keys: List<String>
+    priv has_key: List<bool>
+    priv numbers: List<i64>
+    priv buffer: List<i64>
+    # The node created by the latest value().
+    priv last: i64
+    priv message: String
+
+    static func new() -> JsonBuilder {
+        return JsonBuilder(doc: JsonDoc.new(), kinds: List<i64>(), nodes: List<i64>(), keys: List<String>(),
+                           has_key: List<bool>(), numbers: List<i64>(), buffer: List<i64>(), last: 0, message: String.new())
+    }
+
+    func depth() -> i64 { return self.kinds.len() }
+    func error() -> str { return self.message.as_str() }
+    func finish() -> JsonDoc { return self.doc.copy() }
+
+    # Handles one reader event; false on an unsupported item.
+    mut func event(reader: &CborReader) -> bool {
+        let event = reader.kind()
+        let open = self.kinds.len()
+        if event == CborKind.End {
+            let kind = self.kinds.pop()
+            let ignored_node = self.nodes.pop()
+            let ignored_key = self.keys.pop()
+            let ignored_has = self.has_key.pop()
+            let number = self.numbers.pop()
+            if kind == 3 {
+                let collected = self.buffer.copy()
+                self.buffer.clear()
+                if number == 1 { return self.string_value(&collected) }
+                return self.bytes_value(&collected)
+            }
+            return true
+        }
+        if open > 0 && self.kinds.get(open - 1) == 3 {
+            self.buffer.extend(&reader.chunk())
+            return true
+        }
+        if event == CborKind.Unsigned {
+            let n = reader.number()
+            let mut text = String.new()
+            text.push_u64(n)
+            if n <= 0x7FFFFFFFFFFFFFFF { return self.value(2, text.as_str(), n.to_i64(), 0.0, false) }
+            return self.value(3, text.as_str(), 0, n.to_f64(), false)
+        }
+        if event == CborKind.Negative {
+            let n = reader.number()
+            let mut text = String.from("-")
+            if n == 0xFFFFFFFFFFFFFFFF { text.push("18446744073709551616") } else { text.push_u64(n + 1) }
+            if n <= 0x7FFFFFFFFFFFFFFF { return self.value(2, text.as_str(), ~(n.to_i64()), 0.0, false) }
+            return self.value(3, text.as_str(), 0, -1.0 - n.to_f64(), false)
+        }
+        if event == CborKind.Bytes || event == CborKind.Text {
+            if reader.is_indefinite() {
+                let mut text_flag = 0
+                if event == CborKind.Text { text_flag = 1 }
+                self.push(3, -1, text_flag)
+                return true
+            }
+            let chunk = reader.chunk()
+            if event == CborKind.Text { return self.string_value(&chunk) }
+            return self.bytes_value(&chunk)
+        }
+        if event == CborKind.Array || event == CborKind.Map {
+            let mut what = 5
+            let mut frame = 0
+            if event == CborKind.Map {
+                what = 6
+                frame = 1
+            }
+            if !self.value(what, "", 0, 0.0, false) { return false }
+            self.push(frame, self.last, 0)
+            return true
+        }
+        if event == CborKind.Tag {
+            # Only small tag numbers mean anything here.
+            let mut number = -1
+            if reader.number() < 1000000 { number = reader.number().to_i64() }
+            self.push(2, -1, number)
+            return true
+        }
+        if event == CborKind.Bool { return self.value(1, "", 0, 0.0, reader.bool_value()) }
+        if event == CborKind.Float {
+            let value = reader.float_value()
+            if value != value || value - value != 0.0 { return self.value(0, "", 0, 0.0, false) }
+            return self.value(3, "", 0, value, false)
+        }
+        # Null, undefined and simple values.
+        return self.value(0, "", 0, 0.0, false)
+    }
+
+    # Places a value: what is 0 null, 1 bool, 2 int, 3 float, 4 text,
+    # 5 array, 6 object. Integers also come as decimal `text`, for map keys.
+    priv mut func value(what: i64, text: str, number: i64, float: f64, flag: bool) -> bool {
+        let mut p = self.kinds.len() - 1
+        while p >= 0 && self.kinds.get(p) == 2 { p = p - 1 }
+        if p < 0 {
+            self.last = 0
+            if what == 0 { self.doc.make_null(0) }
+            if what == 1 { self.doc.make_bool(0, flag) }
+            if what == 2 { self.doc.make_int(0, number) }
+            if what == 3 { self.doc.make_float(0, float) }
+            if what == 4 { self.doc.make_string(0, text) }
+            if what == 5 { self.doc.make_array(0) }
+            if what == 6 { self.doc.make_object(0) }
+            return true
+        }
+        let is_map = self.kinds.get(p) == 1
+        if is_map && !self.has_key.get(p) {
+            if what == 4 || what == 2 || (what == 3 && text.len() > 0) {
+                self.keys.set(p, String.from(text))
+                self.has_key.set(p, true)
+                return true
+            }
+            self.message = String.from("map keys must be text or integers")
+            return false
+        }
+        let parent = self.nodes.get(p)
+        let mut key = String.new()
+        if is_map {
+            key = self.keys[p].copy()
+            self.has_key.set(p, false)
+        }
+        let name = key.as_str()
+        if what == 0 { self.last = self.doc.set_null(parent, name) }
+        if what == 1 { self.last = self.doc.set_bool(parent, name, flag) }
+        if what == 2 { self.last = self.doc.set_int(parent, name, number) }
+        if what == 3 { self.last = self.doc.set_float(parent, name, float) }
+        if what == 4 { self.last = self.doc.set_string(parent, name, text) }
+        if what == 5 { self.last = self.doc.add_array(parent, name) }
+        if what == 6 { self.last = self.doc.add_object(parent, name) }
+        return true
+    }
+
+    priv mut func push(kind: i64, node: i64, number: i64) {
+        self.kinds.add(kind)
+        self.nodes.add(node)
+        self.keys.add(String.new())
+        self.has_key.add(false)
+        self.numbers.add(number)
+    }
+
+    priv mut func string_value(bytes: &List<i64>) -> bool {
+        for byte in bytes {
+            if byte == 0 {
+                self.message = String.from("text with a NUL byte cannot be stored in a JsonDoc")
+                return false
+            }
+        }
+        let text = String.from_bytes(bytes)
+        return self.value(4, text.as_str(), 0, 0.0, false)
+    }
+
+    # Byte strings as text, in the encoding a directly enclosing tag asks for.
+    priv mut func bytes_value(bytes: &List<i64>) -> bool {
+        let mut tag = -1
+        let open = self.kinds.len()
+        if open > 0 && self.kinds.get(open - 1) == 2 { tag = self.numbers.get(open - 1) }
+        let mut text = String.new()
+        if tag == 3 { text.push("~") }
+        if tag == 22 {
+            text.push(base64_encode_bytes(bytes).as_str())
+        } else if tag == 23 {
+            text.push(hex_encode_bytes(bytes).as_str())
+        } else {
+            text.push(base64_url_encode_bytes(bytes).as_str())
+        }
+        return self.value(4, text.as_str(), 0, 0.0, false)
+    }
+}

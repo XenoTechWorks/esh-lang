@@ -1,0 +1,147 @@
+import std.cbor.*
+import std.json.*
+import std.encoding.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func diag(hex: str) {
+    let bytes = hex_decode(hex) ?? List<i64>()
+    match cbor_diagnostic(&bytes) {
+        Ok(text) => { print(text.as_str()) }
+        Err(message) => {
+            let mut line = String.from("error: ")
+            line.push(message.as_str())
+            print(line.as_str())
+        }
+    }
+}
+
+func json_of(hex: str) {
+    let bytes = hex_decode(hex) ?? List<i64>()
+    match cbor_to_json(&bytes) {
+        Ok(doc) => { print(doc.to_json().as_str()) }
+        Err(message) => {
+            let mut line = String.from("error: ")
+            line.push(message.as_str())
+            print(line.as_str())
+        }
+    }
+}
+
+func float_hex(value: f64) {
+    let mut w = CborWriter.new()
+    w.float(value)
+    say(hex_encode_bytes(&w.bytes()))
+}
+
+func main() {
+    # Shortest round-trip floats.
+    say(format_shortest(0.1))
+    say(format_shortest(1e300))
+    say(format_shortest(0.00006103515625))
+    say(format_shortest(5.960464477539063e-8))
+    say(format_shortest(-2.5))
+    say(format_js(100000.0))
+    say(format_js(1e21))
+    say(format_js(1e-7))
+    say(format_js(0.000001))
+    say(format_js(123.456))
+    say(format_js(-0.0))
+
+    # Writing.
+    let mut w = CborWriter.new()
+    w.map(3)
+    w.text("name")
+    w.text("esh")
+    w.text("tags")
+    w.array(3)
+    w.int(-5)
+    w.float(1.5)
+    w.uint(18446744073709551615)
+    w.text("raw")
+    w.tag(24)
+    w.byte_string(&[1, 0, 255])
+    let bytes = w.bytes()
+    say(hex_encode_bytes(&bytes))
+    say(cbor_diagnostic(&bytes) ?? String.new())
+    float_hex(0.0)
+    float_hex(-0.0)
+    float_hex(65504.0)
+    float_hex(65505.0)
+    float_hex(100000.0)
+    float_hex(1.1)
+    float_hex(5.960464477539063e-8)
+    float_hex(1.0 / 0.0 + 1.0e308 * 10.0)
+    let mut s = CborWriter.new()
+    s.start_map()
+    s.text("Fun")
+    s.bool(true)
+    s.text("Amt")
+    s.int(-2)
+    s.end()
+    say(hex_encode_bytes(&s.bytes()))
+
+    # Reading (RFC 8949 Appendix A).
+    diag("c249010000000000000000")
+    diag("3bffffffffffffffff")
+    diag("c349010000000000000000")
+    diag("fb7e37e43c8800759c")
+    diag("f90001")
+    diag("c074323031332d30332d32315432303a30343a30305a")
+    diag("64f0908591")
+    diag("62225c")
+    diag("9f018202039f0405ffff")
+    diag("bf61610161629f0203ffff")
+    diag("5f42010243030405ff")
+    diag("f8ff")
+    diag("f7")
+    diag("620061")
+    # Malformed (Appendix F) and other errors.
+    diag("")
+    diag("1b01020304050607")
+    diag("5affffffff00")
+    diag("a2010203")
+    diag("1c")
+    diag("f818")
+    diag("5f6100ff")
+    diag("bf00ff")
+    diag("ff")
+    diag("0101")
+    diag("62c328")
+
+    # Pull reader.
+    let sample = hex_decode("a26161016162820203") ?? List<i64>()
+    let mut reader = CborReader.new(&sample)
+    let mut events = String.new()
+    while true {
+        let event = reader.next()
+        if event == CborKind.Done || event == CborKind.Error { break }
+        if event == CborKind.Map { events.push("map ") }
+        if event == CborKind.Array { events.push("array ") }
+        if event == CborKind.Text { events.push("text ") }
+        if event == CborKind.Unsigned { events.push("uint ") }
+        if event == CborKind.End { events.push("end ") }
+    }
+    say(move events)
+
+    # JSON.
+    let doc = JsonDoc.parse("{\"a\": [1, -2, 1.5, true, null, \"x\"], \"b\": {\"c\": 1e300}, \"big\": 9007199254740993}") ?? JsonDoc.new()
+    let encoded = cbor_from_json(&doc)
+    say(hex_encode_bytes(&encoded))
+    let back = cbor_to_json(&encoded) ?? JsonDoc.new()
+    say(back.to_json())
+    json_of("a201020304")
+    json_of("83c249010000000000000000c349010000000000000000d74401020304")
+    json_of("834401020304d6420000d742ff00")
+    json_of("84f97e00f97c00f7f0")
+    json_of("1bffffffffffffffff")
+    json_of("a1a000")
+    json_of("6100")
+    json_of("7f6261626163ff")
+
+    # base64 of bytes that include zero.
+    say(base64_encode_bytes(&[0, 0, 1]))
+    say(base64_url_encode_bytes(&[251, 255, 0]))
+    print(base64_decode_text("AAAB").is_none())
+}

@@ -42,9 +42,10 @@ func hex_decode(text: str) -> Option<List<i64>> {
     return Some(move bytes)
 }
 
+# None also when the bytes hold a NUL (strings cannot).
 func hex_decode_text(text: str) -> Option<String> {
     let bytes = hex_decode(text)?
-    return Some(String.from_bytes(&bytes))
+    return bytes_text(&bytes)
 }
 
 # ----- base64 -------------------------------------------------------------------
@@ -54,17 +55,34 @@ const URL_SAFE: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234
 
 # Standard base64 with padding (RFC 4648).
 func base64_encode(text: str) -> String {
-    return encode64(text, STANDARD, true)
+    return encode64(&text_bytes(text), STANDARD, true)
 }
 
 func base64_encode_bytes(bytes: &List<i64>) -> String {
-    let text = String.from_bytes(bytes)
-    return encode64(text.as_str(), STANDARD, true)
+    return encode64(bytes, STANDARD, true)
 }
 
 # URL- and file-name-safe base64 ("-" and "_"), without padding.
 func base64_url_encode(text: str) -> String {
-    return encode64(text, URL_SAFE, false)
+    return encode64(&text_bytes(text), URL_SAFE, false)
+}
+
+func base64_url_encode_bytes(bytes: &List<i64>) -> String {
+    return encode64(bytes, URL_SAFE, false)
+}
+
+func text_bytes(text: str) -> List<i64> {
+    let mut bytes = List<i64>()
+    for byte in text { bytes.add(byte) }
+    return bytes
+}
+
+# Text from decoded bytes; None when they hold a NUL, which strings cannot.
+func bytes_text(bytes: &List<i64>) -> Option<String> {
+    for byte in bytes {
+        if byte == 0 { return None }
+    }
+    return Some(String.from_bytes(bytes))
 }
 
 # Decodes standard or URL-safe base64, padded or not; None if malformed.
@@ -95,17 +113,18 @@ func base64_decode(text: str) -> Option<List<i64>> {
     return Some(move bytes)
 }
 
+# None also when the bytes hold a NUL (strings cannot).
 func base64_decode_text(text: str) -> Option<String> {
     let bytes = base64_decode(text)?
-    return Some(String.from_bytes(&bytes))
+    return bytes_text(&bytes)
 }
 
-func encode64(text: str, alphabet: str, pad: bool) -> String {
+func encode64(text: &List<i64>, alphabet: str, pad: bool) -> String {
     let mut out = String.with_capacity((text.len() + 2) / 3 * 4)
     let mut i = 0
     let length = text.len()
     while i + 2 < length {
-        let chunk = text.byte_at(i) * 65536 + text.byte_at(i + 1) * 256 + text.byte_at(i + 2)
+        let chunk = text.get(i) * 65536 + text.get(i + 1) * 256 + text.get(i + 2)
         out.push_byte(alphabet.byte_at(chunk >> 18))
         out.push_byte(alphabet.byte_at((chunk >> 12) & 63))
         out.push_byte(alphabet.byte_at((chunk >> 6) & 63))
@@ -114,12 +133,12 @@ func encode64(text: str, alphabet: str, pad: bool) -> String {
     }
     let left = length - i
     if left == 1 {
-        let chunk = text.byte_at(i) * 65536
+        let chunk = text.get(i) * 65536
         out.push_byte(alphabet.byte_at(chunk >> 18))
         out.push_byte(alphabet.byte_at((chunk >> 12) & 63))
         if pad { out.push("==") }
     } else if left == 2 {
-        let chunk = text.byte_at(i) * 65536 + text.byte_at(i + 1) * 256
+        let chunk = text.get(i) * 65536 + text.get(i + 1) * 256
         out.push_byte(alphabet.byte_at(chunk >> 18))
         out.push_byte(alphabet.byte_at((chunk >> 12) & 63))
         out.push_byte(alphabet.byte_at((chunk >> 6) & 63))

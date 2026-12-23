@@ -144,12 +144,96 @@ __attribute__((weak)) uint64_t esh_rt_entropy(void) {
     esh_any_state ^= seed;
     return esh_any_random();
 }
-/* The shortest decimal text that reads back as exactly `value` (std.json).
-   `out` holds at least 32 bytes; returns the length. */
-__attribute__((weak)) int64_t esh_rt_f64_shortest(double value, uint8_t *out) {
-    for (int precision = 1; precision <= 17; precision++) {
-        snprintf((char *)out, 32, "%.*g", precision, value);
-        if (strtod((char *)out, NULL) == value) break;
+/* Writes `digits` (significant digits, no point) times 10^exponent in
+   printf %g style with precision `precision`, sign included. */
+static int64_t esh_rt_g_style(uint8_t *out, int negative, char *digits, int exponent, int precision) {
+    char *o = (char *)out;
+    int n = (int)strlen(digits);
+    while (n > 1 && digits[n - 1] == '0') digits[--n] = 0;
+    if (negative) *o++ = '-';
+    if (exponent < -4 || exponent >= precision) {
+        *o++ = digits[0];
+        if (n > 1) {
+            *o++ = '.';
+            memcpy(o, digits + 1, (size_t)(n - 1));
+            o += n - 1;
+        }
+        o += sprintf(o, "e%c%02d", exponent < 0 ? '-' : '+', exponent < 0 ? -exponent : exponent);
+    } else if (exponent < 0) {
+        *o++ = '0';
+        *o++ = '.';
+        for (int k = 0; k < -exponent - 1; k++) *o++ = '0';
+        memcpy(o, digits, (size_t)n);
+        o += n;
+    } else {
+        for (int k = 0; k <= exponent; k++) *o++ = k < n ? digits[k] : '0';
+        if (n > exponent + 1) {
+            *o++ = '.';
+            memcpy(o, digits + exponent + 1, (size_t)(n - exponent - 1));
+            o += n - exponent - 1;
+        }
     }
+    *o = 0;
+    return (int64_t)(o - (char *)out);
+}
+
+/* Whether digits x 10^exponent (with sign) reads back as `value`. */
+static int esh_rt_reads_back(double value, int negative, const char *digits, int exponent) {
+    char text[48];
+    snprintf(text, sizeof text, "%s0.%se%d", negative ? "-" : "", digits, exponent + 1);
+    return strtod(text, NULL) == value;
+}
+
+/* The shortest decimal text that reads back as exactly `value`, in %g
+   style (std.json, std.text). Each precision tries the correctly rounded
+   digits and, when those miss, the neighbour on the value's side: next
+   to a power of two the interval that reads back is lopsided, so the
+   nearer neighbour can miss while the other one hits (2^-24 is
+   5.960464477539063e-8, not 5.9604644775390625e-8). `out` holds at least
+   32 bytes; returns the length. */
+__attribute__((weak)) int64_t esh_rt_f64_shortest(double value, uint8_t *out) {
+    if (value != value || value - value != 0) {
+        snprintf((char *)out, 32, "%g", value);
+        return (int64_t)strlen((char *)out);
+    }
+    int negative = value < 0 || (value == 0 && 1 / value < 0);
+    double magnitude = negative ? -value : value;
+    for (int precision = 1; precision <= 17; precision++) {
+        char text[40], digits[24];
+        snprintf(text, sizeof text, "%.*e", precision - 1, magnitude);
+        int n = 0;
+        char *p = text;
+        for (; *p && *p != 'e'; p++) if (*p != '.') digits[n++] = *p;
+        digits[n] = 0;
+        int exponent = atoi(p + 1);
+        if (esh_rt_reads_back(value, negative, digits, exponent)) return esh_rt_g_style(out, negative, digits, exponent, precision);
+        if (magnitude == 0) continue;
+        /* Step the last digit toward the value. */
+        double rounded = strtod(text, NULL);
+        if (rounded < magnitude) {
+            int k = n - 1;
+            while (k >= 0 && digits[k] == '9') digits[k--] = '0';
+            if (k < 0) {
+                /* 99..9 + 1 = 100..0: one more power of ten. */
+                digits[0] = '1';
+                exponent++;
+            } else {
+                digits[k]++;
+            }
+        } else {
+            int k = n - 1;
+            while (k >= 0 && digits[k] == '0') digits[k--] = '9';
+            digits[k]--;
+            if (digits[0] == '0') {
+                /* 100..0 - 1 = 099..9: one power of ten less. */
+                memmove(digits, digits + 1, (size_t)n);
+                exponent--;
+                if (n == 1) continue;
+            }
+        }
+        if (esh_rt_reads_back(value, negative, digits, exponent)) return esh_rt_g_style(out, negative, digits, exponent, precision);
+    }
+    snprintf((char *)out, 32, "%.17g", value);
     return (int64_t)strlen((char *)out);
 }
+

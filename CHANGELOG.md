@@ -91,6 +91,13 @@
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
   base32, base32hex, base58 and Z85 in `std.encoding`
+- New package `std.cbor` (RFC 8949: writer, checking pull reader, diagnostic
+  notation, JsonDoc conversion); `std.text` gains `format_shortest` and
+  `format_js`
+- Fixed: shortest float text (std.json, std.text) sometimes used 17 digits
+  next to powers of two where 16 read back exactly; base64 of bytes that
+  contain 0, and `hex_decode_text`/`base64_decode_text` of such bytes,
+  panicked (the encoders now work on bytes; the text decoders give None)
 - New package `std.qr` (QR code generator); `std.compress` gains LZ4 frames
   and blocks; `std.hash` gains XXH32 and XXH64
 - A `[..]` (or `&[..]`) literal can be passed where a `&List<T>` of copyable items is

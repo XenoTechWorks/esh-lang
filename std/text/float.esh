@@ -1,0 +1,109 @@
+package std.text
+
+# Shortest round-trip formatting of f64 (hosted builds).
+#
+#     format_shortest(0.1)       # "0.1"
+#     format_shortest(1e300)     # "1e+300"
+#     format_js(100000.0)        # "100000"      (JavaScript Number.toString)
+#     format_js(5.960464477539063e-8)   # "5.960464477539063e-8"
+
+extern "esh_rt_f64_shortest" func text_f64_shortest(value: f64, out: Ptr<u8>) -> i64
+
+# The shortest text that reads back as exactly `value`, in C's %g style
+# ("0.1", "1e+300", "6.103515625e-05"); "inf", "-inf" and "nan" for
+# non-finite values.
+func format_shortest(value: f64) -> String {
+    let mut out = String.new()
+    unsafe {
+        let buffer = alloc<u8>(32)
+        let length = text_f64_shortest(value, buffer)
+        out.push(buffer.as_str(length))
+        free(buffer)
+    }
+    return out
+}
+
+# The shortest significant digits of |value| and the decimal exponent of
+# the first digit: 1234.5 gives digits "12345", exponent 3; zero gives "0", 0.
+struct Digits {
+    digits: String
+    exponent: i64
+}
+
+func shortest_digits(value: f64) -> Digits {
+    let text = format_shortest(value.abs())
+    let mut digits = String.new()
+    let mut exponent = 0
+    let mut point = -1
+    let mut i = 0
+    let source = text.as_str()
+    while i < source.len() && source.byte_at(i) != 101 {
+        let byte = source.byte_at(i)
+        if byte == 46 { point = digits.len() } else { digits.push_byte(byte) }
+        i = i + 1
+    }
+    if point < 0 { point = digits.len() }
+    if i < source.len() { exponent = parse_i64_or(source.slice(i + 1, source.len()), 0) }
+    # Drop leading zeros ("0.0061" style), adjusting the point.
+    let mut lead = 0
+    while lead < digits.len() - 1 && digits.byte_at(lead) == 48 { lead = lead + 1 }
+    let mut trimmed = String.from(digits.as_str().slice(lead, digits.len()))
+    let mut end = trimmed.len()
+    while end > 1 && trimmed.byte_at(end - 1) == 48 { end = end - 1 }
+    trimmed.truncate(end)
+    return Digits(digits: move trimmed, exponent: point - lead - 1 + exponent)
+}
+
+# JavaScript's Number.prototype.toString: plain notation for 1e-6 <= |value|
+# < 1e21, exponent notation ("1e+21", "1e-7") otherwise; "NaN",
+# "Infinity", "-Infinity"; negative zero prints as "0".
+func format_js(value: f64) -> String {
+    let mut out = String.new()
+    if value != value {
+        out.push("NaN")
+        return out
+    }
+    if value == 1.0 / zero_f64() {
+        out.push("Infinity")
+        return out
+    }
+    if value == -1.0 / zero_f64() {
+        out.push("-Infinity")
+        return out
+    }
+    if value == 0.0 {
+        out.push("0")
+        return out
+    }
+    if value < 0.0 { out.push("-") }
+    let parts = shortest_digits(value)
+    let exponent = parts.exponent
+    let digits = parts.digits.as_str()
+    let count = digits.len()
+    if exponent >= -6 && exponent < 21 {
+        if exponent < 0 {
+            out.push("0.")
+            out.push_repeated(48, -exponent - 1)
+            out.push(digits)
+        } else if count <= exponent + 1 {
+            out.push(digits)
+            out.push_repeated(48, exponent + 1 - count)
+        } else {
+            out.push(digits.slice(0, exponent + 1))
+            out.push(".")
+            out.push(digits.slice(exponent + 1, count))
+        }
+        return out
+    }
+    out.push(digits.slice(0, 1))
+    if count > 1 {
+        out.push(".")
+        out.push(digits.slice(1, count))
+    }
+    out.push("e")
+    if exponent > 0 { out.push("+") }
+    out.push_i64(exponent)
+    return out
+}
+
+func zero_f64() -> f64 { return 0.0 }
