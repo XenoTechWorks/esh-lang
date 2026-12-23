@@ -72,10 +72,12 @@ The standard library is ordinary ESH source in `std/`. It is small today:
 | `std.text` | `String` (owned, growable: push, number formatting, find, replace, trim, split, parse); `str` helpers: `find`, `replace`, `field`, `line`, `parse_i64_or`, `parse_f64_or`, UTF-8 `decode_char`/`char_count`; ASCII classification `is_digit`, `is_space`, ... | all (String needs heap hooks when freestanding) |
 | `std.mem` | `copy`, `fill`, `zero`, `equal` over `Ptr<u8>` | all |
 | `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
-| `std.io` | `write_out`, `write_err`, `eprint` | hosted |
-| `std.process` | `exit`, `abort` | hosted |
+| `std.io` | `write_out`, `write_line`, `write_i64`, `eprint`, `flush`, `read_line`, `prompt`, `confirm`, `prompt_i64`, buffered `Stdin` reader | hosted |
+| `std.process` | `exit`, `abort`, `run`, `succeeds`, `capture` (stdout + exit code), `output_of`, `shell_quote` | hosted |
 | `std.collections` | `Stack<T>`, `Queue<T>`, `HashMap<K, V>` | all (needs heap hooks when freestanding) |
-| `std.fs` | `OutputFile` (create, write bytes/text/numbers, closes on drop) | hosted |
+| `std.fs` | `read_text`, `write_text`, `append_text`, `exists`, `file_size`, `remove`, `rename`, `copy_file`; `InputFile` (buffered lines/bytes) and `OutputFile` (create/append), both close on drop | hosted |
+| `std.env` | `arg_count`, `arg`, `args`, `has_flag`, `option_or` (`--name v` / `--name=v`), `var_or`, `has_var`, `os`, `home_dir`, `temp_dir` | hosted |
+| `std.path` | `join`, `parent`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `component`, `normalize` | all |
 | `std.ui` | `Canvas`, `Font`, `Theme`, `Input`, `Ui` immediate-mode widgets | all |
 | `std.ui.window` | `Window` (SDL2): events, present a canvas | hosted, links SDL2 |
 | `std.ui.image` | `save_bmp`, `save_ppm` | hosted |
@@ -406,8 +408,7 @@ the first error, and `isize`/`usize` literal ranges assume a 64-bit target.
 Generic interfaces and generic methods, closures, owned dynamic objects
 (`Box<Interface>`), an `Option`/`Result` type (generic enums with payloads),
 `mut` interface methods, `defer`, `unsafe func`, slices, collections of owning values, a full borrow checker with
-lifetimes, allocation effects (`!alloc`), threads/atomics, file writing and
-process I/O beyond `std.io`, formatter, LSP, and a package manager.
+lifetimes, allocation effects (`!alloc`), threads/atomics, formatter, LSP, and a package manager.
 
 ## Path to writing the compiler in ESH
 

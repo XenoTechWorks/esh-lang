@@ -1,11 +1,18 @@
 package std.fs
 
+import std.text.*
+
 # Writing files. Hosted builds only. The file closes automatically.
+#
+#     let mut out = OutputFile.create("notes.txt")
+#     out.line("first line")
+#     out.number(42)
 
 extern "fopen" func c_fopen(path: str, mode: str) -> Ptr<u8>
 extern "fputc" func c_fputc(byte: i32, file: Ptr<u8>) -> i32
 extern "fputs" func c_fputs(text: str, file: Ptr<u8>) -> i32
 extern "fclose" func c_fclose(file: Ptr<u8>) -> i32
+extern "fflush" func c_fflush(file: Ptr<u8>) -> i32
 
 struct OutputFile {
     priv handle: Ptr<u8>
@@ -14,6 +21,15 @@ struct OutputFile {
         unsafe {
             let handle = c_fopen(path, "wb")
             if handle.is_null() { panic("could not create file") }
+            return OutputFile(handle: handle)
+        }
+    }
+
+    # Open for appending, creating the file when missing.
+    static func append(path: str) -> OutputFile {
+        unsafe {
+            let handle = c_fopen(path, "ab")
+            if handle.is_null() { panic("could not open file for appending") }
             return OutputFile(handle: handle)
         }
     }
@@ -28,6 +44,24 @@ struct OutputFile {
 
     mut func text(value: str) {
         unsafe { c_fputs(value, self.handle) }
+    }
+
+    mut func line(value: str) {
+        self.text(value)
+        self.byte(10)
+    }
+
+    mut func string(value: &String) {
+        self.text(value.as_str())
+    }
+
+    mut func decimal(value: f64, places: i64) {
+        let text = String.from_f64(value, places)
+        self.text(text.as_str())
+    }
+
+    mut func flush() {
+        unsafe { c_fflush(self.handle) }
     }
 
     mut func number(value: i64) {

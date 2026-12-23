@@ -1,9 +1,21 @@
 package std.process
 
-# Process control. Hosted builds only.
+import std.text.*
+
+# Process control and running other programs. Hosted builds only.
+#
+#     let status = run("make all")           # exit code, -1 if it could not start
+#     let today = output_of("date +%F")      # captured standard output
+#
+# Commands go through the system shell (sh on Unix, cmd.exe on Windows), so
+# quote arguments with `shell_quote` when they come from users.
 
 extern "exit" func c_exit(code: i32)
 extern "abort" func c_abort()
+extern "esh_rt_system" func rt_system(command: str) -> i64
+extern "esh_rt_popen" func rt_popen(command: str) -> Ptr<u8>
+extern "esh_rt_pclose" func rt_pclose(stream: Ptr<u8>) -> i64
+extern "fread" func c_fread(data: Ptr<u8>, size: usize, count: usize, file: Ptr<u8>) -> usize
 
 func exit(code: i32) {
     unsafe { c_exit(code) }
@@ -11,4 +23,64 @@ func exit(code: i32) {
 
 func abort() {
     unsafe { c_abort() }
+}
+
+# Run a shell command and wait. Returns its exit code (128 + signal number
+# when killed on Unix), or -1 when it could not be started.
+func run(command: str) -> i64 {
+    unsafe { return rt_system(command) }
+}
+
+# Run a command and report whether it exited with code 0.
+func succeeds(command: str) -> bool {
+    return run(command) == 0
+}
+
+# Captured standard output and exit code of a command.
+struct Output {
+    text: String
+    status: i64
+
+    func ok() -> bool { return self.status == 0 }
+}
+
+# Run a command and capture its standard output (NUL bytes skipped).
+func capture(command: str) -> Output {
+    unsafe {
+        let stream = rt_popen(command)
+        if stream.is_null() { return Output(text: String.new(), status: -1) }
+        let mut text = String.new()
+        let buffer = alloc<u8>(4096)
+        while true {
+            let count = c_fread(buffer, 1, 4096, stream).to_i64()
+            if count <= 0 { break }
+            for index in 0..count {
+                let byte = buffer[index].to_i64()
+                if byte != 0 { text.push_byte(byte) }
+            }
+        }
+        free(buffer)
+        let status = rt_pclose(stream)
+        return Output(text: move text, status: status)
+    }
+}
+
+# Standard output of a command without the final newline.
+func output_of(command: str) -> String {
+    let result = capture(command)
+    let mut text = result.text.copy()
+    if text.last_byte() == 10 { text.pop_byte() }
+    if text.last_byte() == 13 { text.pop_byte() }
+    return text
+}
+
+# `text` quoted as one shell argument for sh (single quotes).
+func shell_quote(text: str) -> String {
+    let mut quoted = String.from("'")
+    for index in 0..text.len() {
+        let byte = text.byte_at(index)
+        if byte == 39 { quoted.push("'\\''") } else { quoted.push_byte(byte) }
+    }
+    quoted.push_byte(39)
+    return quoted
 }

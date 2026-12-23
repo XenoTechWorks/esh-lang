@@ -1,0 +1,122 @@
+package std.fs
+
+import std.text.*
+
+# Reading files. Hosted builds only. The file closes automatically.
+#
+#     let mut file = InputFile.open("data.txt")
+#     while file.has_line() {
+#         let line = file.read_line()
+#         print(line.as_str())
+#     }
+#
+# NUL bytes are skipped when reading text; use read_byte or File.read_bytes
+# for binary data.
+
+extern "fread" func c_fread(data: Ptr<u8>, size: usize, count: usize, file: Ptr<u8>) -> usize
+
+struct InputFile {
+    priv handle: Ptr<u8>
+    priv buffer: Ptr<u8>
+    priv start: i64
+    priv end: i64
+    priv finished: bool
+
+    # Open `path`; stops the program when it cannot be opened. Check with
+    # `exists(path)` first when missing files are expected.
+    static func open(path: str) -> InputFile {
+        unsafe {
+            let handle = c_fopen(path, "rb")
+            if handle.is_null() { panic("could not open file") }
+            return InputFile(handle: handle, buffer: alloc<u8>(8192), start: 0, end: 0, finished: false)
+        }
+    }
+
+    mut func drop() {
+        unsafe {
+            c_fclose(self.handle)
+            free(self.buffer)
+        }
+    }
+
+    # True while unread data remains.
+    mut func has_line() -> bool {
+        if self.start < self.end { return true }
+        return self.fill()
+    }
+
+    mut func at_end() -> bool {
+        return !self.has_line()
+    }
+
+    # The next byte (0..255), or -1 at end of file.
+    mut func read_byte() -> i64 {
+        if self.start >= self.end && !self.fill() { return -1 }
+        unsafe {
+            let byte = self.buffer[self.start].to_i64()
+            self.start = self.start + 1
+            return byte
+        }
+    }
+
+    # The next line without "\n" or "\r\n".
+    mut func read_line() -> String {
+        let mut line = String.new()
+        while true {
+            let byte = self.read_byte()
+            if byte < 0 || byte == 10 { break }
+            if byte != 0 { line.push_byte(byte) }
+        }
+        if line.last_byte() == 13 { line.pop_byte() }
+        return line
+    }
+
+    # Everything not yet read, as text.
+    mut func read_all() -> String {
+        let mut text = String.new()
+        while true {
+            let byte = self.read_byte()
+            if byte < 0 { break }
+            if byte != 0 { text.push_byte(byte) }
+        }
+        return text
+    }
+
+    # Up to `count` bytes as byte values.
+    mut func read_bytes(count: i64) -> List<i64> {
+        let mut bytes = List<i64>()
+        while bytes.len() < count {
+            let byte = self.read_byte()
+            if byte < 0 { break }
+            bytes.add(byte)
+        }
+        return bytes
+    }
+
+    # Little-endian integers, for binary formats. Missing bytes read as 0.
+    mut func u16_le() -> i64 {
+        let low = self.read_byte().max(0)
+        let high = self.read_byte().max(0)
+        return low | (high << 8)
+    }
+
+    mut func u32_le() -> i64 {
+        let low = self.u16_le()
+        let high = self.u16_le()
+        return low | (high << 16)
+    }
+
+    priv mut func fill() -> bool {
+        if self.finished { return false }
+        unsafe {
+            let count = c_fread(self.buffer, 1, 8192, self.handle).to_i64()
+            if count <= 0 {
+                self.finished = true
+                return false
+            }
+            self.start = 0
+            self.end = count
+        }
+        return true
+    }
+}

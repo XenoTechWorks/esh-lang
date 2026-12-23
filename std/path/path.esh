@@ -1,0 +1,188 @@
+package std.path
+
+import std.text.*
+
+# Path manipulation on plain strings. Pure text: nothing touches the disk,
+# so it works in every build. Both "/" and "\\" count as separators when
+# reading paths; joining uses "/" (accepted by Windows too).
+#
+#     let full = join("assets", "img/logo.png")   # assets/img/logo.png
+#     let name = file_name("a/b/c.txt")          # c.txt
+#     let kind = extension("c.tar.gz")           # gz
+
+func is_separator(byte: i64) -> bool {
+    return byte == 47 || byte == 92
+}
+
+# Index of the last separator, or -1.
+func last_separator(path: str) -> i64 {
+    let mut index = path.len() - 1
+    while index >= 0 {
+        if is_separator(path.byte_at(index)) { return index }
+        index = index - 1
+    }
+    return -1
+}
+
+# True for "/x", "\\x", and Windows drive paths such as "C:\\x" or "C:/x".
+func is_absolute(path: str) -> bool {
+    let length = path.len()
+    if length == 0 { return false }
+    if is_separator(path.byte_at(0)) { return true }
+    return length >= 3 && is_alpha(path.byte_at(0)) && path.byte_at(1) == 58 && is_separator(path.byte_at(2))
+}
+
+# `first` and `second` joined with one "/". An absolute `second` wins.
+func join(first: str, second: str) -> String {
+    if first.len() == 0 || is_absolute(second) { return String.from(second) }
+    let mut result = String.from(first)
+    if !is_separator(result.last_byte()) { result.push_byte(47) }
+    let mut start: i64 = 0
+    while start < second.len() && is_separator(second.byte_at(start)) { start = start + 1 }
+    let rest = substring(second, start, second.len())
+    result.push_string(&rest)
+    return result
+}
+
+func join3(first: str, second: str, third: str) -> String {
+    let partial = join(first, second)
+    return join(partial.as_str(), third)
+}
+
+# The last component: "c.txt" for "a/b/c.txt". Trailing separators are ignored.
+func file_name(path: str) -> String {
+    let end = trimmed_end(path)
+    let mut index = end - 1
+    while index >= 0 && !is_separator(path.byte_at(index)) { index = index - 1 }
+    return substring(path, index + 1, end)
+}
+
+# Everything before the last component: "a/b" for "a/b/c.txt", "" for "c.txt",
+# "/" for "/c.txt".
+func parent(path: str) -> String {
+    let end = trimmed_end(path)
+    let mut index = end - 1
+    while index >= 0 && !is_separator(path.byte_at(index)) { index = index - 1 }
+    if index < 0 { return String.new() }
+    if index == 0 { return substring(path, 0, 1) }
+    let mut stop = index
+    while stop > 0 && is_separator(path.byte_at(stop - 1)) { stop = stop - 1 }
+    if stop == 0 { return substring(path, 0, 1) }
+    return substring(path, 0, stop)
+}
+
+# Extension without the dot: "gz" for "c.tar.gz"; "" for "Makefile" and
+# for dotfiles such as ".bashrc".
+func extension(path: str) -> String {
+    let name = file_name(path)
+    let dot = rfind(name.as_str(), ".")
+    if dot <= 0 { return String.new() }
+    return name.slice_from(dot + 1)
+}
+
+# File name without its extension: "c.tar" for "a/c.tar.gz".
+func stem(path: str) -> String {
+    let name = file_name(path)
+    let dot = rfind(name.as_str(), ".")
+    if dot <= 0 { return name }
+    return name.slice(0, dot)
+}
+
+# `path` with its extension replaced (or added). `new_extension` has no dot;
+# an empty one removes the extension.
+func with_extension(path: str, new_extension: str) -> String {
+    let directory = parent(path)
+    let base = stem(path)
+    let mut name = String.from(base.as_str())
+    if new_extension.len() > 0 {
+        name.push_byte(46)
+        name.push(new_extension)
+    }
+    if directory.is_empty() { return name }
+    return join(directory.as_str(), name.as_str())
+}
+
+func has_extension(path: str, wanted: str) -> bool {
+    let actual = extension(path)
+    return actual.equals_ignore_case(wanted)
+}
+
+# Number of components: 3 for "a/b/c", 2 for "/a/b".
+func component_count(path: str) -> i64 {
+    let mut total: i64 = 0
+    let mut inside = false
+    for index in 0..path.len() {
+        let separator = is_separator(path.byte_at(index))
+        if !separator && !inside { total = total + 1 }
+        inside = !separator
+    }
+    return total
+}
+
+# Component `index` (from 0), or "".
+func component(path: str, index: i64) -> String {
+    let length = path.len()
+    let mut seen: i64 = -1
+    let mut position: i64 = 0
+    while position < length {
+        while position < length && is_separator(path.byte_at(position)) { position = position + 1 }
+        if position >= length { break }
+        let start = position
+        while position < length && !is_separator(path.byte_at(position)) { position = position + 1 }
+        seen = seen + 1
+        if seen == index { return substring(path, start, position) }
+    }
+    return String.new()
+}
+
+# Lexically simplified path: removes "." components and resolves "name/.."
+# pairs, using "/" separators. "a/./b/../c" becomes "a/c".
+func normalize(path: str) -> String {
+    let absolute = path.len() > 0 && is_separator(path.byte_at(0))
+    let count = component_count(path)
+    # keep[i] marks surviving components; resolve ".." against earlier ones.
+    let mut keep = List<bool>()
+    let mut kept_before = List<i64>()
+    for index in 0..count {
+        let part = component(path, index)
+        if part.equals_str(".") {
+            keep.add(false)
+        } else if part.equals_str("..") {
+            let mut back = index - 1
+            let mut resolved = false
+            while back >= 0 {
+                if keep.get(back) {
+                    let previous = component(path, back)
+                    if !previous.equals_str("..") {
+                        keep.set(back, false)
+                        resolved = true
+                    }
+                    break
+                }
+                back = back - 1
+            }
+            keep.add(!resolved && !absolute)
+        } else {
+            keep.add(true)
+        }
+    }
+    let mut result = String.new()
+    if absolute { result.push_byte(47) }
+    let mut first = true
+    for index in 0..count {
+        if keep.get(index) {
+            if !first { result.push_byte(47) }
+            let part = component(path, index)
+            result.push_string(&part)
+            first = false
+        }
+    }
+    if result.is_empty() { result.push_byte(46) }
+    return result
+}
+
+func trimmed_end(path: str) -> i64 {
+    let mut end = path.len()
+    while end > 1 && is_separator(path.byte_at(end - 1)) { end = end - 1 }
+    return end
+}

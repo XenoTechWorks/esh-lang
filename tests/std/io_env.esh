@@ -1,0 +1,46 @@
+import std.env.*
+import std.io.*
+import std.process.*
+
+# Run by test_std.py with arguments and standard input (not part of the corpus).
+func main() {
+    print(arg_count())
+    let rest = args()
+    print(rest.len())
+    print(arg_or(9, "none"))
+    print(option_or("--name", "nobody"))
+    print(option_or("--mode", "default"))
+    print(option_or("--level", "0"))
+    print(has_flag("-v"))
+    print(has_flag("-q"))
+    print(os() == "linux" || os() == "macos" || os() == "windows" || os() == "freebsd")
+    print(has_var("ESH_TEST_VAR"))
+    print(var_or("ESH_TEST_VAR", "unset"))
+    print(var_or("ESH_TEST_MISSING", "unset"))
+    write_out("no newline, ")
+    print("then print")
+    write_i64(-12)
+    write_line("")
+    write_f64(2.5, 1)
+    write_line("")
+    let first = read_line()
+    print(first.as_str())
+    let mut input = Stdin.new()
+    let mut count: i64 = 0
+    while input.has_line() {
+        let line = input.read_line()
+        print(line.as_str())
+        count = count + 1
+    }
+    print(count)
+    print(run("exit 3"))
+    print(succeeds("exit 0"))
+    let out = output_of("echo captured")
+    print(out.as_str())
+    let quoted = shell_quote("it's")
+    print(quoted.as_str())
+    let result = capture("echo x; exit 2")
+    print(result.status)
+    print(result.ok())
+    print(result.text.as_str())
+}

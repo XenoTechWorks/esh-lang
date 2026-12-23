@@ -1,18 +1,190 @@
 package std.io
 
-# Output beyond `print`. Hosted builds only (POSIX write).
+import std.text.*
 
-extern "write" func c_write(descriptor: i32, data: str, count: usize) -> isize
+# Console input and output beyond `print`. Hosted builds only.
+#
+#     import std.io.*
+#     let name = prompt("Name? ")
+#     write_out("Hello, ")
+#     write_line(name.as_str())
+#
+# Output functions flush `print`'s buffer first, so the two can be mixed
+# freely. For reading many lines, use a buffered `Stdin` reader instead of
+# repeated `read_line()` calls; do not mix the two on the same input.
 
+extern "write" func c_write(descriptor: i32, data: Ptr<u8>, count: usize) -> isize
+extern "read" func c_read(descriptor: i32, data: Ptr<u8>, count: usize) -> isize
+extern "fflush" func c_fflush(stream: Ptr<u8>) -> i32
+
+# Flush buffered `print` output.
+func flush() {
+    unsafe { c_fflush(null<u8>()) }
+}
+
+func write_to(descriptor: i32, text: str) {
+    flush()
+    let total = text.len()
+    let mut written: i64 = 0
+    unsafe {
+        let data = text.as_ptr()
+        while written < total {
+            let result = c_write(descriptor, data.offset(written), (total - written).to_usize()).to_i64()
+            if result <= 0 { return }
+            written = written + result
+        }
+    }
+}
+
+# Text to standard output without a newline.
 func write_out(text: str) {
-    unsafe { c_write(1, text, text.len().to_usize()) }
+    write_to(1, text)
 }
 
+# Text to standard error without a newline.
 func write_err(text: str) {
-    unsafe { c_write(2, text, text.len().to_usize()) }
+    write_to(2, text)
 }
 
+func write_line(text: str) {
+    write_out(text)
+    write_out("\n")
+}
+
+# Text and a newline to standard error.
 func eprint(text: str) {
     write_err(text)
     write_err("\n")
+}
+
+func write_i64(value: i64) {
+    let text = String.from_i64(value)
+    write_out(text.as_str())
+}
+
+func write_f64(value: f64, places: i64) {
+    let text = String.from_f64(value, places)
+    write_out(text.as_str())
+}
+
+func write_bool(value: bool) {
+    if value { write_out("true") } else { write_out("false") }
+}
+
+# One line from standard input without its "\n" or "\r\n". Returns an empty
+# String at end of input; use `Stdin.has_line()` to tell empty lines apart.
+# NUL bytes in the input are skipped.
+func read_line() -> String {
+    let mut line = String.new()
+    unsafe {
+        let byte = alloc<u8>(1)
+        while c_read(0, byte, 1) == 1 {
+            let value = byte[0].to_i64()
+            if value == 10 { break }
+            if value != 0 { line.push_byte(value) }
+        }
+        free(byte)
+    }
+    if line.last_byte() == 13 { line.pop_byte() }
+    return line
+}
+
+# Write `question` and read the answer line.
+func prompt(question: str) -> String {
+    write_out(question)
+    return read_line()
+}
+
+# Ask a yes/no question; anything starting with y or Y counts as yes.
+func confirm(question: str) -> bool {
+    let answer = prompt(question)
+    let first = answer.first_byte()
+    return first == 121 || first == 89
+}
+
+# Read an integer, asking again until the answer is one.
+func prompt_i64(question: str) -> i64 {
+    while true {
+        let answer = prompt(question)
+        let trimmed = answer.trim()
+        if trimmed.is_integer() { return trimmed.parse_i64_or(0) }
+    }
+    return 0
+}
+
+# Buffered reader for standard input.
+#
+#     let mut input = Stdin.new()
+#     while input.has_line() {
+#         let line = input.read_line()
+#         print(line.as_str())
+#     }
+struct Stdin {
+    priv buffer: Ptr<u8>
+    priv start: i64
+    priv end: i64
+    priv finished: bool
+
+    static func new() -> Stdin {
+        unsafe {
+            return Stdin(buffer: alloc<u8>(4096), start: 0, end: 0, finished: false)
+        }
+    }
+
+    mut func drop() {
+        unsafe { free(self.buffer) }
+    }
+
+    # True while there is more input (possibly an empty final line).
+    mut func has_line() -> bool {
+        if self.start < self.end { return true }
+        return self.fill()
+    }
+
+    # The next byte, or -1 at end of input.
+    mut func read_byte() -> i64 {
+        if self.start >= self.end && !self.fill() { return -1 }
+        unsafe {
+            let byte = self.buffer[self.start].to_i64()
+            self.start = self.start + 1
+            return byte
+        }
+    }
+
+    # The next line without "\n" or "\r\n" (empty at end of input).
+    mut func read_line() -> String {
+        let mut line = String.new()
+        while true {
+            let byte = self.read_byte()
+            if byte < 0 || byte == 10 { break }
+            if byte != 0 { line.push_byte(byte) }
+        }
+        if line.last_byte() == 13 { line.pop_byte() }
+        return line
+    }
+
+    # Everything left on standard input.
+    mut func read_all() -> String {
+        let mut text = String.new()
+        while true {
+            let byte = self.read_byte()
+            if byte < 0 { break }
+            if byte != 0 { text.push_byte(byte) }
+        }
+        return text
+    }
+
+    priv mut func fill() -> bool {
+        if self.finished { return false }
+        unsafe {
+            let count = c_read(0, self.buffer, 4096).to_i64()
+            if count <= 0 {
+                self.finished = true
+                return false
+            }
+            self.start = 0
+            self.end = count
+        }
+        return true
+    }
 }

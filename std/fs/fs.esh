@@ -1,0 +1,94 @@
+package std.fs
+
+import std.text.*
+
+# Files on disk. Hosted builds only.
+#
+#     write_text("hello.txt", "Hi!\n")
+#     let text = read_text("hello.txt")
+#     print(exists("hello.txt"))
+#     remove("hello.txt")
+#
+# Also in this package: InputFile (buffered reading) and OutputFile
+# (writing). Paths are plain strings; see std.path for joining and parts.
+
+extern "fseek" func c_fseek(file: Ptr<u8>, offset: i64, origin: i32) -> i32
+extern "ftell" func c_ftell(file: Ptr<u8>) -> i64
+extern "remove" func c_remove(path: str) -> i32
+extern "rename" func c_rename(from: str, to: str) -> i32
+
+# True when `path` can be opened for reading.
+func exists(path: str) -> bool {
+    unsafe {
+        let handle = c_fopen(path, "rb")
+        if handle.is_null() { return false }
+        c_fclose(handle)
+    }
+    return true
+}
+
+# Size of the file in bytes, or -1 when it cannot be opened.
+func file_size(path: str) -> i64 {
+    unsafe {
+        let handle = c_fopen(path, "rb")
+        if handle.is_null() { return -1 }
+        let mut size: i64 = -1
+        if c_fseek(handle, 0, 2) == 0 { size = c_ftell(handle) }
+        c_fclose(handle)
+        return size
+    }
+}
+
+# The whole file as text; stops the program when it cannot be read.
+func read_text(path: str) -> String {
+    let mut file = InputFile.open(path)
+    return file.read_all()
+}
+
+# The whole file, or `fallback` when it cannot be opened.
+func read_text_or(path: str, fallback: str) -> String {
+    if !exists(path) { return String.from(fallback) }
+    return read_text(path)
+}
+
+# Replace the file's contents with `text`, creating it when missing.
+func write_text(path: str, text: str) {
+    let mut file = OutputFile.create(path)
+    file.text(text)
+}
+
+# Add `text` to the end of the file, creating it when missing.
+func append_text(path: str, text: str) {
+    let mut file = OutputFile.append(path)
+    file.text(text)
+}
+
+# Number of lines in the file (see std.text.line_count), or -1.
+func count_lines(path: str) -> i64 {
+    if !exists(path) { return -1 }
+    let text = read_text(path)
+    return text.line_count()
+}
+
+# Delete a file. Returns false when it could not be removed.
+func remove(path: str) -> bool {
+    unsafe { return c_remove(path) == 0 }
+}
+
+# Move or rename a file. Returns false on failure.
+func rename(from: str, to: str) -> bool {
+    unsafe { return c_rename(from, to) == 0 }
+}
+
+# Copy a file byte for byte. Returns false when the source is missing.
+func copy_file(from: str, to: str) -> bool {
+    if !exists(from) { return false }
+    let mut source = InputFile.open(from)
+    let mut destination = OutputFile.create(to)
+    while true {
+        let byte = source.read_byte()
+        if byte < 0 { break }
+        destination.byte(byte.to_u8())
+    }
+    return true
+}

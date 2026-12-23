@@ -21,6 +21,15 @@
 - `std.text` `str` helpers: `find`, `rfind`, `count`, `replace`, `substring`,
   `field`, `word`, `line`, `parse_i64_or`, `parse_f64_or`, `parse_hex_or`,
   UTF-8 decoding and validation
+- `std.io`: stdin reading (`read_line`, `prompt`, buffered `Stdin`),
+  `write_line`/`write_i64`/`write_f64`; output now flushes `print` first so
+  the two stay in order
+- `std.env` (new): command-line arguments and options, environment
+  variables, OS detection, home and temp directories
+- `std.fs`: `InputFile`, `read_text`, `write_text`, `append_text`, `exists`,
+  `file_size`, `remove`, `rename`, `copy_file`; `OutputFile.append`
+- `std.path` (new): join, parent, file name, stem, extension, normalize
+- `std.process`: `run`, `capture`, `output_of`, `shell_quote`
 
 ## v0.1.0 — first preview release
 

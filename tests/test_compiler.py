@@ -821,7 +821,7 @@ class CliTests(unittest.TestCase):
     def test_check_emit_build_run(self):
         source = ROOT / 'examples/hello.esh'
         self.assertEqual(self.call('check', source).returncode, 0)
-        self.assertIn('int main(void)', self.call('emit-c', source).stdout)
+        self.assertIn('int main(int argc, char **argv)', self.call('emit-c', source).stdout)
         if not shutil.which('cc'):
             return
         with tempfile.TemporaryDirectory(prefix='esh space ') as temp:
