@@ -469,12 +469,19 @@ impl Parser {
             self.newlines();
             let mut arms = Vec::new();
             while self.current().kind != "}" {
-                let enum_name = self.expect("name")?;
-                self.expect(".")?;
-                let variant = self.expect("name")?;
+                let first = self.expect("name")?;
+                let (enum_name, variant, binding) = if self.accept(".").is_some() {
+                    (Some(first), self.expect("name")?, None)
+                } else if self.accept("(").is_some() {
+                    let binding = self.expect("name")?;
+                    self.expect(")")?;
+                    (None, first, Some(binding))
+                } else {
+                    (None, first, None)
+                };
                 self.expect("=>")?;
                 let body = self.block()?;
-                arms.push(MatchArm { enum_name, variant, body });
+                arms.push(MatchArm { enum_name, variant, binding, body });
                 self.newlines();
                 if self.accept(",").is_some() || self.accept(";").is_some() {
                     self.newlines();
@@ -631,6 +638,9 @@ impl Parser {
                 self.newlines();
                 self.expect("]")?;
                 left = Expr::Index(bracket, Box::new(left), Box::new(index));
+            } else if self.current().kind == "?" {
+                let question = self.take();
+                left = Expr::Try(question, Box::new(left));
             } else {
                 break;
             }

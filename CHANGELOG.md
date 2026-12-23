@@ -17,6 +17,9 @@
 - `install.sh` adds `esh` to PATH for Bash, Zsh, Fish and POSIX shells
 
 **Language**
+- `Option<T>` and `Result<T, E>`: `Some`, `None`, `Ok`, `Err`; `match` arms that
+  bind the payload; `unwrap`, `expect`, `unwrap_or`, `is_some` and friends; and
+  `?` for early return. Owned payloads are freed and moved correctly
 - `move` works inside `if`, `match`, and loops: values moved on some paths are
   tracked as "may have been moved" and freed through drop flags; a loop may
   only move an outside value on a path that leaves the loop

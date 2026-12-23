@@ -1,0 +1,67 @@
+import std.text.String
+struct Point { x: i64; y: i64 }
+func find(values: &List<i64>, wanted: i64) -> Option<i64> {
+    for i in 0..values.len() {
+        if values.get(i) == wanted { return Some(i) }
+    }
+    return None
+}
+func parse_digit(c: i64) -> Result<i64, str> {
+    if c >= 48 && c <= 57 { return Ok(c - 48) }
+    return Err("not a digit")
+}
+func sum_digits(text: str) -> Result<i64, str> {
+    let mut total = 0
+    for i in 0..text.len() {
+        total = total + parse_digit(text.byte_at(i))?
+    }
+    return Ok(total)
+}
+func first_point(flag: bool) -> Option<Point> {
+    if flag { return Some(Point(x: 3, y: 4)) }
+    return None
+}
+func both(a: bool, b: bool) -> Option<i64> {
+    let p = first_point(a)?
+    let q = first_point(b)?
+    return Some(p.x + q.y)
+}
+func greeting(name: str) -> Option<String> {
+    if name.len() == 0 { return None }
+    let mut s = String.from("hello, ")
+    s.push(name)
+    return Some(move s)
+}
+func main() {
+    let mut values = List<i64>()
+    values.add(10)
+    values.add(20)
+    match find(&values, 20) {
+        Some(index) => { print(f"found at {index}") }
+        None => { print("missing") }
+    }
+    print(find(&values, 99).is_none())
+    print(find(&values, 10).unwrap_or(-1))
+    print(sum_digits("1234").unwrap())
+    match sum_digits("12x4") {
+        Ok(total) => { print(total) }
+        Err(message) => { print(f"error: {message}") }
+    }
+    print(both(true, true).unwrap())
+    print(both(true, false).is_some())
+    let owned = greeting("ada")
+    match owned {
+        Some(text) => { print(text.as_str()) }
+        None => { print("nobody") }
+    }
+    let other = greeting("")
+    print(other.is_none())
+    let kept = greeting("bo")
+    let s = kept.expect("should have a greeting")
+    print(s.as_str())
+    let r: Result<i64, str> = Err("bad")
+    print(r.is_err())
+    let x: Option<i64> = None
+    print(x.unwrap_or(7))
+
+}

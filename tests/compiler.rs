@@ -1015,3 +1015,46 @@ func main() {
          take 5\ndrop 5\n1\nkept e\ndrop 5\n0\n",
     );
 }
+
+/// Option and Result: rejected uses.
+const SUM_ERRORS: &[(&str, &str)] = &[
+    ("func main() { let x = None }", "cannot infer the type of None"),
+    ("func main() { let r = Ok(1) }", "cannot infer the full Result type"),
+    ("func f() -> Option<i64> { return Some(true) } func main() {}", "expected i64, found bool"),
+    ("func main() { let x: Option<i64> = Some(1)\nmatch x { Some(v) => { print(v) } } }", "non-exhaustive match; missing None"),
+    ("func main() { let x: Option<i64> = Some(1)\nmatch x { Some(v) => {}\nNone(v) => {} } }", "None has no value to bind"),
+    ("func main() { let x: Option<i64> = Some(1)\nmatch x { Some => {}\nNone => {} } }", "Some needs a name"),
+    ("func main() { let r: Result<i64, str> = Ok(1)\nmatch r { Some(v) => {}\nNone => {} } }", "expected a Ok or Err pattern"),
+    ("func main() { let x: Option<i64> = Some(1)\nprint(x.is_ok()) }", "has no method 'is_ok'"),
+    ("func f() -> i64 { let x: Option<i64> = None\nreturn x? } func main() {}", "? on an Option needs the function to return an Option"),
+    ("func g() -> Result<i64, i64> { return Ok(1) } func f() -> Result<i64, str> { return Ok(g()?) } func main() {}", "error type i64"),
+    ("func main() { print(5?) }", "? needs an Option or Result"),
+    ("func f() -> Option<List<i64>> { return Some(List<i64>()) }\nfunc main() { let x = f()\nlet a = x.unwrap()\nprint(x.is_some()) }", "already moved"),
+    ("func f() -> Option<List<i64>> { return Some(List<i64>()) }\nfunc main() { let x = f()\nmatch x { Some(v) => {}\nNone => {} }\nprint(x.is_some()) }", "already moved"),
+    ("func f() -> Option<List<i64>> { return None }\nfunc main() { let x = f()\nlet a = x.unwrap_or(List<i64>()) }", "unwrap_or needs a copyable payload"),
+    ("struct H { o: Option<List<i64>> }\nfunc main() { let h = H(o: None)\nlet v = h.o.unwrap() }", "cannot be done to a field"),
+    ("func main() { let Some = 1 }", "reserved name"),
+    ("func main() { let x: Option<&List<i64>> = None }", "unsupported Option payload"),
+];
+
+#[test]
+fn option_result_errors() {
+    let mut failures = Vec::new();
+    for (source, message) in SUM_ERRORS {
+        match compile_source(source, false, &[]) {
+            Ok(_) => failures.push(format!("accepted:\n{}", source)),
+            Err(error) if !error.to_string().contains(message) => {
+                failures.push(format!("{}\n  expected {:?}, got {:?}", source, message, error.to_string()))
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(failures.is_empty(), "{} case(s) failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn option_unwrap_traps() {
+    expect_trap("func main() { let x: Option<i64> = None\nprint(x.unwrap()) }", "called unwrap on None");
+    expect_trap("func main() { let r: Result<i64, str> = Err(\"no\")\nprint(r.expect(\"needed a value\")) }", "needed a value");
+    expect_trap("func main() { let r: Result<i64, str> = Ok(1)\nprint(r.unwrap_err()) }", "called unwrap_err on an Ok value");
+}

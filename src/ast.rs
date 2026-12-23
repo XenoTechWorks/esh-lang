@@ -38,6 +38,8 @@ pub enum Expr {
     Index(Token, Box<Expr>, Box<Expr>),
     /// The token is the operator.
     Binary(Token, Box<Expr>, Box<Expr>),
+    /// `value?`: unwrap an Option or Result or return early; the token is `?`.
+    Try(Token, Box<Expr>),
 }
 
 impl Expr {
@@ -49,6 +51,7 @@ impl Expr {
             Expr::GenericCall(t, _, _) | Expr::ListNew(t, _) | Expr::TypeRef(t, _) => t,
             Expr::Call { token, .. } | Expr::Construct { token, .. } => token,
             Expr::Method(t, _, _) | Expr::Field(t, _) | Expr::Index(t, _, _) | Expr::Binary(t, _, _) => t,
+            Expr::Try(t, _) => t,
         }
     }
 
@@ -75,14 +78,18 @@ impl Expr {
             Expr::Field(..) => "field",
             Expr::Index(..) => "index",
             Expr::Binary(..) => "binary",
+            Expr::Try(..) => "try",
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct MatchArm {
-    pub enum_name: Token,
+    /// `Kind` in `Kind.Variant`; None for `Some(x)`, `None`, `Ok(v)`, `Err(e)`.
+    pub enum_name: Option<Token>,
     pub variant: Token,
+    /// The name bound to the payload in `Some(x)`, `Ok(v)`, `Err(e)`.
+    pub binding: Option<Token>,
     pub body: Vec<Stmt>,
 }
 

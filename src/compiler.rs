@@ -17,9 +17,10 @@ use crate::parser::Parser;
 // ----- constant tables --------------------------------------------------------
 
 pub const RESERVED_FUNCTIONS: &[&str] = &[
-    "print", "panic", "alloc", "realloc", "free", "null", "Box", "asm", "from_address", "size_of", "align_of",
+    "print", "panic", "alloc", "realloc", "free", "null", "Box", "asm", "from_address", "size_of", "align_of", "Some", "None", "Ok",
+    "Err",
 ];
-pub const RESERVED_TYPES: &[&str] = &["List", "Ptr", "Box", "File", "self"];
+pub const RESERVED_TYPES: &[&str] = &["List", "Ptr", "Box", "File", "self", "Option", "Result"];
 pub const INT_TYPES: &[&str] = &["i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"];
 pub const SIGNED_TYPES: &[&str] = &["i8", "i16", "i32", "i64", "isize"];
 pub const FLOAT_TYPES: &[&str] = &["f32", "f64"];
@@ -320,6 +321,8 @@ pub struct Compiler {
     pub view_types: HashMap<String, bool>,
     /// Declaration token of each local, by C name.
     pub decl_tokens: HashMap<String, Token>,
+    /// Return type of the function being compiled (for `?`).
+    pub current_result: String,
 }
 
 pub fn split_generic(typ: &str) -> Option<(String, Vec<String>)> {
@@ -445,6 +448,7 @@ impl Compiler {
             receiver_types: HashMap::new(),
             view_types: HashMap::new(),
             decl_tokens: HashMap::new(),
+            current_result: "void".into(),
         }
     }
 
@@ -500,7 +504,14 @@ impl Compiler {
     }
 
     pub fn is_owned(&self, name: &str) -> bool {
-        is_list(name) || is_box(name) || (self.is_struct(name) && self.struct_owned(name, &mut HashSet::new()))
+        self.owned_in(name, &mut HashSet::new())
+    }
+
+    fn owned_in(&self, typ: &str, seen: &mut HashSet<String>) -> bool {
+        is_list(typ)
+            || is_box(typ)
+            || (self.is_struct(typ) && self.struct_owned(typ, seen))
+            || (crate::sums::is_sum(typ) && crate::sums::sum_parts(typ).iter().any(|part| self.owned_in(part, seen)))
     }
 
     /// A struct owns resources if it defines drop() or has an owned field.
@@ -516,9 +527,7 @@ impl Compiler {
         seen.insert(name.to_string());
         let field_types: Vec<String> = info.fields.values().map(|(t, _)| t.clone()).collect();
         drop(info);
-        field_types
-            .iter()
-            .any(|t| is_list(t) || is_box(t) || (self.is_struct(t) && self.struct_owned(t, seen)))
+        field_types.iter().any(|t| self.owned_in(t, seen))
     }
 
     pub fn owned_struct(&self, name: &str) -> bool {
@@ -531,6 +540,9 @@ impl Compiler {
         }
         if is_array(typ) {
             return self.is_copyable(&array_parts(typ).0);
+        }
+        if crate::sums::is_sum(typ) {
+            return crate::sums::sum_parts(typ).iter().all(|part| self.is_copyable(part));
         }
         if self.is_struct(typ) {
             return !self.owned_struct(typ);
@@ -583,6 +595,17 @@ impl Compiler {
             return Ok(format!("[{};{}]", inner, &body[split + 1..]));
         }
         if let Some((base, raw_arguments)) = split_generic(raw) {
+            if base == "Option" || base == "Result" {
+                let wanted = if base == "Option" { 1 } else { 2 };
+                if raw_arguments.len() != wanted {
+                    return fail(token, format!("{} expects {} type argument{}", base, wanted, if wanted == 1 { "" } else { "s" }));
+                }
+                let mut arguments = Vec::new();
+                for argument in &raw_arguments {
+                    arguments.push(self.resolve_type_in(token, argument.trim(), module)?);
+                }
+                return Ok(format!("{}<{}>", base, arguments.join(",")));
+            }
             if !matches!(base.as_str(), "List" | "Box" | "Ptr") {
                 let template = self.find_type_in(token, &base, module)?;
                 let template = match template {
@@ -634,6 +657,18 @@ impl Compiler {
                 return fail(token, format!("unsupported {} element type {}", kind, repr(&inner)));
             }
             return self.check_type(token, &inner, false);
+        }
+        if crate::sums::is_sum(typ) {
+            for part in crate::sums::sum_parts(typ) {
+                if part == "void" || part.starts_with('&') {
+                    return fail(token, format!("unsupported {} payload type {}", if crate::sums::is_option(typ) { "Option" } else { "Result" }, repr(&part)));
+                }
+                self.check_type(token, &part, false)?;
+            }
+            if !self.array_types.iter().any(|a| a == typ) {
+                self.array_types.push(typ.to_string());
+            }
+            return Ok(());
         }
         if is_list(typ) {
             let element = list_element(typ).to_string();
@@ -695,6 +730,12 @@ impl Compiler {
         if is_array(typ) {
             return format!("EshArr_{}", self.type_suffix(typ));
         }
+        if crate::sums::is_option(typ) {
+            return format!("EshOpt_{}", self.type_suffix(typ));
+        }
+        if crate::sums::is_result(typ) {
+            return format!("EshRes_{}", self.type_suffix(typ));
+        }
         if self.is_struct(typ) {
             return self.struct_info(typ).borrow().cname.clone();
         }
@@ -717,6 +758,9 @@ impl Compiler {
         }
         if self.is_struct(typ) && self.owned_struct(typ) {
             return Some(format!("{}(&{});", self.struct_drop(typ), cname));
+        }
+        if crate::sums::is_sum(typ) {
+            return self.sum_drop(typ, cname);
         }
         None
     }
@@ -1033,6 +1077,11 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                 return self.box_value(node, Some(inner_type(expected)));
             }
         }
+        if crate::sums::is_sum(expected) {
+            if let Some(value) = self.sum_value(node, Some(expected))? {
+                return Ok(value);
+            }
+        }
         let (typ, code) = self.expression(node)?;
         let code = self.coerce(node.token(), &typ, &code, expected)?;
         Ok((expected.to_string(), code))
@@ -1339,6 +1388,9 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                     }
                     return Ok((typ, name));
                 }
+                if token.text == "None" {
+                    return Ok(self.sum_value(node, None)?.expect("None"));
+                }
                 if let Some(qualified) = self.find_value(token, &token.text)? {
                     if let Some(ValueEntry::Const(info)) = self.values.get(&qualified).cloned() {
                         let (value, typ) = {
@@ -1439,6 +1491,7 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
             Expr::Binary(..) => self.binary(node),
             Expr::Call { .. } => self.call(node),
             Expr::Method(..) => self.method(node),
+            Expr::Try(token, inner) => self.try_expr(token, inner),
         }
     }
 
@@ -1865,6 +1918,7 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
         let name = token.text.as_str();
         match name {
             "print" => return fail(token, "print is only valid as a statement"),
+            "Some" | "Ok" | "Err" => return Ok(self.sum_value(node, None)?.expect("constructor")),
             "Box" => return self.box_value(node, None),
             "panic" => {
                 if args.len() != 1 {
@@ -2080,6 +2134,9 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                 return Ok(("u64".into(), format!("esh_hash_f64((double)({}))", code)));
             }
             return Ok(("u64".into(), format!("esh_hash_u64((uint64_t)({}))", code)));
+        }
+        if crate::sums::is_sum(&typ) {
+            return self.sum_method(token, receiver, &typ, &code, arguments);
         }
         if is_numeric(&typ) {
             return self.numeric_method(token, &typ, &code, arguments);

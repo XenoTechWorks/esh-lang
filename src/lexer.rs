@@ -41,7 +41,7 @@ pub fn is_keyword(text: &str) -> bool {
 }
 
 const SYMBOLS2: &[&str] = &["->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", ".."];
-const SYMBOLS1: &str = "(){}[]:.,;+*/%!=<>&|^~-";
+const SYMBOLS1: &str = "(){}[]:.,;+*/%!=<>&|^~-?";
 
 fn is_digit(c: char) -> bool {
     c.is_ascii_digit()

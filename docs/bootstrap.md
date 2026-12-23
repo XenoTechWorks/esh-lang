@@ -327,6 +327,46 @@ s.push("!")       # error: cannot change 's' while it is borrowed: 'v' borrows i
 print(v)          # ...and is still used here
 ```
 
+**Option and Result.** `Option<T>` is a value that may be absent; `Result<T, E>`
+is a value or an error. There is no null and no sentinel value to forget.
+
+```esh
+func find(values: &List<i64>, wanted: i64) -> Option<i64> {
+    for i in 0..values.len() {
+        if values.get(i) == wanted { return Some(i) }
+    }
+    return None
+}
+
+func parse_digit(c: i64) -> Result<i64, str> {
+    if c >= 48 && c <= 57 { return Ok(c - 48) }
+    return Err("not a digit")
+}
+
+func sum_digits(text: str) -> Result<i64, str> {
+    let mut total = 0
+    for i in 0..text.len() {
+        total = total + parse_digit(text.byte_at(i))?   # returns the Err early
+    }
+    return Ok(total)
+}
+
+match find(&values, 20) {
+    Some(index) => { print(index) }
+    None => { print("missing") }
+}
+```
+
+`Some(x)` infers its type; `None`, `Ok(v)` and `Err(e)` take it from context
+(an annotation, a parameter, or the return type). Methods: `is_some`/`is_none`,
+`is_ok`/`is_err`, `unwrap`, `expect(msg)`, `unwrap_or(default)`, and
+`unwrap_err`; `unwrap` and `expect` stop the program with a runtime error on
+`None`/`Err`. `match` must cover both cases and binds the payload.
+`value?` unwraps, or returns `None` (in a function returning an Option) or the
+`Err` (in a function returning a Result with the same error type), dropping
+everything in scope first. A payload can be owned (`Option<String>`); then the
+Option is owned too, and `unwrap`, `expect`, `match`, and `?` move it.
+
 **Manual (`unsafe`).** `Ptr<T>` is a raw pointer that ESH never frees for you:
 
 ```esh
@@ -454,7 +494,7 @@ the first error, and `isize`/`usize` literal ranges assume a 64-bit target.
 ## Not implemented yet
 
 Generic interfaces and generic methods, closures, owned dynamic objects
-(`Box<Interface>`), an `Option`/`Result` type (generic enums with payloads),
+(`Box<Interface>`), generic enums with payloads (beyond Option and Result),
 `mut` interface methods, `defer`, `unsafe func`, slices, collections of owning values, explicit lifetime
 annotations, allocation effects (`!alloc`), threads/atomics, formatter, LSP, and a package manager.
 

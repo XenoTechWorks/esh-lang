@@ -437,9 +437,19 @@ impl Compiler {
             Stmt::Match { token, value, arms } => (token, value, arms),
             _ => unreachable!(),
         };
-        let (value_type, value_code) = self.expression(value)?;
+        // Read a named value in place: matching an owned Option or Result moves it.
+        let (value_type, value_code) = match value {
+            Expr::Name(name) if self.lookup_local(&name.text).is_some() => {
+                let place = self.try_place(value)?.expect("local");
+                (place.typ, place.code)
+            }
+            _ => self.expression(value)?,
+        };
+        if crate::sums::is_sum(&value_type) {
+            return self.sum_match(token, value, &value_type, &value_code, arms, result);
+        }
         if !self.is_enum(&value_type) {
-            return fail(token, format!("match requires an enum value, found {}", value_type));
+            return fail(token, format!("match requires an enum, Option, or Result value, found {}", value_type));
         }
         let condition_steps = std::mem::take(&mut self.prelude);
         let variants = self.enum_variants(&value_type);
@@ -449,9 +459,15 @@ impl Compiler {
         let before = self.move_state();
         let mut rejoin = Vec::new();
         for arm in arms {
-            let resolved = self.find_type(&arm.enum_name, &arm.enum_name.text)?;
+            let Some(enum_name) = arm.enum_name.as_ref() else {
+                return fail(&arm.variant, format!("expected a {}.Variant pattern", value_type));
+            };
+            if arm.binding.is_some() {
+                return fail(&arm.variant, "enum variants carry no value to bind");
+            }
+            let resolved = self.find_type(enum_name, &enum_name.text)?;
             if resolved.as_deref() != Some(value_type.as_str()) {
-                return fail(&arm.enum_name, format!("expected enum {}, found {}", value_type, arm.enum_name.text));
+                return fail(enum_name, format!("expected enum {}, found {}", value_type, enum_name.text));
             }
             if !variants.iter().any(|v| *v == arm.variant.text) {
                 return fail(&arm.variant, format!("enum {} has no variant {}", value_type, repr(&arm.variant.text)));
@@ -1052,6 +1068,7 @@ impl Compiler {
         self.current_struct = owner.clone();
         self.moved = HashSet::new();
         self.moves = crate::moves::MoveTracker::default();
+        self.current_result = result.clone();
         let mut names = Vec::new();
         for (i, (_, t)) in params.iter().enumerate() {
             names.push(format!("{} esh_v{}", self.c_type(t), self.counter + i + 1));
@@ -1131,10 +1148,13 @@ impl Compiler {
         state.insert(typ.to_string(), false);
         let candidates: Vec<String> = if self.is_struct(typ) {
             self.struct_info(typ).borrow().fields.values().map(|(t, _)| t.clone()).collect()
+        } else if crate::sums::is_sum(typ) {
+            crate::sums::sum_parts(typ)
         } else {
             vec![array_parts(typ).0]
         };
-        let dependencies: Vec<String> = candidates.into_iter().filter(|t| self.is_struct(t) || is_array(t)).collect();
+        let dependencies: Vec<String> =
+            candidates.into_iter().filter(|t| self.is_struct(t) || is_array(t) || crate::sums::is_sum(t)).collect();
         for dependency in &dependencies {
             let dependency_token = tokens.get(dependency).cloned().unwrap_or_else(|| token.clone());
             self.visit_type(dependency, &dependency_token, tokens, state, bodies)?;
@@ -1154,6 +1174,9 @@ impl Compiler {
             }
             let packed = if packed { " __attribute__((packed))" } else { "" };
             bodies.push(format!("struct{} {} {{\n{}\n}};", packed, ctype, members.join("\n")));
+        } else if crate::sums::is_sum(typ) {
+            let definition = self.sum_definition(typ);
+            bodies.push(definition);
         } else {
             let (element, count) = array_parts(typ);
             let element_c = self.c_type(&element);

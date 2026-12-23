@@ -76,8 +76,9 @@ Requires Rust (`cargo`, to build the toolchain once) and a C11 compiler (GCC or
 Clang) for native builds. No third-party Rust crates. See [bootstrap documentation](docs/bootstrap.md)
 for the full language reference, limitations, and the self-hosting plan.
 
-Not yet implemented: closures, `Box<Interface>`, `Option`/`Result`, a full
-lifetime-checking borrow checker, and allocation effects. The stage-zero
+Not yet implemented: closures, `Box<Interface>`, explicit lifetime annotations,
+and allocation effects. Views (`str` taken from an owned value) are borrow
+checked like Rust references, and `Option`/`Result` replace null and sentinels. The stage-zero
 compiler is written in Rust to bootstrap an implementation written in ESH.
 
 ## Inspiration

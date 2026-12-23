@@ -40,6 +40,9 @@ impl Compiler {
         if is_array(typ) {
             return self.carries_view_in(&array_parts(typ).0, seen);
         }
+        if crate::sums::is_sum(typ) {
+            return crate::sums::sum_parts(typ).iter().any(|part| self.carries_view_in(part, seen));
+        }
         if self.is_interface(typ) {
             return true; // any implementation might hold one
         }
@@ -65,6 +68,9 @@ impl Compiler {
             }
             if is_array(typ) {
                 return walk(compiler, &array_parts(typ).0, seen);
+            }
+            if crate::sums::is_sum(typ) {
+                return crate::sums::sum_parts(typ).iter().any(|part| walk(compiler, part, seen));
             }
             if !compiler.is_struct(typ) || !seen.insert(typ.to_string()) {
                 return false;
@@ -174,7 +180,7 @@ impl Compiler {
             }
             Expr::ArrayRepeat(_, item, _) => self.origin_of(item),
             Expr::Call { token, args, .. } => {
-                if token.text != "Box" {
+                if !matches!(token.text.as_str(), "Box" | "Some" | "Ok" | "Err") {
                     match self.node_types.get(&key).cloned() {
                         Some(typ) if self.carries_view(&typ) => {}
                         _ => return Origins::default(),
@@ -207,7 +213,10 @@ impl Compiler {
                     return Origins::default();
                 }
                 // Built-in getters copy an element out; they do not point into the container.
-                if (is_list(plain) && matches!(token.text.as_str(), "get" | "pop")) || (is_box(plain) && token.text == "get") {
+                if (is_list(plain) && matches!(token.text.as_str(), "get" | "pop"))
+                    || (is_box(plain) && token.text == "get")
+                    || crate::sums::is_sum(plain)
+                {
                     return self.origin_of(receiver);
                 }
                 // Lifetime elision: the result may borrow from the receiver and
@@ -222,6 +231,7 @@ impl Compiler {
                 }
                 origins
             }
+            Expr::Try(_, inner) => self.origin_of(inner),
             Expr::GenericCall(_, _, args) => {
                 let mut origins = Origins::default();
                 for arg in args {

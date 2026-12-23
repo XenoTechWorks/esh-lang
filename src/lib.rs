@@ -15,6 +15,7 @@ pub mod loader;
 pub mod parser;
 pub mod runtime;
 pub mod sha1;
+pub mod sums;
 pub mod toml;
 pub mod views;
 
