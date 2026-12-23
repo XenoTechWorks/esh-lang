@@ -45,8 +45,17 @@ class CliTests(unittest.TestCase):
         run = esh('run', cwd=project)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout, 'Hello from hello!\n')
+        self.assertIn(f'hello@0.1.0\n  {project}', run.stderr)
+        self.assertIn('debug / no optimization, debug symbols', run.stderr)
+        self.assertRegex(run.stderr, r'-- build completed in \d+\.\d{2} seconds --')
+        self.assertRegex(run.stderr, r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} .+')
+        self.assertIn('-- output --', run.stderr)
+        self.assertRegex(run.stderr, r'-- program finished / \d+\.\d{2} seconds --')
+        suffix = '.exe' if sys.platform == 'win32' else ''
+        self.assertIn(f'launch  target/debug/hello{suffix}', run.stderr)
         release = esh('build', '--release', cwd=project)
         self.assertEqual(release.returncode, 0, release.stderr)
+        self.assertIn('release / optimized', release.stderr)
         self.assertTrue(any((project / 'target' / 'release').glob('hello*')))
         tested = esh('test', cwd=project)
         self.assertEqual(tested.returncode, 0, tested.stdout + tested.stderr)
@@ -69,6 +78,41 @@ class CliTests(unittest.TestCase):
         self.assertIn('integer literal exceeds u8 range', result.stderr)
         self.assertIn('main.esh:2:17', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
+        failed_build = esh('build', cwd=project)
+        self.assertNotEqual(failed_build.returncode, 0)
+        self.assertNotIn('build completed', failed_build.stderr)
+
+    def test_build_project_folder(self):
+        self.assertEqual(esh('new', 'app', cwd=self.dir).returncode, 0)
+        project = self.dir / 'app'
+        for options, profile in (([], 'debug'), (['--release'], 'release')):
+            result = esh('build', *options, 'app', cwd=self.dir)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            suffix = '.exe' if sys.platform == 'win32' else ''
+            executable = project / 'target' / profile / ('app' + suffix)
+            self.assertTrue(executable.is_file())
+            run = subprocess.run([str(executable)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout, 'Hello from app!\n')
+        self.assertFalse((self.dir / 'target').exists())
+        nested = project / 'src'
+        self.assertEqual(esh('build', cwd=nested).returncode, 0)
+        missing = esh('build', 'missing', cwd=self.dir)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('build path not found', missing.stderr)
+        empty = project / 'empty'
+        empty.mkdir()
+        invalid = esh('build', empty, cwd=self.dir)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn('no esh.toml', invalid.stderr)
+        self.assertNotEqual(esh('build', 'app', '-o', 'app.exe', cwd=self.dir).returncode, 0)
+        run = esh('run', 'app', cwd=self.dir)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, 'Hello from app!\n')
+        missing_file = esh('run', 'missing.esh', cwd=self.dir)
+        self.assertNotEqual(missing_file.returncode, 0)
+        self.assertIn('file not found', missing_file.stderr)
+        self.assertNotIn('Errno', missing_file.stderr)
 
     def test_library_dependency(self):
         self.assertEqual(esh('new', 'shapes', '--lib', cwd=self.dir).returncode, 0)
@@ -129,6 +173,8 @@ class CliTests(unittest.TestCase):
         script.write_text('func main() { print(40 + 2) }\n')
         result = esh('run', script, cwd=self.dir)
         self.assertEqual(result.stdout, '42\n', result.stderr)
+        self.assertIn(f'script\n  {script}', result.stderr)
+        self.assertIn('-- output --', result.stderr)
         self.assertNotEqual(esh('build', cwd=self.dir).returncode, 0)
 
     def test_std_and_doctor(self):
@@ -137,6 +183,14 @@ class CliTests(unittest.TestCase):
         self.assertIn('std.ui', listing.stdout)
         doctor = esh('doctor', cwd=self.dir)
         self.assertIn('C compiler', doctor.stdout)
+
+    def test_welcome(self):
+        result = esh(cwd=self.dir)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('E S H', result.stdout)
+        self.assertIn('esh new hello', result.stdout)
+        self.assertIn('esh run', result.stdout)
+        self.assertNotIn('\033[', result.stdout)
 
 
 if __name__ == '__main__':

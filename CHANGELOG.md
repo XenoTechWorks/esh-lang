@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+**Toolchain**
+- `esh build <folder>` and `esh run <folder>` build or run a project by path
+- New build output: header with version, location, profile and timestamp;
+  build time; `esh run` shows the launch command and exit status
+- `esh` with no command shows a welcome guide
+- `install.sh` adds `esh` to PATH for Bash, Zsh, Fish and POSIX shells
+
 ## v0.1.0 — first preview release
 
 Experimental and pre-1.0: syntax and behaviour may change.

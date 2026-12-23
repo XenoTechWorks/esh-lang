@@ -7,14 +7,17 @@ Runs on Linux, macOS, and Windows with Python 3.10+ and a C compiler
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import platform
 import re
 import shutil
+import shlex
 import subprocess
 import sys
+import time
 
 TOOLCHAIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLCHAIN_ROOT / 'bootstrap'))
@@ -40,8 +43,36 @@ def paint(text, code, stream=sys.stderr):
 
 
 def status(verb, message):
-    """Cargo-style status line: right-aligned green verb, then message."""
-    print(f'{paint(f"{verb:>12}", "1;32")} {message}', file=sys.stderr)
+    """ESH status line, kept separate from program output."""
+    label = f'esh/{verb.lower()}'
+    print(f'{paint(f"[{label}]", "1;36")} {message}', file=sys.stderr)
+
+
+def finished_build(started):
+    elapsed = time.perf_counter() - started
+    print(paint(f'  -- build completed in {elapsed:.2f} seconds --', '1;32'),
+          file=sys.stderr, flush=True)
+
+
+def build_header(name, location, release):
+    timestamp = datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
+    mode = 'release / optimized' if release else 'debug / no optimization, debug symbols'
+    print(paint(f'\n  {name}', '1;36'), file=sys.stderr)
+    print(f'  {location}', file=sys.stderr)
+    print(paint(f'  {mode}\n  {timestamp}', '2'), file=sys.stderr, flush=True)
+
+
+def print_welcome(parser):
+    print(paint('\n  E S H', '1;36', sys.stdout))
+    print('  A small language. Native power.\n')
+    print('  START       esh new hello     Create your next project')
+    print('  DEVELOP     esh check         Catch errors early')
+    print('              esh run           Build and launch')
+    print('              esh test          Run your tests')
+    print('  SHIP        esh build -r      Build with optimization')
+    print('  TOOLCHAIN   esh doctor        Check your setup\n')
+    print('  Try: esh new hello && cd hello && esh run\n')
+    parser.print_help()
 
 
 def error(message):
@@ -351,6 +382,7 @@ def compile_esh(entry, *, freestanding=False, roots=(), library=False):
 
 
 def build_project(project, release, freestanding=None):
+    started = time.perf_counter()
     freestanding = project.freestanding if freestanding is None else freestanding
     profile = 'release' if release else 'debug'
     if project.kind == 'lib':
@@ -360,24 +392,28 @@ def build_project(project, release, freestanding=None):
         return None
     if project.entry is None or not project.entry.exists():
         raise CliError(f'entry file not found: {project.entry}')
-    status('Compiling', f'{project.name} v{project.version} ({project.root})')
+    build_header(f'{project.name}@{project.version}', project.root, release)
     code, links = compile_esh(project.entry, freestanding=freestanding, roots=project.paths)
     suffix = '.o' if freestanding else EXE
     output = project.target / profile / (project.name + suffix)
     compile_c(code, output, release=release, freestanding=freestanding,
               links=list(dict.fromkeys(links + project.links)), cflags=project.cflags)
-    status('Finished', f'{profile} build -> {output.relative_to(project.root)}')
+    finished_build(started)
     return output
 
 
 def single_file_build(path, release, freestanding, output=None):
+    if not path.is_file():
+        raise CliError(f'file not found: {path}')
+    started = time.perf_counter()
+    build_header(path.stem, path.resolve(), release)
     owner = find_project(path.resolve().parent)
     code, links = compile_esh(path, freestanding=freestanding, roots=owner.paths if owner else ())
     if output is None:
         output = Path.cwd() / 'target' / ('release' if release else 'debug') / (
             path.stem + ('.o' if freestanding else EXE))
     compile_c(code, output, release=release, freestanding=freestanding, links=links)
-    status('Finished', f'{output}')
+    finished_build(started)
     return output
 
 
@@ -475,10 +511,21 @@ def cmd_new(args, init=False):
 
 
 def cmd_build(args):
-    if args.file:
-        single_file_build(Path(args.file), args.release, args.freestanding, Path(args.output) if args.output else None)
+    path = Path(args.file).resolve() if args.file else None
+    if path is not None and not path.is_dir():
+        if not path.is_file():
+            raise CliError(f'build path not found: {path}')
+        single_file_build(path, args.release, args.freestanding, Path(args.output) if args.output else None)
         return 0
-    build_project(require_project(), args.release, True if args.freestanding else None)
+    if args.output:
+        raise CliError('--output is only supported for single-file builds; projects build into target/')
+    if path is not None:
+        if not (path / MANIFEST).is_file():
+            raise CliError(f'no {MANIFEST} in {path}; create a project there with `esh init`')
+        project = Project(path)
+    else:
+        project = require_project()
+    build_project(project, args.release, True if args.freestanding else None)
     return 0
 
 
@@ -487,15 +534,33 @@ def cmd_run(args):
         output = single_file_build(Path(args.file), args.release, False)
         extra = args.args
     else:
-        project = require_project()
+        folder = Path(args.file) if args.file else None
+        if folder is not None and (folder / MANIFEST).is_file():
+            project, args.file = Project(folder.resolve()), None
+        else:
+            project = require_project()
         if project.kind == 'lib':
             raise CliError('a library has nothing to run; add a bin project that depends on it')
         if project.freestanding:
             raise CliError('freestanding projects build object files and cannot be run directly')
         output = build_project(project, args.release)
         extra = ([args.file] if args.file else []) + args.args
-    status('Running', f'{output.name}')
-    return subprocess.run([str(output), *extra]).returncode
+    try:
+        display_output = output.relative_to(Path.cwd())
+    except ValueError:
+        display_output = output
+    command = [str(display_output), *extra]
+    display_command = subprocess.list2cmdline(command) if IS_WINDOWS else shlex.join(command)
+    print(paint(f'  launch  {display_command}', '2'), file=sys.stderr)
+    print(paint('\n  -- output --', '1;36'), file=sys.stderr, flush=True)
+    started = time.perf_counter()
+    result = subprocess.run([str(output), *extra])
+    elapsed = time.perf_counter() - started
+    outcome = 'finished' if result.returncode == 0 else f'exited with code {result.returncode}'
+    color = '2' if result.returncode == 0 else '1;31'
+    print(paint(f'\n  -- program {outcome} / {elapsed:.2f} seconds --', color),
+          file=sys.stderr, flush=True)
+    return result.returncode
 
 
 def cmd_check(args):
@@ -767,10 +832,12 @@ def make_parser():
         group.add_argument(f'--{template}', dest='template', action='store_const', const=template)
     init.set_defaults(template='bin')
 
-    for name, helptext in (('build', 'compile the project (or one .esh file)'),
+    for name, helptext in (('build', 'compile a project folder (or one .esh file)'),
                            ('run', 'build and run the project (or one .esh file)')):
         command = commands.add_parser(name, help=helptext)
-        command.add_argument('file', nargs='?', help='a single .esh file instead of the project')
+        command.add_argument('file', nargs='?',
+                             help='project folder or .esh file (default: current project)'
+                             if name == 'build' else 'project folder or .esh file (default: current project)')
         command.add_argument('-r', '--release', action='store_true', help='optimized build')
         if name == 'build':
             command.add_argument('--freestanding', action='store_true', help='no libc; emit an object file')
@@ -830,7 +897,7 @@ def main(argv=None):
         print(toolchain_description())
         return 0
     if not args.command:
-        parser.print_help()
+        print_welcome(parser)
         return 0
     if getattr(args, 'args', None) and args.args[0] == '--':
         args.args = args.args[1:]

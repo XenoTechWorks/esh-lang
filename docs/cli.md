@@ -15,7 +15,7 @@ cd esh-lang
 
 # Linux / macOS
 ./install.sh                    # links ~/.esh/bin/esh to this checkout
-export PATH="$HOME/.esh/bin:$PATH"
+# Open a new terminal or run the activation command printed by the installer.
 
 # Windows (PowerShell)
 .\install.ps1                   # adds <checkout>\bin to your user PATH
@@ -35,8 +35,8 @@ confirm everything is in place.
 | `esh new <name> [--bin\|--lib\|--gui\|--kernel]` | Create a project from a template |
 | `esh init [name]` | Create a project in the current directory |
 | `esh check [files...]` | Type-check the project (or files) without building |
-| `esh build [--release] [file.esh]` | Build into `target/debug` or `target/release` |
-| `esh run [--release] [file.esh] [-- args]` | Build and run |
+| `esh build [--release] [folder\|file.esh]` | Build a project folder or file into `target/debug` or `target/release` |
+| `esh run [--release] [folder\|file.esh] [-- args]` | Build and run a project folder or file |
 | `esh test [filter]` | Build and run `tests/*.esh`; compare stdout with `tests/<name>.out` |
 | `esh add <name> <source>` | Add a dependency (`../path`, `github:owner/repo@v1.0`) |
 | `esh fetch [--update]` | Download git dependencies; `--update` moves them to the newest matching commit |
@@ -49,6 +49,42 @@ confirm everything is in place.
 
 Commands work from any directory inside a project; `esh` searches upward for
 `esh.toml`. Single files work without a project: `esh run script.esh`.
+
+Build a whole project using its `esh.toml`, entry point, imports, and dependencies:
+
+```sh
+esh new hello
+esh build hello             # hello/target/debug/hello
+esh build --release hello   # hello/target/release/hello
+cd hello
+esh build                   # builds the current project
+```
+
+An explicit folder must contain `esh.toml`. With no path, `esh build` also
+works from subdirectories of the project. Windows executables end in `.exe`.
+
+Build status goes to stderr, keeping program stdout clean. For example,
+`esh run` prints the package version and location, profile settings, elapsed
+build time, local completion date and time with timezone, and the command run:
+
+```text
+  hello@0.1.0
+  /home/me/hello
+  debug / no optimization, debug symbols
+  2026-12-18 18:30:00 EST
+  -- build completed in 0.50 seconds --
+  launch  target/debug/hello
+
+  -- output --
+Hello from hello!
+
+  -- program finished / 0.01 seconds --
+```
+
+`--release` reports `release / optimized`. Single-file
+builds show the source name and path instead of a package version.
+Running `esh` without arguments opens a command guide. Terminal colors honor
+`NO_COLOR`; redirected program output contains only what your program prints.
 
 ## Projects
 
