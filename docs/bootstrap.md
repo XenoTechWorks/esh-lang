@@ -11,31 +11,34 @@ exit or manually inside `unsafe`.
 
 ## Requirements and commands
 
-Python 3.10+ runs the bootstrap compiler. Building/running also needs a C11
-compiler (`cc`, GCC, or Clang). No Python packages or network access are
-required. Run from the repository root:
+The stage-zero compiler is written in Rust (standard library only, no crates)
+and is part of the `esh` binary. Building it needs Rust (`cargo`); building and
+running ESH programs also needs a C11 compiler (`cc`, GCC, or Clang). No network
+access is required. Run from the repository root:
 
 ```sh
-python3 bootstrap/esh.py check examples/hello.esh
-python3 bootstrap/esh.py emit-c examples/hello.esh -o /tmp/hello.c
-python3 bootstrap/esh.py build examples/hello.esh -o build/hello
-python3 bootstrap/esh.py run examples/oop.esh
-python3 bootstrap/esh.py run examples/packages/app/Main.esh
-python3 bootstrap/esh.py build examples/kernel/kernel.esh --freestanding
-python3 -m unittest discover -s tests -v
+esh check examples/hello.esh
+esh emit-c examples/hello.esh -o /tmp/hello.c
+esh build examples/hello.esh -o build/hello
+esh run examples/oop.esh
+esh run examples/packages/app/Main.esh
+esh build examples/kernel/kernel.esh --freestanding
+cargo test --release      # compiler, CLI and std tests
+sh tests/installer.sh     # installer test (POSIX)
 ```
 
 | Option | Meaning |
 |---|---|
 | `-o PATH` | output file |
-| `--cc EXE` | C compiler executable (default `cc`) |
+| `-r` / `--release` | optimize (`-O2`); the default is a debug build (`-O0 -g`) |
+| `--cc EXE` | C compiler executable (default: `$CC`, then `cc`, `clang`, `gcc`) |
 | `-I DIR` / `--path DIR` | extra package root, repeatable |
 | `--freestanding` | no libc; `build` produces an object file (`.o`) |
 | `--cflag FLAG` | pass a flag to the C compiler, e.g. `--cflag=-mno-red-zone` |
 
 `check` type-checks without a C compiler. `emit-c` writes C. `build` makes an
-executable (or an object file when freestanding). `run` builds into a
-temporary directory and propagates the exit code. Diagnostics include file,
+executable (or an object file when freestanding). `run` builds into
+`target/` and propagates the exit code; arguments after `--` go to the program. Diagnostics include file,
 line, column, and a caret.
 
 ## Packages and imports (Java style)
@@ -394,8 +397,10 @@ print(parse_i64_or("36", 0) + 1)          # 37
 
 ## Compiler structure
 
-`bootstrap/esh.py` contains the lexer, parser, package loader, semantic
-checks, and C emission. Declarations are collected across all packages
+`src/` holds the compiler: `lexer.rs`, `parser.rs` (into `ast.rs`), `loader.rs`
+(packages and imports), `compiler.rs` (types and expressions), `codegen.rs`
+(statements, declarations and C assembly), and the C runtime in `src/runtime/`.
+`src/cli/` is the `esh` command. Declarations are collected across all packages
 before bodies are checked, so declaration order never matters. Generated C
 uses mangled names (`esh_f_3std4math4sqrt`) so packages cannot collide, and
 checked helpers instead of C undefined behaviour.
@@ -412,7 +417,7 @@ lifetimes, allocation effects (`!alloc`), threads/atomics, formatter, LSP, and a
 
 ## Path to writing the compiler in ESH
 
-1. **Stage zero (this):** Python → checked C11 → native executable.
+1. **Stage zero (this):** Rust → checked C11 → native executable.
    `examples/lexer_tokens.esh` already lexes a real file into typed tokens.
 2. **Bootstrap runtime:** byte buffers, growable collections of owned values,
    file output, process invocation.

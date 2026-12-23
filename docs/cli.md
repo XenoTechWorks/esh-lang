@@ -3,7 +3,7 @@
 `esh` is the ʃ# toolchain manager and build tool, in the spirit of Cargo. It
 runs on Linux, macOS, and Windows.
 
-**Requirements:** Python 3.10+, a C compiler (GCC or Clang; on Windows,
+**Requirements:** Rust (`cargo`, to build `esh` itself), a C compiler (GCC or Clang; on Windows,
 LLVM/Clang or MinGW-w64 GCC; MSVC is not supported), and git for updates.
 SDL2 is only needed for `std.ui.window`.
 
@@ -45,7 +45,7 @@ confirm everything is in place.
 | `esh std` | List standard library packages |
 | `esh update [--channel stable\|nightly] [--check]` | Update the compiler and std library |
 | `esh version [-v]` / `esh --version` | Toolchain version and channel |
-| `esh doctor` | Check Python, C compiler, git, and SDL2 |
+| `esh doctor` | Check the C compiler, git, cargo, and SDL2 |
 
 Commands work from any directory inside a project; `esh` searches upward for
 `esh.toml`. Single files work without a project: `esh run script.esh`.
@@ -164,5 +164,5 @@ anything.
 ## Not yet
 
 A central package registry (GitHub repositories serve this role for now), `esh fmt`, `esh doc`, an LSP, cross-compilation targets,
-and prebuilt binaries are planned. The tool is written in Python today, like
-the stage-zero compiler, and will move to ESH with it.
+and prebuilt binaries are planned. The tool is written in Rust, together with the
+stage-zero compiler, and will move to ESH with it.

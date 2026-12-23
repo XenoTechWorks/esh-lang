@@ -1,5 +1,5 @@
 # Interactive std.ui demo in a real window (SDL2). Close it or press Escape.
-#   python3 bootstrap/esh.py run examples/ui/demo.esh
+#   esh run examples/ui/demo.esh
 import std.ui.*
 import std.ui.window.Window
 

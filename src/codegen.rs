@@ -1,0 +1,1075 @@
+//! Semantic checks and C emission, part 2: statements, declarations, and
+//! assembling the final C program.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::compiler::*;
+use crate::error::{fail, CResult, CompileError};
+use crate::lexer::Token;
+use crate::runtime;
+
+impl Compiler {
+    // ----- statements ------------------------------------------------------
+
+    /// Drop code for the given scope range, innermost first.
+    pub fn drop_scopes(&mut self, from: usize) -> Vec<String> {
+        let mut lines = Vec::new();
+        let scopes: Vec<Vec<Binding>> =
+            self.scopes[from..].iter().map(|scope| scope.values().cloned().collect()).collect();
+        for scope in scopes.iter().rev() {
+            for (typ, _, cname) in scope.iter().rev() {
+                if cname == "(*esh_self)" {
+                    continue; // methods borrow self; the owner drops it
+                }
+                if let Some(code) = self.drop_code(typ, cname) {
+                    if !self.moved.contains(cname) {
+                        lines.push(code);
+                    }
+                }
+            }
+        }
+        lines
+    }
+
+    pub fn nested(&mut self, nodes: &[Stmt], result: &str, is_loop: bool) -> CResult<(String, bool)> {
+        let moves_allowed = self.moves_allowed;
+        self.moves_allowed = false;
+        if is_loop {
+            self.loops.push(self.scopes.len());
+        }
+        let outcome = self.block(nodes, result, None, None);
+        if is_loop {
+            self.loops.pop();
+        }
+        self.moves_allowed = moves_allowed;
+        outcome
+    }
+
+    fn immutable_message(root: Option<&Token>) -> String {
+        if let Some(root) = root {
+            if root.text == "self" {
+                return "self is read-only here; declare the method with mut func".into();
+            }
+        }
+        let name = root.map(|r| r.text.as_str()).unwrap_or("value");
+        format!("{} is immutable; declare it with let mut", repr(name))
+    }
+
+    pub fn block(
+        &mut self,
+        nodes: &[Stmt],
+        result: &str,
+        parameters: Option<&Params>,
+        self_binding: Option<(String, bool)>,
+    ) -> CResult<(String, bool)> {
+        self.scopes.push(OrderedMap::default());
+        let outcome = self.block_body(nodes, result, parameters, self_binding);
+        self.scopes.pop();
+        outcome
+    }
+
+    fn block_body(
+        &mut self,
+        nodes: &[Stmt],
+        result: &str,
+        parameters: Option<&Params>,
+        self_binding: Option<(String, bool)>,
+    ) -> CResult<(String, bool)> {
+        if let Some((owner, mutable)) = self_binding {
+            self.scopes.last_mut().unwrap().insert("self".into(), (owner, mutable, "(*esh_self)".into()));
+        }
+        if let Some(parameters) = parameters {
+            for (token, typ) in parameters {
+                self.bind(token, typ, false)?;
+            }
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let mut returns = false;
+        for node in nodes {
+            if returns {
+                return fail(node.token(), "unreachable statement after return");
+            }
+            self.prelude = Vec::new();
+            let start = lines.len();
+            match node {
+                Stmt::Let { name, mutable, annotation, value, .. } => {
+                    let (typ, code) = match annotation {
+                        Some(annotation) => {
+                            let annotated = self.resolve_type(name, annotation)?;
+                            self.check_type(name, &annotated, false)?;
+                            self.expect(value, &annotated)?
+                        }
+                        None => self.expression(value)?,
+                    };
+                    if typ.starts_with('&') {
+                        let what = if is_borrowed_list(&typ) { "lists" } else { "values" };
+                        return fail(name, format!("borrowed {} cannot be stored yet", what));
+                    }
+                    self.check_type(name, &typ, false)?;
+                    let cname = self.bind(name, &typ, *mutable)?;
+                    let ctype = self.c_type(&typ);
+                    lines.push(format!("{} {} = {};", ctype, cname, code));
+                }
+                Stmt::Assign { .. } => {
+                    let line = self.assignment(node)?;
+                    lines.push(line);
+                }
+                Stmt::Return { token, value } => {
+                    let mut returned: Option<Typed> = None;
+                    let (actual, code) = match value {
+                        None => ("void".to_string(), String::new()),
+                        Some(value) if result == "void" => {
+                            let (actual, code) = self.expression(value)?;
+                            if actual == "void" {
+                                return fail(token, "void return must not have a value");
+                            }
+                            (actual, code)
+                        }
+                        Some(value) => {
+                            returned = self.returned_local(value)?;
+                            match &returned {
+                                // `return name` moves an owned local out: the function
+                                // ends here, so this is safe even inside control flow.
+                                Some((typ, cname)) => {
+                                    let code = self.coerce(value.token(), typ, cname, result)?;
+                                    (typ.clone(), code)
+                                }
+                                None => self.expect(value, result)?,
+                            }
+                        }
+                    };
+                    self.require(token, &actual, result)?;
+                    match &returned {
+                        Some((_, cname)) if !self.moved.contains(cname) => {
+                            self.moved.insert(cname.clone());
+                            let drops = self.drop_scopes(0);
+                            lines.extend(drops);
+                            self.moved.remove(cname);
+                        }
+                        _ => {
+                            let drops = self.drop_scopes(0);
+                            lines.extend(drops);
+                        }
+                    }
+                    lines.push(format!("return {};", code));
+                    returns = true;
+                }
+                Stmt::Break(token) | Stmt::Continue(token) => {
+                    let keyword = if matches!(node, Stmt::Break(_)) { "break" } else { "continue" };
+                    let loop_start = match self.loops.last() {
+                        Some(&start) => start,
+                        None => return fail(token, format!("{} outside of a loop", keyword)),
+                    };
+                    let drops = self.drop_scopes(loop_start);
+                    lines.extend(drops);
+                    lines.push(format!("{};", keyword));
+                }
+                Stmt::Unsafe { body, .. } => {
+                    self.unsafe_depth += 1;
+                    let outcome = self.block(body, result, None, None);
+                    self.unsafe_depth -= 1;
+                    let (body, body_returns) = outcome?;
+                    returns = body_returns;
+                    self.prelude = Vec::new();
+                    lines.push(format!("{{\n{}\n}}", body));
+                }
+                Stmt::If { token, condition, yes, no } => {
+                    let (typ, condition) = self.expression(condition)?;
+                    self.require(token, &typ, "bool")?;
+                    let condition_steps = std::mem::take(&mut self.prelude);
+                    let (yes_code, yes_returns) = self.nested(yes, result, false)?;
+                    self.prelude = condition_steps;
+                    lines.push(format!("if ({}) {{\n{}\n}}", condition, yes_code));
+                    if !no.is_empty() {
+                        let saved = std::mem::take(&mut self.prelude);
+                        let (no_code, no_returns) = self.nested(no, result, false)?;
+                        self.prelude = saved;
+                        lines.push(format!("else {{\n{}\n}}", no_code));
+                        returns = yes_returns && no_returns;
+                    }
+                }
+                Stmt::While { token, condition, body } => {
+                    let (typ, condition) = self.expression(condition)?;
+                    self.require(token, &typ, "bool")?;
+                    let condition_steps = std::mem::take(&mut self.prelude);
+                    let (body_code, _) = self.nested(body, result, true)?;
+                    lines.push(format!(
+                        "while (true) {{\n{}\nif (!{}) break;\n{}\n}}",
+                        condition_steps.join("\n"),
+                        condition,
+                        body_code
+                    ));
+                    self.prelude = Vec::new();
+                }
+                Stmt::For { .. } => {
+                    let line = self.for_loop(node, result)?;
+                    lines.push(line);
+                }
+                Stmt::Match { .. } => {
+                    let (line, match_returns) = self.match_stmt(node, result)?;
+                    lines.push(line);
+                    returns = match_returns;
+                }
+                Stmt::Expr { token, value: expr } => {
+                    if let Expr::Call { token: call_token, args, .. } = expr {
+                        if call_token.text == "print" {
+                            if self.freestanding {
+                                return fail(token, "print requires a hosted build (not --freestanding)");
+                            }
+                            if args.len() != 1 {
+                                return fail(token, "print expects exactly one argument");
+                            }
+                            if let Expr::FStr(fstring) = &args[0] {
+                                let parts = self.interpolated_print(fstring)?;
+                                lines.extend(parts);
+                                let prelude = std::mem::take(&mut self.prelude);
+                                lines.splice(start..start, prelude);
+                                continue;
+                            }
+                            let (typ, code) = self.expression(&args[0])?;
+                            match self.print_code(&typ, &code, true) {
+                                Some(line) => lines.push(line),
+                                None => {
+                                    let message = if typ == "void" {
+                                        "cannot print void".to_string()
+                                    } else {
+                                        format!("cannot print values of type {}", typ)
+                                    };
+                                    return fail(token, message);
+                                }
+                            }
+                            let prelude = std::mem::take(&mut self.prelude);
+                            lines.splice(start..start, prelude);
+                            continue;
+                        }
+                    }
+                    if matches!(expr, Expr::ListNew(..)) {
+                        return fail(token, "a new list must be stored in a variable");
+                    }
+                    let (expr_type, code) = self.expression(expr)?;
+                    if expr_type.starts_with('&') {
+                        return fail(token, "a borrow must be passed directly to a function");
+                    }
+                    if self.is_owned(&expr_type) {
+                        return fail(token, "an owned result must be stored, returned, or moved");
+                    }
+                    lines.push(format!("{};", code));
+                }
+            }
+            let prelude = std::mem::take(&mut self.prelude);
+            lines.splice(start..start, prelude);
+        }
+        if !returns {
+            let from = self.scopes.len() - 1;
+            let drops = self.drop_scopes(from);
+            lines.extend(drops);
+        }
+        Ok((lines.join("\n"), returns))
+    }
+
+    fn assignment(&mut self, node: &Stmt) -> CResult<String> {
+        let (target, value) = match node {
+            Stmt::Assign { target, value, .. } => (target, value),
+            _ => unreachable!(),
+        };
+        if let Expr::Name(token) = target {
+            let (typ, mutable, cname) = self.variable(token)?;
+            if !mutable {
+                return fail(token, Self::immutable_message(Some(token)));
+            }
+            if self.is_owned(&typ) {
+                return fail(token, "owned values cannot be reassigned yet; use list methods");
+            }
+            if typ.starts_with('&') {
+                return fail(token, "borrowed parameters cannot be reassigned");
+            }
+            let (_, code) = self.expect(value, &typ)?;
+            return Ok(format!("{} = {};", cname, code));
+        }
+        let mut place = if matches!(target, Expr::Field(..) | Expr::Index(..)) { self.try_place(target)? } else { None };
+        if place.is_none() {
+            if let Expr::Index(_, base, _) = target {
+                let (typ, code) = self.expression(base)?;
+                place = Some(self.project(target, Place { typ, code, mutable: false, root: None, lvalue: LValue::No })?);
+            }
+        }
+        let place = match place {
+            Some(place) => place,
+            None => return fail(target.token(), "cannot assign to this expression"),
+        };
+        if !place.mutable {
+            return fail(target.token(), Self::immutable_message(place.root.as_ref()));
+        }
+        if self.is_owned(&place.typ) {
+            return fail(target.token(), "owned values cannot be reassigned yet; use their methods");
+        }
+        match &place.lvalue {
+            LValue::List { element, pointer, index } => {
+                let (_, value_code) = self.expect(value, element)?;
+                let setter = self.list_function(element, "set");
+                Ok(format!("{}({}, {}, {});", setter, pointer, index, value_code))
+            }
+            LValue::No => fail(target.token(), "cannot assign to this expression"),
+            LValue::Yes => {
+                let (_, value_code) = self.expect(value, &place.typ)?;
+                Ok(format!("{} = {};", place.code, value_code))
+            }
+        }
+    }
+
+    fn for_loop(&mut self, node: &Stmt, result: &str) -> CResult<String> {
+        let (token, name, start, stop, body) = match node {
+            Stmt::For { token, name, start, stop, body } => (token, name, start, stop, body),
+            _ => unreachable!(),
+        };
+        let (start_type, start_code, stop_type, stop_code);
+        if int_literal(start)?.is_some() && int_literal(stop)?.is_none() {
+            let (t, c) = self.expression(stop)?;
+            stop_type = t;
+            stop_code = c;
+            let (t, c) = if is_int(&stop_type) { self.expect(start, &stop_type)? } else { self.expression(start)? };
+            start_type = t;
+            start_code = c;
+        } else {
+            let (t, c) = self.expression(start)?;
+            start_type = t;
+            start_code = c;
+            let (t, c) = if is_int(&start_type) { self.expect(stop, &start_type)? } else { self.expression(stop)? };
+            stop_type = t;
+            stop_code = c;
+        }
+        if !is_int(&start_type) {
+            return fail(token, format!("for range bounds must be integers, found {}", start_type));
+        }
+        self.require(token, &stop_type, &start_type)?;
+        let ctype = scalar_c(&start_type).unwrap();
+        let end_name = self.temp(&start_type, &stop_code);
+        let outer_steps = std::mem::take(&mut self.prelude);
+        self.scopes.push(OrderedMap::default());
+        let outcome = (|| -> CResult<(String, String)> {
+            let cname = self.bind(name, &start_type, false)?;
+            let (code, _) = self.nested(body, result, true)?;
+            Ok((cname, code))
+        })();
+        self.scopes.pop();
+        self.prelude = outer_steps;
+        let (cname, code) = outcome?;
+        Ok(format!("for ({} {c} = {}; {c} < {}; {c}++) {{\n{}\n}}", ctype, start_code, end_name, code, c = cname))
+    }
+
+    fn match_stmt(&mut self, node: &Stmt, result: &str) -> CResult<(String, bool)> {
+        let (token, value, arms) = match node {
+            Stmt::Match { token, value, arms } => (token, value, arms),
+            _ => unreachable!(),
+        };
+        let (value_type, value_code) = self.expression(value)?;
+        if !self.is_enum(&value_type) {
+            return fail(token, format!("match requires an enum value, found {}", value_type));
+        }
+        let condition_steps = std::mem::take(&mut self.prelude);
+        let variants = self.enum_variants(&value_type);
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut compiled_arms = Vec::new();
+        let mut arm_returns = Vec::new();
+        for arm in arms {
+            let resolved = self.find_type(&arm.enum_name, &arm.enum_name.text)?;
+            if resolved.as_deref() != Some(value_type.as_str()) {
+                return fail(&arm.enum_name, format!("expected enum {}, found {}", value_type, arm.enum_name.text));
+            }
+            if !variants.iter().any(|v| *v == arm.variant.text) {
+                return fail(&arm.variant, format!("enum {} has no variant {}", value_type, repr(&arm.variant.text)));
+            }
+            if seen.contains(&arm.variant.text) {
+                return fail(&arm.variant, format!("duplicate match arm {}.{}", value_type, arm.variant.text));
+            }
+            seen.insert(arm.variant.text.clone());
+            self.prelude = condition_steps.clone();
+            let (arm_code, does_return) = self.nested(&arm.body, result, false)?;
+            compiled_arms.push((arm.variant.text.clone(), arm_code));
+            arm_returns.push(does_return);
+        }
+        if let Some(missing) = variants.iter().find(|v| !seen.contains(*v)) {
+            return fail(token, format!("non-exhaustive match; missing {}.{}", value_type, missing));
+        }
+        self.prelude = condition_steps;
+        let mut branches = Vec::new();
+        for (index, (variant, arm_code)) in compiled_arms.iter().enumerate() {
+            let prefix = if index == 0 { "if" } else { "else if" };
+            branches.push(format!(
+                "{} ({} == esh_enum_{}_{}) {{\n{}\n}}",
+                prefix,
+                value_code,
+                mangle(&value_type),
+                variant,
+                arm_code
+            ));
+        }
+        branches.push("else { esh_fail(\"invalid enum value\"); }".into());
+        Ok((branches.join("\n"), arm_returns.iter().all(|&r| r)))
+    }
+
+    // ----- declarations ----------------------------------------------------
+
+    fn declare_type(&mut self, token: &Token, package: &str, kind: &str, entry: TypeEntry) -> CResult<String> {
+        let name = &token.text;
+        let reserved = is_scalar(name) || RESERVED_TYPES.contains(&name.as_str());
+        let names = self.package_types.entry(package.to_string()).or_default();
+        if reserved || names.contains(name) || is_keyword(name) {
+            return fail(token, format!("duplicate or reserved {} {}", kind, repr(name)));
+        }
+        let qualified = qualify(package, name);
+        names.insert(name.clone(), qualified.clone());
+        self.types.insert(qualified.clone(), entry);
+        Ok(qualified)
+    }
+
+    fn declare_value(&mut self, token: &Token, package: &str, kind: &str, entry: ValueEntry) -> CResult<String> {
+        let name = &token.text;
+        let reserved = RESERVED_FUNCTIONS.contains(&name.as_str());
+        let names = self.package_values.entry(package.to_string()).or_default();
+        if reserved || names.contains(name) || is_keyword(name) {
+            let label = if kind == "func" { "function" } else { kind };
+            return fail(token, format!("duplicate or reserved {} {}", label, repr(name)));
+        }
+        let qualified = qualify(package, name);
+        names.insert(name.clone(), qualified.clone());
+        self.values.insert(qualified.clone(), entry);
+        Ok(qualified)
+    }
+
+    fn build_visibility(&self, module: &ModRef) -> CResult<()> {
+        let mut types: HashMap<String, Vec<String>> = HashMap::new();
+        let mut values: HashMap<String, Vec<String>> = HashMap::new();
+        let empty = OrderedMap::default();
+        for (kind, _, target) in &module.imports {
+            if *kind != ImportKind::Wildcard {
+                continue;
+            }
+            for (table, package_table) in [(&mut types, &self.package_types), (&mut values, &self.package_values)] {
+                for (simple, qualified) in package_table.get(target).unwrap_or(&empty).iter() {
+                    let entry = table.entry(simple.clone()).or_default();
+                    if !entry.contains(qualified) {
+                        entry.push(qualified.clone());
+                    }
+                }
+            }
+        }
+        for (table, package_table) in [(&mut types, &self.package_types), (&mut values, &self.package_values)] {
+            for (simple, qualified) in package_table.get(&module.package).unwrap_or(&empty).iter() {
+                table.insert(simple.clone(), vec![qualified.clone()]);
+            }
+        }
+        for (kind, token, target) in &module.imports {
+            if *kind != ImportKind::Single {
+                continue;
+            }
+            let (package, simple) = match target.rfind('.') {
+                Some(dot) => (&target[..dot], &target[dot + 1..]),
+                None => ("", target.as_str()),
+            };
+            let mut found = false;
+            for (table, package_table) in [(&mut types, &self.package_types), (&mut values, &self.package_values)] {
+                if let Some(qualified) = package_table.get(package).and_then(|names| names.get(simple)) {
+                    table.insert(simple.to_string(), vec![qualified.clone()]);
+                    found = true;
+                }
+            }
+            if !found {
+                return fail(token, format!("package {} has no declaration {}", package, repr(simple)));
+            }
+        }
+        *module.vis_types.borrow_mut() = types;
+        *module.vis_values.borrow_mut() = values;
+        Ok(())
+    }
+
+    pub fn signature_types(&mut self, decl: &FuncDecl, module: &ModRef) -> CResult<(Params, String)> {
+        let mut params = Vec::new();
+        let mut seen = HashSet::new();
+        for (param, raw) in &decl.params {
+            if !seen.insert(param.text.clone()) {
+                return fail(param, format!("duplicate or reserved name {}", repr(&param.text)));
+            }
+            let typ = self.resolve_type_in(param, raw, module)?;
+            self.check_type(param, &typ, false)?;
+            params.push((param.clone(), typ));
+        }
+        let result = self.resolve_type_in(&decl.name, &decl.result, module)?;
+        self.check_type(&decl.name, &result, true)?;
+        if result.starts_with('&') {
+            let what = if is_borrowed_list(&result) { "lists" } else { "values" };
+            return fail(&decl.name, format!("functions cannot return borrowed {} yet", what));
+        }
+        Ok((params, result))
+    }
+
+    fn check_type_params(type_params: &TypeParams) -> CResult<()> {
+        let mut seen = HashSet::new();
+        for (param, _) in type_params {
+            if !seen.insert(param.text.clone()) || is_scalar(&param.text) || RESERVED_TYPES.contains(&param.text.as_str()) {
+                return fail(param, format!("duplicate or reserved type parameter {}", repr(&param.text)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resolve_struct_fields(&mut self, info: &SRef) -> CResult<()> {
+        let decl = info.borrow().decl.clone();
+        for (field_token, raw, private) in &decl.fields {
+            if info.borrow().fields.contains(&field_token.text) {
+                return fail(field_token, format!("duplicate field {}", repr(&field_token.text)));
+            }
+            let typ = self.resolve_type(field_token, raw)?;
+            if typ.starts_with('&') || typ == "void" || self.is_interface(&typ) {
+                return fail(field_token, "struct fields support only values, not borrows or interfaces");
+            }
+            info.borrow_mut().fields.insert(field_token.text.clone(), (typ, *private));
+        }
+        if info.borrow().fields.is_empty() {
+            return fail(&decl.name, "struct requires at least one field");
+        }
+        for interface_token in &decl.implements {
+            let interface = self.find_type(interface_token, &interface_token.text)?;
+            match interface {
+                Some(i) if self.is_interface(&i) => info.borrow_mut().implements.push(i),
+                _ => return fail(interface_token, format!("{} is not an interface", repr(&interface_token.text))),
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate fields and resolve method signatures (module/subst already set).
+    pub fn finish_struct(&mut self, info: &SRef) -> CResult<()> {
+        let (decl, module, name, cname, subst) = {
+            let i = info.borrow();
+            (i.decl.clone(), i.module.clone(), i.name.clone(), i.cname.clone(), i.subst.clone())
+        };
+        for (field_token, _, _) in &decl.fields {
+            let typ = info.borrow().fields.get(&field_token.text).unwrap().0.clone();
+            self.check_type(field_token, &typ, false)?;
+        }
+        for method in &decl.methods {
+            if info.borrow().methods.contains(&method.name.text) {
+                return fail(&method.name, format!("duplicate method {}", repr(&method.name.text)));
+            }
+            let (params, result) = self.signature_types(method, &module)?;
+            if method.name.text == "drop" && (!method.is_mut || method.is_static || !params.is_empty() || result != "void") {
+                return fail(&method.name, "drop must be declared as mut func drop() with no parameters");
+            }
+            let method_cname = format!("esh_m_{}_{}{}", &cname[6..], method.name.text.len(), method.name.text);
+            let mut func = FuncInfo::new(format!("{}.{}", name, method.name.text), method.clone(), module.clone(), method_cname);
+            func.params = params;
+            func.result = result;
+            func.owner = Some(name.clone());
+            func.subst = subst.clone();
+            info.borrow_mut().methods.insert(method.name.text.clone(), Rc::new(RefCell::new(func)));
+        }
+        let implements = info.borrow().implements.clone();
+        for interface in implements {
+            let signatures: Vec<(String, (Params, String))> = self
+                .interface_info(&interface)
+                .borrow()
+                .methods
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (method_name, (params, result)) in signatures {
+                let method = info.borrow().methods.get(&method_name).cloned();
+                let method = match method {
+                    Some(m) if !m.borrow().decl.is_static && !m.borrow().decl.private => m,
+                    _ => return fail(&decl.name, format!("{} does not implement {}.{}", name, interface, method_name)),
+                };
+                let method = method.borrow();
+                if method.decl.is_mut {
+                    return fail(&method.decl.name, "interface methods cannot be mut yet");
+                }
+                let mine: Vec<&String> = method.params.iter().map(|(_, t)| t).collect();
+                let theirs: Vec<&String> = params.iter().map(|(_, t)| t).collect();
+                if mine != theirs || method.result != result {
+                    return fail(&method.decl.name, format!("{}.{} does not match {}.{}", name, method_name, interface, method_name));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn compile(&mut self) -> CResult<String> {
+        let mut structs: Vec<SRef> = Vec::new();
+        let mut interfaces: Vec<IRef> = Vec::new();
+        let mut functions: Vec<FRef> = Vec::new();
+        let mut consts: Vec<Rc<RefCell<ConstInfo>>> = Vec::new();
+        let modules = self.modules.clone();
+        for module in &modules {
+            let package = module.package.clone();
+            self.package_types.entry(package.clone()).or_default();
+            self.package_values.entry(package.clone()).or_default();
+            for decl in &module.enums {
+                let mut variants: Vec<String> = Vec::new();
+                for variant in &decl.variants {
+                    if variants.contains(&variant.text) {
+                        return fail(variant, format!("duplicate enum variant {}", repr(&variant.text)));
+                    }
+                    variants.push(variant.text.clone());
+                }
+                if variants.is_empty() {
+                    return fail(&decl.name, "enum requires at least one variant");
+                }
+                self.declare_type(&decl.name, &package, "enum", TypeEntry::Enum(Rc::new(variants)))?;
+            }
+            for decl in &module.structs {
+                let info = Rc::new(RefCell::new(StructInfo {
+                    name: String::new(),
+                    decl: decl.clone(),
+                    module: module.clone(),
+                    fields: OrderedMap::default(),
+                    methods: OrderedMap::default(),
+                    implements: Vec::new(),
+                    cname: String::new(),
+                    subst: HashMap::new(),
+                }));
+                let generic = !decl.type_params.is_empty();
+                let (kind, entry) = if generic {
+                    ("generic_struct", TypeEntry::GenericStruct(info.clone()))
+                } else {
+                    ("struct", TypeEntry::Struct(info.clone()))
+                };
+                let qualified = self.declare_type(&decl.name, &package, kind, entry)?;
+                info.borrow_mut().name = qualified.clone();
+                Self::check_type_params(&decl.type_params)?;
+                if !generic {
+                    info.borrow_mut().cname = format!("esh_s_{}", mangle(&qualified));
+                    structs.push(info);
+                }
+            }
+            for decl in &module.interfaces {
+                let info = Rc::new(RefCell::new(InterfaceInfo {
+                    name: String::new(),
+                    decl: decl.clone(),
+                    module: module.clone(),
+                    methods: OrderedMap::default(),
+                }));
+                let qualified = self.declare_type(&decl.name, &package, "interface", TypeEntry::Interface(info.clone()))?;
+                info.borrow_mut().name = qualified;
+                interfaces.push(info);
+            }
+            for decl in &module.functions {
+                let info = Rc::new(RefCell::new(FuncInfo::new(String::new(), decl.clone(), module.clone(), String::new())));
+                let generic = !decl.type_params.is_empty();
+                let entry = if generic { ValueEntry::GenericFunc(info.clone()) } else { ValueEntry::Func(info.clone()) };
+                let qualified = self.declare_value(&decl.name, &package, "func", entry)?;
+                info.borrow_mut().qname = qualified;
+                Self::check_type_params(&decl.type_params)?;
+                if !generic {
+                    functions.push(info);
+                }
+            }
+            for library in &module.links {
+                if !self.links.contains(library) {
+                    self.links.push(library.clone());
+                }
+            }
+            for node in &module.consts {
+                let info = Rc::new(RefCell::new(ConstInfo {
+                    qname: String::new(),
+                    node: node.clone(),
+                    module: module.clone(),
+                    typ: String::new(),
+                }));
+                let qualified = self.declare_value(&node.name, &package, "const", ValueEntry::Const(info.clone()))?;
+                info.borrow_mut().qname = qualified;
+                consts.push(info);
+            }
+        }
+        for module in &modules {
+            self.build_visibility(module)?;
+        }
+
+        for info in &structs {
+            self.module = info.borrow().module.clone();
+            self.type_subst = HashMap::new();
+            self.resolve_struct_fields(info)?;
+        }
+        self.phase_ready = true;
+        for info in &interfaces {
+            let (decl, module) = {
+                let i = info.borrow();
+                (i.decl.clone(), i.module.clone())
+            };
+            self.module = module.clone();
+            self.type_subst = HashMap::new();
+            for method in &decl.methods {
+                if info.borrow().methods.contains(&method.name.text) {
+                    return fail(&method.name, format!("duplicate method {}", repr(&method.name.text)));
+                }
+                let signature = self.signature_types(method, &module)?;
+                info.borrow_mut().methods.insert(method.name.text.clone(), signature);
+            }
+        }
+        let deferred = std::mem::take(&mut self.deferred);
+        for info in structs.iter().chain(deferred.iter()) {
+            self.module = info.borrow().module.clone();
+            self.type_subst = info.borrow().subst.clone();
+            self.finish_struct(info)?;
+        }
+        for info in &deferred {
+            let methods: Vec<FRef> = info.borrow().methods.values().cloned().collect();
+            self.pending.extend(methods);
+        }
+        self.type_subst = HashMap::new();
+        for info in &functions {
+            let (decl, module, qname) = {
+                let i = info.borrow();
+                (i.decl.clone(), i.module.clone(), i.qname.clone())
+            };
+            self.module = module.clone();
+            let (params, result) = self.signature_types(&decl, &module)?;
+            if decl.extern_symbol.is_some() {
+                for (param, typ) in &params {
+                    if !self.c_compatible(typ) {
+                        return fail(param, "extern parameters must be numbers, bool, str, Ptr<T>, or plain structs");
+                    }
+                }
+                if !self.c_compatible(&result) {
+                    return fail(&decl.name, "extern results must be void, numbers, bool, str, Ptr<T>, or plain structs");
+                }
+                info.borrow_mut().cname = format!("esh_x_{}", mangle(&qname));
+            } else if decl.export {
+                if decl.name.text == "main" && !self.freestanding {
+                    return fail(&decl.name, "main cannot be exported in a hosted build");
+                }
+                info.borrow_mut().cname = decl.name.text.clone();
+            } else {
+                info.borrow_mut().cname = format!("esh_f_{}", mangle(&qname));
+            }
+            let mut i = info.borrow_mut();
+            i.params = params;
+            i.result = result;
+        }
+        for info in &consts {
+            let (node, module) = {
+                let i = info.borrow();
+                (i.node.clone(), i.module.clone())
+            };
+            self.module = module;
+            let typ = self.resolve_type(&node.name, &node.typ)?;
+            info.borrow_mut().typ = typ.clone();
+            if !is_scalar(&typ) || typ == "void" {
+                return fail(&node.name, "constants must be numbers, bool, or str");
+            }
+            let literal = match &node.value {
+                Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) => true,
+                Expr::Unary(token, child) => token.kind == "-" && matches!(child.as_ref(), Expr::Int(_) | Expr::Float(_)),
+                _ => false,
+            };
+            if !literal {
+                return fail(node.value.token(), "constant values must be literals");
+            }
+            self.prelude = Vec::new();
+            self.expect(&node.value, &typ)?;
+        }
+
+        let main_name = qualify(&self.root.package, "main");
+        if !self.freestanding && !self.library {
+            match self.values.get(&main_name) {
+                Some(ValueEntry::Func(info)) => {
+                    let i = info.borrow();
+                    if !i.params.is_empty() || i.result != "void" {
+                        return fail(&i.decl.name, "main must have no parameters and no return type");
+                    }
+                }
+                _ => return Err(CompileError::new(Token::eof(), "program requires func main()")),
+            }
+        }
+
+        let mut declarations: Vec<String> = Vec::new();
+        let mut definitions: Vec<String> = Vec::new();
+        let mut externs: Vec<String> = Vec::new();
+        let mut exported: HashSet<String> = HashSet::new();
+        for info in &functions {
+            let (extern_symbol, export, cname, params, result) = {
+                let i = info.borrow();
+                (i.decl.extern_symbol.clone(), i.decl.export, i.cname.clone(), i.params.clone(), i.result.clone())
+            };
+            if let Some(symbol) = extern_symbol {
+                let mut types = Vec::new();
+                for (_, typ) in &params {
+                    types.push(self.c_type(typ));
+                }
+                let params_c = if types.is_empty() { "void".to_string() } else { types.join(", ") };
+                let result_c = self.c_type(&result);
+                externs.push(format!("extern {} {}({}) __asm__(ESH_SYMBOL(\"{}\"));", result_c, cname, params_c, symbol));
+                continue;
+            }
+            if export {
+                exported.insert(cname);
+            }
+            let (declaration, definition) = self.compile_function(info)?;
+            declarations.push(declaration);
+            definitions.push(definition);
+        }
+        for info in &structs {
+            let methods: Vec<FRef> = info.borrow().methods.values().cloned().collect();
+            for method in methods {
+                let (declaration, definition) = self.compile_function(&method)?;
+                declarations.push(declaration);
+                definitions.push(definition);
+            }
+        }
+        while !self.pending.is_empty() {
+            let next = self.pending.remove(0);
+            let (declaration, definition) = self.compile_function(&next)?;
+            declarations.push(declaration);
+            definitions.push(definition);
+        }
+        let all_structs: Vec<SRef> = self
+            .types
+            .values()
+            .filter_map(|entry| match entry {
+                TypeEntry::Struct(info) => Some(info.clone()),
+                _ => None,
+            })
+            .collect();
+        let drops: Vec<(String, String)> = self.drop_functions.values().filter_map(|entry| entry.clone()).collect();
+        declarations.extend(drops.iter().map(|(declaration, _)| declaration.clone()));
+
+        let mut thunks: Vec<String> = drops.iter().map(|(_, definition)| definition.clone()).collect();
+        for info in &all_structs {
+            let (implements, struct_cname, struct_name) = {
+                let i = info.borrow();
+                (i.implements.clone(), i.cname.clone(), i.name.clone())
+            };
+            for interface in implements {
+                let signatures: Vec<(String, (Params, String))> = self
+                    .interface_info(&interface)
+                    .borrow()
+                    .methods
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let mut entries = Vec::new();
+                for (method_name, (params, result)) in signatures {
+                    let method_cname = info.borrow().methods.get(&method_name).unwrap().borrow().cname.clone();
+                    let thunk = format!("esh_th_{}_{}_{}{}", &struct_cname[6..], mangle(&interface), method_name.len(), method_name);
+                    let mut param_decls = vec!["const void *esh_self".to_string()];
+                    for (i, (_, t)) in params.iter().enumerate() {
+                        param_decls.push(format!("{} esh_a{}", self.c_type(t), i));
+                    }
+                    let mut args = vec![format!("(const {} *)esh_self", self.c_type(&struct_name))];
+                    args.extend((0..params.len()).map(|i| format!("esh_a{}", i)));
+                    let call = format!("{}({})", method_cname, args.join(", "));
+                    let body = if result == "void" { format!("{};", call) } else { format!("return {};", call) };
+                    let result_c = self.c_type(&result);
+                    thunks.push(format!("static {} {}({}) {{ {} }}", result_c, thunk, param_decls.join(", "), body));
+                    entries.push(format!(".m_{} = {}", method_name, thunk));
+                }
+                let vtable = self.vtable_name(&struct_name, &interface);
+                thunks.push(format!("static const EshVt_{} {} = {{ {} }};", mangle(&interface), vtable, entries.join(", ")));
+            }
+        }
+
+        let mut enum_definitions = Vec::new();
+        let enum_entries: Vec<(String, Rc<Vec<String>>)> = self
+            .types
+            .iter()
+            .filter_map(|(name, entry)| match entry {
+                TypeEntry::Enum(variants) => Some((name.clone(), variants.clone())),
+                _ => None,
+            })
+            .collect();
+        for (qualified, variants) in enum_entries {
+            let members: Vec<String> = variants
+                .iter()
+                .enumerate()
+                .map(|(index, variant)| format!("    esh_enum_{}_{} = {}", mangle(&qualified), variant, index))
+                .collect();
+            let ctype = self.c_type(&qualified);
+            enum_definitions.push(format!("typedef enum {{\n{}\n}} {};", members.join(",\n"), ctype));
+        }
+
+        let elements: Vec<String> = self.list_elements.iter().cloned().collect();
+        let list_typedefs: Vec<String> = elements.iter().map(|e| self.list_typedef(e)).collect();
+        let type_definitions = self.type_definitions(&all_structs, list_typedefs)?;
+        let elements: Vec<String> = self.list_elements.iter().cloned().collect();
+        let list_definitions: Vec<String> = elements.iter().map(|e| self.list_runtime(e)).collect();
+        let mut interface_definitions = Vec::new();
+        for info in &interfaces {
+            let name = info.borrow().name.clone();
+            let vt = format!("EshVt_{}", mangle(&name));
+            interface_definitions.push(format!("typedef struct {} {};", vt, vt));
+            let dyn_type = self.c_type(&format!("&{}", name));
+            interface_definitions.push(format!("typedef struct {{ const void *self; const {} *vt; }} {};", vt, dyn_type));
+        }
+        for info in &interfaces {
+            let (name, methods) = {
+                let i = info.borrow();
+                let methods: Vec<(String, (Params, String))> = i.methods.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                (i.name.clone(), methods)
+            };
+            let vt = format!("EshVt_{}", mangle(&name));
+            let mut members = Vec::new();
+            for (method_name, (params, result)) in methods {
+                let mut param_types = vec!["const void *".to_string()];
+                for (_, t) in &params {
+                    param_types.push(self.c_type(t));
+                }
+                let result_c = self.c_type(&result);
+                members.push(format!("    {} (*m_{})({});", result_c, method_name, param_types.join(", ")));
+            }
+            interface_definitions.push(format!("struct {} {{\n{}\n}};", vt, members.join("\n")));
+        }
+
+        let runtime_code = if self.freestanding {
+            let weak = if exported.contains("esh_panic") {
+                ""
+            } else {
+                "__attribute__((weak)) void esh_panic(const char *message) { (void)message; }"
+            };
+            runtime::freestanding(weak)
+        } else {
+            runtime::hosted()
+        };
+        let helpers: Vec<String> = self.helpers.values().cloned().collect();
+        let mut parts = vec![runtime_code];
+        parts.extend(helpers);
+        parts.extend(enum_definitions);
+        parts.extend(type_definitions);
+        parts.extend(list_definitions);
+        parts.extend(interface_definitions);
+        parts.extend(externs);
+        parts.extend(declarations);
+        parts.extend(thunks);
+        parts.extend(definitions);
+        let mut program = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n");
+        if !self.freestanding && !self.library {
+            let main_cname = match self.values.get(&main_name) {
+                Some(ValueEntry::Func(info)) => info.borrow().cname.clone(),
+                _ => unreachable!(),
+            };
+            program.push_str(&format!(
+                "\nint main(int argc, char **argv) {{ esh_argc = argc; esh_argv = argv; {}(); return 0; }}",
+                main_cname
+            ));
+        }
+        program.push('\n');
+        Ok(program)
+    }
+
+    fn c_compatible(&self, typ: &str) -> bool {
+        is_scalar(typ) || is_ptr(typ) || (self.is_struct(typ) && self.is_copyable(typ))
+    }
+
+    pub fn compile_function(&mut self, info: &FRef) -> CResult<(String, String)> {
+        let (module, subst, owner, decl, params, result, cname) = {
+            let i = info.borrow();
+            (i.module.clone(), i.subst.clone(), i.owner.clone(), i.decl.clone(), i.params.clone(), i.result.clone(), i.cname.clone())
+        };
+        self.module = module;
+        self.type_subst = subst;
+        self.current_struct = owner.clone();
+        self.moved = HashSet::new();
+        let mut names = Vec::new();
+        for (i, (_, t)) in params.iter().enumerate() {
+            names.push(format!("{} esh_v{}", self.c_type(t), self.counter + i + 1));
+        }
+        let mut self_param = Vec::new();
+        let mut self_binding = None;
+        if let Some(owner) = &owner {
+            if !decl.is_static {
+                let qualifier = if decl.is_mut { "" } else { "const " };
+                self_param.push(format!("{}{} *esh_self", qualifier, self.c_type(owner)));
+                self_binding = Some((owner.clone(), decl.is_mut));
+            }
+        }
+        let storage = if decl.export { "" } else { "static " };
+        let mut all_params = self_param;
+        all_params.extend(names);
+        let params_c = if all_params.is_empty() { "void".to_string() } else { all_params.join(", ") };
+        let signature = format!("{}{} {}({})", storage, self.c_type(&result), cname, params_c);
+        let body = decl.body.as_ref().expect("function body");
+        let (code, returns) = self.block(body, &result, Some(&params), self_binding)?;
+        if result != "void" && !returns {
+            return fail(&decl.name, "function must return a value on every path");
+        }
+        self.current_struct = None;
+        self.type_subst = HashMap::new();
+        Ok((format!("{};", signature), format!("{} {{\n{}\n}}", signature, code)))
+    }
+
+    fn type_definitions(&mut self, structs: &[SRef], list_typedefs: Vec<String>) -> CResult<Vec<String>> {
+        let mut forward = Vec::new();
+        for info in structs {
+            let name = info.borrow().name.clone();
+            let ctype = self.c_type(&name);
+            forward.push(format!("typedef struct {} {};", ctype, ctype));
+        }
+        for array in self.array_types.clone() {
+            let ctype = self.c_type(&array);
+            forward.push(format!("typedef struct {} {};", ctype, ctype));
+        }
+        let tokens: HashMap<String, Token> =
+            structs.iter().map(|info| (info.borrow().name.clone(), info.borrow().decl.name.clone())).collect();
+        let mut state: HashMap<String, bool> = HashMap::new(); // false = active, true = done
+        let mut bodies = Vec::new();
+        for info in structs {
+            let (name, token) = (info.borrow().name.clone(), info.borrow().decl.name.clone());
+            self.visit_type(&name, &token, &tokens, &mut state, &mut bodies)?;
+        }
+        for array in self.array_types.clone() {
+            self.visit_type(&array, &Token::eof(), &tokens, &mut state, &mut bodies)?;
+        }
+        let mut all = forward;
+        all.extend(list_typedefs);
+        all.extend(bodies);
+        Ok(all)
+    }
+
+    fn visit_type(
+        &mut self,
+        typ: &str,
+        token: &Token,
+        tokens: &HashMap<String, Token>,
+        state: &mut HashMap<String, bool>,
+        bodies: &mut Vec<String>,
+    ) -> CResult<()> {
+        match state.get(typ) {
+            Some(true) => return Ok(()),
+            Some(false) => return fail(token, format!("struct {} contains itself by value; use Ptr<{}>", typ, typ)),
+            None => {}
+        }
+        state.insert(typ.to_string(), false);
+        let candidates: Vec<String> = if self.is_struct(typ) {
+            self.struct_info(typ).borrow().fields.values().map(|(t, _)| t.clone()).collect()
+        } else {
+            vec![array_parts(typ).0]
+        };
+        let dependencies: Vec<String> = candidates.into_iter().filter(|t| self.is_struct(t) || is_array(t)).collect();
+        for dependency in &dependencies {
+            let dependency_token = tokens.get(dependency).cloned().unwrap_or_else(|| token.clone());
+            self.visit_type(dependency, &dependency_token, tokens, state, bodies)?;
+        }
+        state.insert(typ.to_string(), true);
+        let ctype = self.c_type(typ);
+        if self.is_struct(typ) {
+            let (fields, packed) = {
+                let info = self.struct_info(typ);
+                let info = info.borrow();
+                let fields: Vec<(String, String)> = info.fields.iter().map(|(n, (t, _))| (n.clone(), t.clone())).collect();
+                (fields, info.decl.packed)
+            };
+            let mut members = Vec::new();
+            for (name, t) in fields {
+                members.push(format!("    {} esh_field_{};", self.c_type(&t), name));
+            }
+            let packed = if packed { " __attribute__((packed))" } else { "" };
+            bodies.push(format!("struct{} {} {{\n{}\n}};", packed, ctype, members.join("\n")));
+        } else {
+            let (element, count) = array_parts(typ);
+            let element_c = self.c_type(&element);
+            bodies.push(format!("struct {} {{ {} data[{}]; }};", ctype, element_c, count));
+        }
+        Ok(())
+    }
+}

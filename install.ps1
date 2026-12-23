@@ -1,4 +1,4 @@
-# Install the ʃ# toolchain on Windows (PowerShell).
+# Install the ESH toolchain on Windows (PowerShell). Needs Rust (cargo) and a C compiler.
 #   .\install.ps1                         install this checkout
 #   $env:ESH_REPO="<git url>"; .\install.ps1   clone into %USERPROFILE%\.esh\toolchain
 $ErrorActionPreference = 'Stop'
@@ -17,4 +17,4 @@ if (-not ($userPath -split ';' | Where-Object { $_ -eq $binDir })) {
     Write-Host "Added $binDir to your user PATH (open a new terminal)."
 }
 Write-Host "Installed esh (toolchain: $toolchain)"
-& (Join-Path $binDir 'esh.cmd') doctor
+& (Join-Path $binDir 'esh.ps1') doctor

@@ -1,5 +1,5 @@
 # A freestanding kernel entry point: no libc, no main, no garbage collector.
-# Build:  python3 bootstrap/esh.py build examples/kernel/kernel.esh --freestanding
+# Build:  esh build examples/kernel/kernel.esh --freestanding
 # Link the resulting kernel.o with your boot code and linker script.
 
 const VGA_TEXT: usize = 0xB8000

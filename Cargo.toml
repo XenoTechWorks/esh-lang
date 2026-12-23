@@ -1,0 +1,18 @@
+[package]
+name = "esh"
+version = "0.1.0"
+edition = "2021"
+description = "The ESH programming language toolchain"
+license-file = "LICENSE"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "esh"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

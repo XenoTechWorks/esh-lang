@@ -3,6 +3,13 @@
 ## Unreleased
 
 **Toolchain**
+- The compiler and the `esh` command are now written in Rust (standard
+  library only) instead of Python, and ship as a single `esh` binary that the
+  launcher builds with cargo on first use and after `esh update`. Checking and
+  translating code is about 7x faster.
+- `esh build` and `esh run` accept `--cc`, `-I`/`--path` and `--cflag`; `esh run`
+  accepts `-o` for single files and passes arguments after `--` to the program
+- Tests run with `cargo test` and `sh tests/installer.sh`
 - `esh build <folder>` and `esh run <folder>` build or run a project by path
 - New build output: header with version, location, profile and timestamp;
   build time; `esh run` shows the launch command and exit status

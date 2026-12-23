@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the ʃ# toolchain on Linux or macOS.
+# Install the ESH toolchain on Linux or macOS. Needs Rust (cargo) and a C compiler.
 #   ./install.sh                 install this checkout (symlink, so `esh update` works)
 #   ESH_REPO=<git url> sh install.sh   clone a fresh toolchain into ~/.esh/toolchain
 set -eu
@@ -17,6 +17,8 @@ else
     toolchain="$here"
 fi
 ln -sf "$toolchain/bin/esh" "$ESH_HOME/bin/esh"
+# Build the compiler now so the first `esh` command is instant.
+"$toolchain/bin/esh" --version >/dev/null
 # Quote paths for shell startup files, including spaces and apostrophes.
 shell_quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"

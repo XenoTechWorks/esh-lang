@@ -1,15 +1,29 @@
 #!/bin/sh
-# ʃ# toolchain launcher (Linux, macOS, BSD).
+# ESH toolchain launcher (Linux, macOS, BSD). Builds the `esh` binary with
+# cargo the first time, and again whenever the compiler sources change
+# (for example after `esh update`), then runs it.
+set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 if [ -L "$0" ]; then
     target=$(readlink "$0")
     case "$target" in /*) ;; *) target="$here/$target" ;; esac
     here=$(CDPATH= cd -- "$(dirname -- "$target")" && pwd -P)
 fi
-for python in python3 python; do
-    if command -v "$python" >/dev/null 2>&1; then
-        exec "$python" "$here/../cli/esh_cli.py" "$@"
+root=$(dirname -- "$here")
+binary="$root/target/release/esh"
+stale=
+if [ ! -x "$binary" ]; then
+    stale=1
+elif [ -n "$(find "$root/src" "$root/Cargo.toml" -newer "$binary" 2>/dev/null | head -n 1)" ]; then
+    stale=1
+fi
+if [ -n "$stale" ]; then
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "esh: Rust's cargo is required to build the toolchain (https://rustup.rs)" >&2
+        exit 1
     fi
-done
-echo "esh: Python 3.10+ is required (python3 not found)" >&2
-exit 1
+    echo "esh: building the toolchain (one time after install or update)..." >&2
+    cargo build --release --quiet --manifest-path "$root/Cargo.toml" >&2
+    touch "$binary"
+fi
+exec "$binary" "$@"

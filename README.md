@@ -66,18 +66,19 @@ esh run examples/dod.esh
 esh run examples/packages/app/Main.esh
 esh build examples/kernel/kernel.esh --freestanding
 esh run examples/ui/demo.esh     # needs SDL2
-python3 -m unittest discover -s tests -v
 ```
+
+Developers run the tests with `cargo test --release` and `sh tests/installer.sh`.
 
 ![std.ui screenshot](docs/images/std-ui.png)
 
-Requires Python 3.10+ and a C11 compiler (GCC or Clang) for native builds. No
-third-party Python dependencies. See [bootstrap documentation](docs/bootstrap.md)
+Requires Rust (`cargo`, to build the toolchain once) and a C11 compiler (GCC or
+Clang) for native builds. No third-party Rust crates. See [bootstrap documentation](docs/bootstrap.md)
 for the full language reference, limitations, and the self-hosting plan.
 
 Not yet implemented: closures, `Box<Interface>`, `Option`/`Result`, a full
-lifetime-checking borrow checker, and allocation effects. The compiler is
-written in Python only to bootstrap an implementation written in ESH.
+lifetime-checking borrow checker, and allocation effects. The stage-zero
+compiler is written in Rust to bootstrap an implementation written in ESH.
 
 ## Inspiration
 
