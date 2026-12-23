@@ -1,0 +1,25 @@
+# Borrowing values that are not stored anywhere yet, and calling methods
+# on copyable list elements.
+
+struct Point {
+    x: i64
+    y: i64
+
+    func length_squared() -> i64 { return self.x * self.x + self.y * self.y }
+    func moved(dx: i64) -> Point { return Point(x: self.x + dx, y: self.y) }
+}
+
+func sum(point: &Point) -> i64 { return point.x + point.y }
+
+func main() {
+    print(sum(&Point(x: 3, y: 4)))
+    let mut points = List<Point>()
+    points.add(Point(x: 3, y: 4))
+    points.add(Point(x: 6, y: 8))
+    print(points[1].length_squared())
+    print(points.get(0).moved(10).x)
+    for i in 0..points.len() { print(points[i].length_squared()) }
+    let mut total = 0
+    while total < 100 && points[0].length_squared() > 0 { total = total + points[1].length_squared() }
+    print(total)
+}

@@ -91,6 +91,12 @@
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
   base32, base32hex, base58 and Z85 in `std.encoding`
+- New packages: `std.xml`, `std.cron`, `std.sketch` (Bloom filter, HyperLogLog,
+  count-min), `std.shell` (word splitting and quoting)
+- `&value` now works for any copyable value, not only names and calls:
+  `area(&Rect(w: 2, h: 3))`
+- Fixed: calling a method on a copyable list element (`points[i].len()`)
+  produced C that did not compile
 - Fixed: `parse_f64_or` (and so JSON, CSV and TOML numbers) is now
   correctly rounded; before, values like 3.14 could come back one bit off
 - `std.collections`: `HashMap` gains `get` (an Option), `remove`, `take`,

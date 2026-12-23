@@ -1,0 +1,141 @@
+import std.cron.*
+import std.time.*
+import std.sketch.*
+import std.shell.*
+import std.xml.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func show_next(expression: str, from: &DateTime) {
+    let mut line = String.from(expression)
+    line.push(" -> ")
+    match Cron.parse(expression) {
+        Ok(cron) => {
+            let runs = cron.upcoming(from, 3)
+            for i in 0..runs.len() {
+                if i > 0 { line.push(", ") }
+                line.push(runs[i].iso().as_str())
+            }
+            if runs.len() == 0 { line.push("never") }
+        }
+        Err(problem) => { line.push(problem.as_str()) }
+    }
+    say(move line)
+}
+
+func main() {
+    # cron, from Wednesday 2025-01-15 10:07:30 UTC
+    let start = DateTime(year: 2025, month: 1, day: 15, hour: 10, minute: 7, second: 30, nanosecond: 0)
+    for expression in ["* * * * *", "*/15 9-17 * * mon-fri", "0 0 * * *", "30 4 1,15 * *", "0 12 * * 0", "0 12 * * 7", "0 0 29 2 *", "0 0 31 * *", "0 9 13 * fri", "@hourly", "@weekly", "@yearly", "5/20 * * * *", "0 0 30 2 *", "61 * * * *", "* * *", "0 0 * * 8", "@sometimes", "*/0 * * * *"] {
+        show_next(expression, &start)
+    }
+    let weekday = Cron.parse("0 9 * * 1-5") ?? Cron.never()
+    print(weekday.matches(&DateTime(year: 2025, month: 1, day: 18, hour: 9, minute: 0, second: 0, nanosecond: 0)))
+    print(weekday.matches(&DateTime(year: 2025, month: 1, day: 20, hour: 9, minute: 0, second: 0, nanosecond: 0)))
+
+    # sketches
+    let mut bloom = BloomFilter.new(1000, 0.01)
+    for i in 0..1000 {
+        let mut item = String.from("user-")
+        item.push_i64(i)
+        bloom.add(item.as_str())
+    }
+    let mut missing = 0
+    let mut false_positives = 0
+    for i in 0..1000 {
+        let mut item = String.from("user-")
+        item.push_i64(i)
+        if !bloom.contains(item.as_str()) { missing = missing + 1 }
+        let mut other = String.from("other-")
+        other.push_i64(i)
+        if bloom.contains(other.as_str()) { false_positives = false_positives + 1 }
+    }
+    print(missing)
+    print(false_positives < 30)
+    print(bloom.hashes())
+    print(bloom.bit_size())
+    let mut visitors = HyperLogLog.new(14)
+    let mut more = HyperLogLog.new(14)
+    for i in 0..50000 {
+        let mut item = String.from("ip-")
+        item.push_i64(i % 20000)
+        visitors.add(item.as_str())
+        let mut extra = String.from("ip-")
+        extra.push_i64(10000 + i % 20000)
+        more.add(extra.as_str())
+    }
+    let estimate = visitors.estimate()
+    print(estimate > 19400.0 && estimate < 20600.0)
+    visitors.merge(&more)
+    let union = visitors.estimate()
+    print(union > 29000.0 && union < 31000.0)
+    let mut tiny = HyperLogLog.new(10)
+    for word in ["a", "b", "c", "a", "b"] { tiny.add(word) }
+    print(tiny.estimate() > 2.9 && tiny.estimate() < 3.1)
+    let mut counts = CountMinSketch.new(0.001, 0.01)
+    for i in 0..10000 {
+        let mut item = String.from("k")
+        item.push_i64(i % 100)
+        counts.add(item.as_str(), 1)
+    }
+    counts.add("hot", 500)
+    print(counts.estimate("hot") >= 500 && counts.estimate("hot") <= 520)
+    print(counts.estimate("k7") >= 100 && counts.estimate("k7") <= 120)
+    print(counts.estimate("never") <= 20)
+    print(counts.total())
+
+    # shell words
+    for line in ["cp 'my file.txt' \"dir/a b\" x\\ y", "  spaced   out  ", "echo \"a \\\"quoted\\\" \\$HOME\" 'single \\ kept'", "a#b # comment here", "''", "\"unterminated", "'also", "ends\\", "mixed'single'\"double\"bare"] {
+        match split_words(line) {
+            Ok(words) => {
+                let mut out = String.from("[")
+                for i in 0..words.len() {
+                    if i > 0 { out.push("|") }
+                    out.push(words[i].as_str())
+                }
+                out.push("]")
+                say(move out)
+            }
+            Err(problem) => { say(move problem) }
+        }
+    }
+    for value in ["simple", "with space", "it's", "", "$HOME", "a;rm -rf /", "path/to-file_1.txt"] { say(quote(value)) }
+    let mut values = List<str>()
+    for value in ["ls", "-la", "my dir", "it's"] { values.add(value) }
+    say(quote_all(&values))
+
+    # xml
+    let source = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- feed -->\n<feed lang=\"en\">\n  <entry id=\"1\"><title>Hi &amp; bye</title><tag>a</tag><tag>b</tag></entry>\n  <entry id=\"2\"><title><![CDATA[<raw> & stuff]]></title></entry>\n  <note>caf&#233; &#x1F600;</note>\n</feed>\n"
+    match XmlDoc.parse(source) {
+        Ok(doc) => {
+            print(doc.name(doc.root()))
+            print(doc.attribute(doc.root(), "lang") ?? "-")
+            let entries = doc.elements(doc.root(), "entry")
+            print(entries.len())
+            print(doc.attribute(entries.get(1), "id") ?? "-")
+            say(doc.text(doc.find("entry/title")))
+            say(doc.text(doc.child(entries.get(1), "title")))
+            say(doc.text(doc.find("note")))
+            print(doc.descendants(doc.root(), "tag").len())
+            print(doc.find("entry/missing"))
+            print(doc.attribute(entries.get(0), "nope").is_none())
+            say(doc.write(entries.get(0)))
+        }
+        Err(problem) => { say(move problem) }
+    }
+    let mut built = XmlDoc.new("config")
+    let server = built.add_element(built.root(), "server")
+    built.set_attribute(server, "host", "a \"b\" & <c>")
+    built.add_text(server, "x < y & z")
+    built.add_element(built.root(), "empty")
+    say(built.to_text())
+    let reparsed = XmlDoc.parse(built.to_text().as_str()) ?? XmlDoc.new("x")
+    print(reparsed.attribute(reparsed.find("server"), "host") ?? "-")
+    for bad in ["<a><b></a></b>", "<a x=1/>", "<a x=\"1\" x=\"2\"/>", "<a>&nope;</a>", "<a>&#0;</a>", "<a/><b/>", "<a>", "text", "<a><!-- x -- y --></a>", "<a>]]></a>", "<?xml version=\"2.0\"?><a/>", "<a/><?xml version=\"1.0\"?>"] {
+        match XmlDoc.parse(bad) {
+            Ok(doc) => { print("accepted?") }
+            Err(problem) => { say(move problem) }
+        }
+    }
+}

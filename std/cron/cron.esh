@@ -1,0 +1,225 @@
+package std.cron
+
+import std.time.*
+import std.text.*
+
+# Cron schedules: the five-field crontab format and its @shortcuts, with
+# the time of the next run.
+#
+#     minute hour day-of-month month day-of-week
+#     */15   9-17 *            *     mon-fri       every 15 minutes, office hours
+#
+#     let schedule = Cron.parse("30 4 1,15 * 5") ?? Cron.never()
+#     let next = schedule.next_after(&now)      # Option<DateTime>, in UTC
+#
+# Fields take *, numbers, a-b ranges, lists with ",", steps "/n", and
+# month and weekday names (jan, mon). Sunday is 0 or 7. As in Vixie cron,
+# when both day fields are restricted a day matches if either does.
+# Shortcuts: @yearly @annually @monthly @weekly @daily @midnight @hourly.
+
+struct Cron {
+    priv minutes: List<bool>
+    priv hours: List<bool>
+    priv days: List<bool>
+    priv months: List<bool>
+    priv weekdays: List<bool>
+    priv day_restricted: bool
+    priv weekday_restricted: bool
+    priv source: String
+
+    # A schedule that never runs.
+    static func never() -> Cron {
+        return Cron(minutes: flags(60), hours: flags(24), days: flags(32), months: flags(13), weekdays: flags(7),
+                    day_restricted: false, weekday_restricted: false, source: String.from("never"))
+    }
+
+    static func parse(expression: str) -> Result<Cron, String> {
+        let trimmed = trim_view(expression)
+        let mut text = trimmed
+        if trimmed == "@yearly" || trimmed == "@annually" { text = "0 0 1 1 *" }
+        if trimmed == "@monthly" { text = "0 0 1 * *" }
+        if trimmed == "@weekly" { text = "0 0 * * 0" }
+        if trimmed == "@daily" || trimmed == "@midnight" { text = "0 0 * * *" }
+        if trimmed == "@hourly" { text = "0 * * * *" }
+        if text.starts_with("@") { return Err(String.from("unknown shortcut")) }
+        let fields = words(text)
+        if fields.len() != 5 { return Err(String.from("a cron expression has five fields")) }
+        let minutes = parse_field(fields.get(0), 0, 59, "")?
+        let hours = parse_field(fields.get(1), 0, 23, "")?
+        let days = parse_field(fields.get(2), 1, 31, "")?
+        let months = parse_field(fields.get(3), 1, 12, "jan feb mar apr may jun jul aug sep oct nov dec")?
+        let raw_weekdays = parse_field(fields.get(4), 0, 7, "sun mon tue wed thu fri sat")?
+        # Sunday may be written 7.
+        let mut weekdays = flags(7)
+        for d in 0..7 { weekdays.set(d, raw_weekdays.get(d)) }
+        if raw_weekdays.get(7) { weekdays.set(0, true) }
+        return Ok(Cron(minutes: move minutes, hours: move hours, days: move days, months: move months,
+                       weekdays: move weekdays, day_restricted: !fields.get(2).starts_with("*"),
+                       weekday_restricted: !fields.get(4).starts_with("*"), source: String.from(trimmed)))
+    }
+
+    func source() -> str { return self.source.as_str() }
+
+    # Whether the schedule fires during this minute.
+    func matches(at: &DateTime) -> bool {
+        if !self.minutes.get(at.minute) || !self.hours.get(at.hour) || !self.months.get(at.month) { return false }
+        return self.day_matches(at.year, at.month, at.day)
+    }
+
+    priv func day_matches(year: i64, month: i64, day: i64) -> bool {
+        let date = Date(year: year, month: month, day: day)
+        # Date.weekday() counts from Monday; cron counts from Sunday.
+        let weekday = (date.weekday() + 1) % 7
+        let by_day = self.days.get(day)
+        let by_weekday = self.weekdays.get(weekday)
+        if self.day_restricted && self.weekday_restricted { return by_day || by_weekday }
+        if self.day_restricted { return by_day }
+        if self.weekday_restricted { return by_weekday }
+        return true
+    }
+
+    # The first matching minute strictly after `after` (seconds ignored),
+    # or None if there is none within eight years (as for "0 0 30 2 *").
+    func next_after(after: &DateTime) -> Option<DateTime> {
+        let start = after.to_seconds() / 60 * 60 + 60
+        let begin = DateTime.from_seconds(start)
+        let mut year = begin.year
+        let mut month = begin.month
+        let mut day = begin.day
+        let mut hour = begin.hour
+        let mut minute = begin.minute
+        let last_year = year + 8
+        while year <= last_year {
+            if !self.months.get(month) {
+                month = month + 1
+                day = 1
+                hour = 0
+                minute = 0
+                if month > 12 {
+                    month = 1
+                    year = year + 1
+                }
+                continue
+            }
+            if day > days_in_month(year, month) || !self.day_matches(year, month, day) {
+                day = day + 1
+                hour = 0
+                minute = 0
+                if day > days_in_month(year, month) {
+                    day = 1
+                    month = month + 1
+                    if month > 12 {
+                        month = 1
+                        year = year + 1
+                    }
+                }
+                continue
+            }
+            if !self.hours.get(hour) {
+                hour = hour + 1
+                minute = 0
+                if hour > 23 {
+                    hour = 0
+                    day = day + 1
+                }
+                continue
+            }
+            if !self.minutes.get(minute) {
+                minute = minute + 1
+                if minute > 59 {
+                    minute = 0
+                    hour = hour + 1
+                    if hour > 23 {
+                        hour = 0
+                        day = day + 1
+                    }
+                }
+                continue
+            }
+            return Some(DateTime(year: year, month: month, day: day, hour: hour, minute: minute, second: 0, nanosecond: 0))
+        }
+        return None
+    }
+
+    # The next `count` run times after `after`.
+    func upcoming(after: &DateTime, count: i64) -> List<DateTime> {
+        let mut out = List<DateTime>()
+        let mut current = DateTime(year: after.year, month: after.month, day: after.day, hour: after.hour,
+                                   minute: after.minute, second: after.second, nanosecond: 0)
+        while out.len() < count {
+            let next = self.next_after(&current)
+            if next.is_none() { break }
+            current = next ?? current
+            out.add(current)
+        }
+        return out
+    }
+}
+
+func flags(count: i64) -> List<bool> {
+    let mut out = List<bool>()
+    for i in 0..count { out.add(false) }
+    return out
+}
+
+# One field as flags indexed by value (0..high).
+func parse_field(field: str, low: i64, high: i64, names: str) -> Result<List<bool>, String> {
+    let mut out = flags(high + 1)
+    for part in split(field, ",") {
+        let mut range = part
+        let mut step = 1
+        let slash = find(part, "/")
+        if slash >= 0 {
+            let step_text = part.slice(slash + 1, part.len())
+            if !is_integer(step_text) { return Err(problem("bad step", field)) }
+            step = parse_i64_or(step_text, 0)
+            if step < 1 { return Err(problem("step must be at least 1", field)) }
+            range = part.slice(0, slash)
+        }
+        let mut from = low
+        let mut to = high
+        if range != "*" {
+            let dash = find(range, "-")
+            if dash > 0 {
+                from = field_value(range.slice(0, dash), names)
+                to = field_value(range.slice(dash + 1, range.len()), names)
+            } else {
+                from = field_value(range, names)
+                to = from
+                # "5/10" means from 5 to the end in steps of 10.
+                if slash >= 0 { to = high }
+            }
+        }
+        if from < low || to > high || from > to { return Err(problem("value out of range", field)) }
+        let mut value = from
+        while value <= to {
+            out.set(value, true)
+            value = value + step
+        }
+    }
+    return Ok(move out)
+}
+
+# A number or a three-letter name (its position in `names`); -1 if neither.
+func field_value(text: str, names: str) -> i64 {
+    if is_integer(text) { return parse_i64_or(text, -1) }
+    if text.len() != 3 || names.len() == 0 { return -1 }
+    let wanted = lower(text)
+    let options = words(names)
+    for i in 0..options.len() {
+        if wanted.equals_str(options.get(i)) {
+            # Months count from 1, weekdays from 0.
+            if options.len() == 12 { return i + 1 }
+            return i
+        }
+    }
+    return -1
+}
+
+func problem(message: str, field: str) -> String {
+    let mut out = String.from(message)
+    out.push(" in \"")
+    out.push(field)
+    out.push("\"")
+    return out
+}

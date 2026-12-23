@@ -1,0 +1,183 @@
+package std.sketch
+
+import std.hash.*
+import std.math.*
+
+# Probabilistic summaries of large data in small, fixed memory:
+#
+#   BloomFilter      "definitely not seen" or "probably seen"
+#   HyperLogLog      approximate count of distinct items (about 1% error
+#                    with the default precision, in 16 KiB)
+#   CountMinSketch   approximate count of each item; never underestimates
+#
+#     let mut seen = BloomFilter.new(10000, 0.01)
+#     seen.add("alice")
+#     print(seen.contains("alice"))       # true
+#     let mut visitors = HyperLogLog.new(14)
+#     visitors.add("10.0.0.1")
+#     print(visitors.estimate())
+#
+# Items are strings; for numbers, hash them yourself and use the *_hash
+# methods.
+
+func hash_of(item: str) -> u64 { return mix64(fnv1a_64(item)) }
+
+# A second, independent hash for double hashing.
+func hash_two(item: str) -> u64 { return mix64(fnv1a_64(item) ^ 0x9E3779B97F4A7C15) | 1 }
+
+struct BloomFilter {
+    priv bits: List<u64>
+    priv bit_count: u64
+    priv hash_count: i64
+    priv added: i64
+
+    # Sized for `expected` items at false-positive rate `rate` (0 < rate < 1).
+    static func new(expected: i64, rate: f64) -> BloomFilter {
+        if expected < 1 || !(rate > 0.0 && rate < 1.0) { panic("BloomFilter needs expected >= 1 and 0 < rate < 1") }
+        let ln2 = 0.6931471805599453
+        let size = ceil(-expected.to_f64() * log(rate) / (ln2 * ln2)).to_i64().max(64)
+        let hashes = round(size.to_f64() / expected.to_f64() * ln2).to_i64().max(1).min(30)
+        let mut bits = List<u64>()
+        for i in 0..(size + 63) / 64 { bits.add(0) }
+        return BloomFilter(bits: move bits, bit_count: size.to_u64(), hash_count: hashes, added: 0)
+    }
+
+    func bit_size() -> i64 { return self.bit_count.to_i64() }
+    func hashes() -> i64 { return self.hash_count }
+    func len() -> i64 { return self.added }
+
+    mut func add(item: str) { self.add_hash(hash_of(item), hash_two(item)) }
+
+    mut func add_hash(first: u64, second: u64) {
+        for i in 0..self.hash_count {
+            let bit = first.wrapping_add(second.wrapping_mul(i.to_u64())) % self.bit_count
+            let word = (bit / 64).to_i64()
+            self.bits.set(word, self.bits.get(word) | (1.to_u64() << (bit % 64)))
+        }
+        self.added = self.added + 1
+    }
+
+    # False means never added; true means probably added.
+    func contains(item: str) -> bool { return self.contains_hash(hash_of(item), hash_two(item)) }
+
+    func contains_hash(first: u64, second: u64) -> bool {
+        for i in 0..self.hash_count {
+            let bit = first.wrapping_add(second.wrapping_mul(i.to_u64())) % self.bit_count
+            if (self.bits.get((bit / 64).to_i64()) >> (bit % 64)) & 1 == 0 { return false }
+        }
+        return true
+    }
+
+    # Adds the other filter's items (same size and hash count required).
+    mut func union_with(other: &BloomFilter) {
+        if other.bit_count != self.bit_count || other.hash_count != self.hash_count { panic("Bloom filters differ in shape") }
+        for i in 0..self.bits.len() { self.bits.set(i, self.bits.get(i) | other.bits.get(i)) }
+        self.added = self.added + other.added
+    }
+
+    # The false-positive rate expected at the current fill.
+    func expected_rate() -> f64 {
+        let k = self.hash_count.to_f64()
+        let fill = 1.0 - exp(-k * self.added.to_f64() / self.bit_count.to_f64())
+        return pow(fill, k)
+    }
+}
+
+struct HyperLogLog {
+    priv registers: List<i64>
+    priv precision: i64
+
+    # 2^precision registers (4-18); 14 gives about 0.8% standard error.
+    static func new(precision: i64) -> HyperLogLog {
+        if precision < 4 || precision > 18 { panic("HyperLogLog precision is 4 to 18") }
+        let mut registers = List<i64>()
+        for i in 0..(1 << precision) { registers.add(0) }
+        return HyperLogLog(registers: move registers, precision: precision)
+    }
+
+    mut func add(item: str) { self.add_hash(hash_of(item)) }
+
+    mut func add_hash(hash: u64) {
+        let index = (hash >> (64 - self.precision).to_u64()).to_i64()
+        let rest = (hash << self.precision.to_u64()) | (1.to_u64() << (self.precision - 1).to_u64())
+        let rank = leading_zeros(rest) + 1
+        if rank > self.registers.get(index) { self.registers.set(index, rank) }
+    }
+
+    # The approximate number of distinct items added.
+    func estimate() -> f64 {
+        let m = self.registers.len().to_f64()
+        let mut sum = 0.0
+        let mut zeros = 0
+        for register in self.registers {
+            sum = sum + pow(2.0, -register.to_f64())
+            if register == 0 { zeros = zeros + 1 }
+        }
+        let alpha = 0.7213 / (1.0 + 1.079 / m)
+        let raw = alpha * m * m / sum
+        # Small ranges: linear counting is more accurate.
+        if raw <= 2.5 * m && zeros > 0 { return m * log(m / zeros.to_f64()) }
+        return raw
+    }
+
+    # Combines another sketch of the same precision (the union of both sets).
+    mut func merge(other: &HyperLogLog) {
+        if other.precision != self.precision { panic("HyperLogLog precisions differ") }
+        for i in 0..self.registers.len() {
+            if other.registers.get(i) > self.registers.get(i) { self.registers.set(i, other.registers.get(i)) }
+        }
+    }
+}
+
+func leading_zeros(value: u64) -> i64 {
+    if value == 0 { return 64 }
+    let mut count = 0
+    let mut v = value
+    while v & 0x8000000000000000 == 0 {
+        v = v << 1
+        count = count + 1
+    }
+    return count
+}
+
+struct CountMinSketch {
+    priv table: List<i64>
+    priv width: i64
+    priv depth: i64
+    priv total: i64
+
+    # Counts are over by at most epsilon * total with probability 1 - delta.
+    static func new(epsilon: f64, delta: f64) -> CountMinSketch {
+        let width = ceil(2.718281828459045 / epsilon).to_i64().max(2)
+        let depth = ceil(log(1.0 / delta)).to_i64().max(1)
+        let mut table = List<i64>()
+        for i in 0..width * depth { table.add(0) }
+        return CountMinSketch(table: move table, width: width, depth: depth, total: 0)
+    }
+
+    mut func add(item: str, count: i64) {
+        let first = hash_of(item)
+        let second = hash_two(item)
+        for row in 0..self.depth {
+            let column = (first.wrapping_add(second.wrapping_mul(row.to_u64())) % self.width.to_u64()).to_i64()
+            let at = row * self.width + column
+            self.table.set(at, self.table.get(at) + count)
+        }
+        self.total = self.total + count
+    }
+
+    # At least the true count; usually close.
+    func estimate(item: str) -> i64 {
+        let first = hash_of(item)
+        let second = hash_two(item)
+        let mut best = -1
+        for row in 0..self.depth {
+            let column = (first.wrapping_add(second.wrapping_mul(row.to_u64())) % self.width.to_u64()).to_i64()
+            let value = self.table.get(row * self.width + column)
+            if best < 0 || value < best { best = value }
+        }
+        return best
+    }
+
+    func total() -> i64 { return self.total }
+}

@@ -100,6 +100,10 @@ The standard library is ordinary ESH source in `std/`:
 | `std.toml` | `parse_toml`: TOML 1.0 into a `JsonDoc` (tables, arrays of tables, inline tables, all string and number forms) | all |
 | `std.glob` | `glob_match` (`*`, `**`, `?`, classes; `/` separates), `fnmatch` (POSIX, matches glibc), `filter_paths`, `literal_prefix` | all |
 | `std.http` | HTTP/1.1 `parse_request`, `parse_response`, `Request`, `Response`, `Headers` (case-insensitive), `message_length` for socket readers, chunked encoding | all |
+| `std.xml` | `XmlDoc`: well-formedness-checked parsing, `find("a/b")`, `elements`, `descendants`, `attribute`, `text`, editing, writing | all |
+| `std.cron` | `Cron.parse` (five fields, names, steps, `@daily` shortcuts), `matches`, `next_after`, `upcoming` | all |
+| `std.sketch` | `BloomFilter`, `HyperLogLog` (mergeable distinct counts), `CountMinSketch` | hosted |
+| `std.shell` | `split_words` (POSIX quoting rules), `quote`, `quote_all` | all |
 | `std.markdown` | `to_html`: CommonMark headings, lists, quotes, fences, emphasis, links, images; raw HTML is escaped | all |
 | `std.fuzzy` | `levenshtein`, `damerau_levenshtein`, `hamming`, `lcs_length`, `jaro_winkler`, `fuzzy_score`, `fuzzy_rank`, `closest`, `soundex` | all |
 | `std.stats` | `Summary` (one-pass, mergeable), `quantile`, `iqr`, `mode`, `correlation`, `rank_correlation`, `linear_fit`, `Histogram`, `z_scores`, `normal_cdf` | hosted |

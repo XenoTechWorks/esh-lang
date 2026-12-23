@@ -1,0 +1,74 @@
+* * * * * -> 2025-01-15T10:08:00Z, 2025-01-15T10:09:00Z, 2025-01-15T10:10:00Z
+*/15 9-17 * * mon-fri -> 2025-01-15T10:15:00Z, 2025-01-15T10:30:00Z, 2025-01-15T10:45:00Z
+0 0 * * * -> 2025-01-16T00:00:00Z, 2025-01-17T00:00:00Z, 2025-01-18T00:00:00Z
+30 4 1,15 * * -> 2025-02-01T04:30:00Z, 2025-02-15T04:30:00Z, 2025-03-01T04:30:00Z
+0 12 * * 0 -> 2025-01-19T12:00:00Z, 2025-01-26T12:00:00Z, 2025-02-02T12:00:00Z
+0 12 * * 7 -> 2025-01-19T12:00:00Z, 2025-01-26T12:00:00Z, 2025-02-02T12:00:00Z
+0 0 29 2 * -> 2028-02-29T00:00:00Z, 2032-02-29T00:00:00Z, 2036-02-29T00:00:00Z
+0 0 31 * * -> 2025-01-31T00:00:00Z, 2025-03-31T00:00:00Z, 2025-05-31T00:00:00Z
+0 9 13 * fri -> 2025-01-17T09:00:00Z, 2025-01-24T09:00:00Z, 2025-01-31T09:00:00Z
+@hourly -> 2025-01-15T11:00:00Z, 2025-01-15T12:00:00Z, 2025-01-15T13:00:00Z
+@weekly -> 2025-01-19T00:00:00Z, 2025-01-26T00:00:00Z, 2025-02-02T00:00:00Z
+@yearly -> 2026-01-01T00:00:00Z, 2027-01-01T00:00:00Z, 2028-01-01T00:00:00Z
+5/20 * * * * -> 2025-01-15T10:25:00Z, 2025-01-15T10:45:00Z, 2025-01-15T11:05:00Z
+0 0 30 2 * -> never
+61 * * * * -> value out of range in "61"
+* * * -> a cron expression has five fields
+0 0 * * 8 -> value out of range in "8"
+@sometimes -> unknown shortcut
+*/0 * * * * -> step must be at least 1 in "*/0"
+false
+true
+0
+true
+7
+9586
+true
+true
+true
+true
+true
+true
+10500
+[cp|my file.txt|dir/a b|x y]
+[spaced|out]
+[echo|a "quoted" $HOME|single \ kept]
+[a#b]
+[]
+unterminated double quote
+unterminated single quote
+trailing backslash
+[mixedsingledoublebare]
+simple
+'with space'
+'it'\''s'
+''
+'$HOME'
+'a;rm -rf /'
+path/to-file_1.txt
+ls -la 'my dir' 'it'\''s'
+feed
+en
+2
+2
+Hi & bye
+<raw> & stuff
+café 😀
+2
+-1
+true
+<entry id="1"><title>Hi &amp; bye</title><tag>a</tag><tag>b</tag></entry>
+<config><server host="a &quot;b&quot; &amp; &lt;c>">x &lt; y &amp; z</server><empty/></config>
+a "b" & <c>
+mismatched end tag at byte 9
+attribute values need quotes at byte 5
+duplicate attribute at byte 14
+unknown entity at byte 9
+invalid character reference at byte 7
+content after the root element at byte 4
+unclosed element at byte 3
+expected the root element at byte 0
+"--" inside a comment at byte 3
+"]]>" in text at byte 3
+invalid XML declaration at byte 0
+invalid XML declaration at byte 4

@@ -1522,6 +1522,27 @@ impl Compiler {
                 };
                 let place = match place {
                     Some(place) if matches!(place.lvalue, LValue::Yes) => place,
+                    // `&Point(x: 1, y: 2)`, `&(a + b)`: a copyable value is kept
+                    // in a hidden local until the end of the block.
+                    Some(place)
+                        if !place.typ.starts_with('&')
+                            && !self.is_owned(&place.typ)
+                            && self.lazy_depth == 0
+                            && !self.scopes.is_empty() =>
+                    {
+                        self.counter += 1;
+                        let hidden = Token::new(
+                            "name",
+                            &format!("#value{}", self.counter),
+                            token.line,
+                            token.column,
+                            token.source.clone(),
+                        );
+                        let cname = self.bind(&hidden, &place.typ, false)?;
+                        let ctype = self.c_type(&place.typ);
+                        self.prelude.push(format!("{} {} = {};", ctype, cname, place.code));
+                        Place { typ: place.typ, code: cname, mutable: false, root: Some(hidden), lvalue: LValue::Yes }
+                    }
                     _ => return fail(token, "borrow requires a named value, field, array element, owned list element, or an owned result"),
                 };
                 let (typ, code) = (place.typ, place.code);
@@ -2500,7 +2521,15 @@ impl Compiler {
                     return fail(token, format!("mut method {} requires a mutable receiver (let mut)", repr(name)));
                 }
             }
-            let self_pointer = if borrowed { code.clone() } else { format!("&({})", code) };
+            let self_pointer = if borrowed {
+                code.clone()
+            } else if matches!(lvalue, LValue::Yes) {
+                format!("&({})", code)
+            } else {
+                // A copy read from a list (or another non-lvalue): a compound
+                // literal gives it an address for the length of the call.
+                format!("(({}[1]){{{}}})", self.c_type(&struct_name), code)
+            };
             let called = self.call_args(token, &info, arguments, vec![self_pointer])?;
             if is_mut {
                 self.note_change(receiver, arguments, token);

@@ -1,0 +1,112 @@
+package std.shell
+
+import std.text.*
+
+# Shell words, as a POSIX shell splits and quotes them (without expansion):
+#
+#     let args = split_words("cp 'my file.txt' \"dir/a b\" x\\ y") ?? List<String>()
+#     # ["cp", "my file.txt", "dir/a b", "x y"]
+#     print(quote("it's here").as_str())       # 'it'\''s here'
+#
+# Use quote/quote_all when building a command line for sh -c from values
+# you do not control: every value comes back as one literal word.
+
+# Splits on unquoted blanks. Single quotes keep everything; double quotes
+# keep everything except \" \\ \$ \` and backslash-newline; outside quotes a
+# backslash keeps the next character. A "#" starting a word begins a comment.
+func split_words(line: str) -> Result<List<String>, String> {
+    let mut words = List<String>()
+    let mut current = String.new()
+    let mut in_word = false
+    let mut i = 0
+    let count = line.len()
+    while i < count {
+        let byte = line.byte_at(i)
+        if byte == 32 || byte == 9 || byte == 10 {
+            if in_word {
+                words.add(move current)
+                current = String.new()
+                in_word = false
+            }
+            i = i + 1
+            continue
+        }
+        if byte == 35 && !in_word { break }
+        in_word = true
+        if byte == 39 {
+            let close = find_from(line, "'", i + 1)
+            if close < 0 { return Err(String.from("unterminated single quote")) }
+            current.push(line.slice(i + 1, close))
+            i = close + 1
+            continue
+        }
+        if byte == 34 {
+            i = i + 1
+            let mut closed = false
+            while i < count {
+                let inner = line.byte_at(i)
+                if inner == 34 {
+                    closed = true
+                    i = i + 1
+                    break
+                }
+                if inner == 92 && i + 1 < count {
+                    let next = line.byte_at(i + 1)
+                    if next == 34 || next == 92 || next == 36 || next == 96 {
+                        current.push_byte(next)
+                        i = i + 2
+                        continue
+                    }
+                    if next == 10 {
+                        i = i + 2
+                        continue
+                    }
+                }
+                current.push_byte(inner)
+                i = i + 1
+            }
+            if !closed { return Err(String.from("unterminated double quote")) }
+            continue
+        }
+        if byte == 92 {
+            if i + 1 >= count { return Err(String.from("trailing backslash")) }
+            let next = line.byte_at(i + 1)
+            if next != 10 { current.push_byte(next) }
+            i = i + 2
+            continue
+        }
+        current.push_byte(byte)
+        i = i + 1
+    }
+    if in_word { words.add(move current) }
+    return Ok(move words)
+}
+
+# The value as one shell word: unchanged when it only has safe characters,
+# otherwise in single quotes (with ' written as '\'').
+func quote(value: str) -> String {
+    if value.len() == 0 { return String.from("''") }
+    let mut safe = true
+    for byte in value {
+        let ok = is_alnum(byte) || byte == 95 || byte == 45 || byte == 46 || byte == 47 || byte == 58 || byte == 44 || byte == 43 || byte == 61 || byte == 64 || byte == 37
+        if !ok { safe = false }
+    }
+    if safe { return String.from(value) }
+    let mut out = String.from("'")
+    for byte in value {
+        if byte == 39 { out.push("'\\''") } else { out.push_byte(byte) }
+    }
+    out.push("'")
+    return out
+}
+
+# Each value quoted and joined with spaces: a command line that splits
+# back into exactly these words.
+func quote_all(values: &List<str>) -> String {
+    let mut out = String.new()
+    for i in 0..values.len() {
+        if i > 0 { out.push(" ") }
+        out.push(quote(values.get(i)).as_str())
+    }
+    return out
+}

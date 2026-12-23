@@ -1,0 +1,662 @@
+package std.xml
+
+import std.text.*
+
+# XML 1.0 documents as a tree: parse, query, edit, and write back.
+#
+#     let doc = XmlDoc.parse("<feed><entry id=\"1\"><title>Hi &amp; bye</title></entry></feed>") ?? XmlDoc.new("feed")
+#     let entry = doc.find("entry")                    # path from the root
+#     print(doc.attribute(entry, "id") ?? "")          # 1
+#     print(doc.text(doc.find("entry/title")).as_str())  # Hi & bye
+#
+# Nodes are i64 ids in one arena (like std.json's JsonDoc). Parsing checks
+# well-formedness: matching tags, quoted unique attributes, valid entity
+# and character references, one root element. Comments, processing
+# instructions and the DOCTYPE are skipped; CDATA becomes text. External
+# entities are never loaded.
+
+enum XmlKind { Element, Text }
+
+struct XmlDoc {
+    priv kinds: List<XmlKind>
+    # Element name, or the text of a text node.
+    priv names: List<String>
+    priv parents: List<i64>
+    priv first_child: List<i64>
+    priv last_child: List<i64>
+    priv next_sibling: List<i64>
+    # Attributes: per element, a range in the attribute lists.
+    priv attribute_owner: List<i64>
+    priv attribute_names: List<String>
+    priv attribute_values: List<String>
+
+    # A document with an empty root element.
+    static func new(root: str) -> XmlDoc {
+        let mut doc = XmlDoc(kinds: List<XmlKind>(), names: List<String>(), parents: List<i64>(),
+                             first_child: List<i64>(), last_child: List<i64>(), next_sibling: List<i64>(),
+                             attribute_owner: List<i64>(), attribute_names: List<String>(),
+                             attribute_values: List<String>())
+        doc.node(XmlKind.Element, root, -1)
+        return doc
+    }
+
+    static func parse(text: str) -> Result<XmlDoc, String> {
+        let mut parser = XmlParser(source: String.from(text), at: 0, doc: XmlDoc.new(""), error: String.new())
+        parser.document()
+        if parser.error.len() > 0 { return Err(parser.error.copy()) }
+        return Ok(parser.doc.copy())
+    }
+
+    func copy() -> XmlDoc {
+        return XmlDoc(kinds: self.kinds.copy(), names: copy_strings(&self.names), parents: self.parents.copy(),
+                      first_child: self.first_child.copy(), last_child: self.last_child.copy(),
+                      next_sibling: self.next_sibling.copy(), attribute_owner: self.attribute_owner.copy(),
+                      attribute_names: copy_strings(&self.attribute_names),
+                      attribute_values: copy_strings(&self.attribute_values))
+    }
+
+    priv mut func node(kind: XmlKind, name: str, parent: i64) -> i64 {
+        self.kinds.add(kind)
+        self.names.add(String.from(name))
+        self.parents.add(parent)
+        self.first_child.add(-1)
+        self.last_child.add(-1)
+        self.next_sibling.add(-1)
+        let id = self.kinds.len() - 1
+        if parent >= 0 {
+            let last = self.last_child.get(parent)
+            if last < 0 { self.first_child.set(parent, id) } else { self.next_sibling.set(last, id) }
+            self.last_child.set(parent, id)
+        }
+        return id
+    }
+
+    func root() -> i64 { return 0 }
+    func is_element(id: i64) -> bool { return id >= 0 && self.kinds.get(id) == XmlKind.Element }
+    func is_text(id: i64) -> bool { return id >= 0 && self.kinds.get(id) == XmlKind.Text }
+    func parent(id: i64) -> i64 { return self.parents.get(id) }
+
+    # An element's tag name ("" for text nodes).
+    func name(id: i64) -> str {
+        if !self.is_element(id) { return "" }
+        return self.names[id].as_str()
+    }
+
+    # All child nodes, elements and text, in order.
+    func children(id: i64) -> List<i64> {
+        let mut out = List<i64>()
+        if id < 0 { return out }
+        let mut child = self.first_child.get(id)
+        while child >= 0 {
+            out.add(child)
+            child = self.next_sibling.get(child)
+        }
+        return out
+    }
+
+    # Child elements, optionally only those with a tag name ("" for all).
+    func elements(id: i64, name: str) -> List<i64> {
+        let mut out = List<i64>()
+        if id < 0 { return out }
+        let mut child = self.first_child.get(id)
+        while child >= 0 {
+            if self.is_element(child) && (name.len() == 0 || self.names[child].equals_str(name)) { out.add(child) }
+            child = self.next_sibling.get(child)
+        }
+        return out
+    }
+
+    # The first child element with this name, or -1.
+    func child(id: i64, name: str) -> i64 {
+        if id < 0 { return -1 }
+        let mut child = self.first_child.get(id)
+        while child >= 0 {
+            if self.is_element(child) && self.names[child].equals_str(name) { return child }
+            child = self.next_sibling.get(child)
+        }
+        return -1
+    }
+
+    # Follows child names separated by "/" from the root ("a/b/c"), or -1.
+    func find(path: str) -> i64 { return self.find_from(0, path) }
+
+    func find_from(start: i64, path: str) -> i64 {
+        let mut id = start
+        for part in split(path, "/") {
+            if part.len() == 0 { continue }
+            id = self.child(id, part)
+            if id < 0 { return -1 }
+        }
+        return id
+    }
+
+    # Every element in the subtree with this tag name, in document order.
+    func descendants(id: i64, name: str) -> List<i64> {
+        let mut out = List<i64>()
+        let mut stack = List<i64>()
+        stack.add(id)
+        while stack.len() > 0 {
+            let current = stack.pop()
+            if current != id && self.is_element(current) && self.names[current].equals_str(name) { out.add(current) }
+            let kids = self.children(current)
+            let mut k = kids.len() - 1
+            while k >= 0 {
+                stack.add(kids.get(k))
+                k = k - 1
+            }
+        }
+        return out
+    }
+
+    func attribute(id: i64, name: str) -> Option<str> {
+        for i in 0..self.attribute_owner.len() {
+            if self.attribute_owner.get(i) == id && self.attribute_names[i].equals_str(name) {
+                return Some(self.attribute_values[i].as_str())
+            }
+        }
+        return None
+    }
+
+    # Attribute names of an element, in document order.
+    func attribute_names(id: i64) -> List<str> {
+        let mut out = List<str>()
+        for i in 0..self.attribute_owner.len() {
+            if self.attribute_owner.get(i) == id { out.add(self.attribute_names[i].as_str()) }
+        }
+        return out
+    }
+
+    # All text inside a node, concatenated.
+    func text(id: i64) -> String {
+        let mut out = String.new()
+        if id < 0 { return out }
+        if self.is_text(id) {
+            out.push(self.names[id].as_str())
+            return out
+        }
+        let mut child = self.first_child.get(id)
+        while child >= 0 {
+            out.push(self.text(child).as_str())
+            child = self.next_sibling.get(child)
+        }
+        return out
+    }
+
+    # ----- editing ----------------------------------------------------------
+
+    mut func add_element(parent: i64, name: str) -> i64 {
+        if !is_name(name) { panic("invalid XML element name") }
+        return self.node(XmlKind.Element, name, parent)
+    }
+
+    mut func add_text(parent: i64, text: str) -> i64 { return self.node(XmlKind.Text, text, parent) }
+
+    # Changes an element's tag name.
+    mut func rename(id: i64, name: str) {
+        if !is_name(name) { panic("invalid XML element name") }
+        self.names[id] = String.from(name)
+    }
+
+    mut func set_attribute(id: i64, name: str, value: str) {
+        if !is_name(name) { panic("invalid XML attribute name") }
+        for i in 0..self.attribute_owner.len() {
+            if self.attribute_owner.get(i) == id && self.attribute_names[i].equals_str(name) {
+                self.attribute_values[i] = String.from(value)
+                return
+            }
+        }
+        self.attribute_owner.add(id)
+        self.attribute_names.add(String.from(name))
+        self.attribute_values.add(String.from(value))
+    }
+
+    # ----- writing ----------------------------------------------------------
+
+    func to_text() -> String { return self.write(0) }
+
+    func write(id: i64) -> String {
+        let mut out = String.new()
+        if self.is_text(id) {
+            out.push(escape_text(self.names[id].as_str()).as_str())
+            return out
+        }
+        out.push("<")
+        out.push(self.names[id].as_str())
+        for i in 0..self.attribute_owner.len() {
+            if self.attribute_owner.get(i) == id {
+                out.push(" ")
+                out.push(self.attribute_names[i].as_str())
+                out.push("=\"")
+                out.push(escape_attribute(self.attribute_values[i].as_str()).as_str())
+                out.push("\"")
+            }
+        }
+        if self.first_child.get(id) < 0 {
+            out.push("/>")
+            return out
+        }
+        out.push(">")
+        let mut child = self.first_child.get(id)
+        while child >= 0 {
+            out.push(self.write(child).as_str())
+            child = self.next_sibling.get(child)
+        }
+        out.push("</")
+        out.push(self.names[id].as_str())
+        out.push(">")
+        return out
+    }
+}
+
+struct XmlParser {
+    source: String
+    at: i64
+    doc: XmlDoc
+    error: String
+
+    mut func fail(message: str) {
+        if self.error.len() > 0 { return }
+        self.error = String.from(message)
+        self.error.push(" at byte ")
+        self.error.push_i64(self.at)
+    }
+
+    func peek() -> i64 {
+        if self.at >= self.source.len() { return -1 }
+        return self.source.byte_at(self.at)
+    }
+
+    func looking_at(text: str) -> bool {
+        return self.at + text.len() <= self.source.len() && self.source.as_str().slice(self.at, self.at + text.len()) == text
+    }
+
+    mut func skip_space() {
+        while is_xml_space(self.peek()) { self.at = self.at + 1 }
+    }
+
+    # Skips "<?...?>", "<!--...-->" and "<!DOCTYPE ...>" (with an internal
+    # subset); false if none is here.
+    mut func skip_misc() -> bool {
+        if self.looking_at("<?") {
+            let end = find_from(self.source.as_str(), "?>", self.at + 2)
+            if end < 0 {
+                self.fail("unterminated processing instruction")
+                return false
+            }
+            let body = String.from(self.source.as_str().slice(self.at + 2, end))
+            let mut target_end = 0
+            while target_end < body.len() && !is_xml_space(body.byte_at(target_end)) { target_end = target_end + 1 }
+            let target = body.as_str().slice(0, target_end)
+            if !is_name(target) {
+                self.fail("invalid processing instruction target")
+                return false
+            }
+            if target_end < body.len() && target_end == 0 {
+                self.fail("invalid processing instruction target")
+                return false
+            }
+            if lower(target).equals_str("xml") {
+                if target != "xml" || self.at != 0 || !valid_declaration(body.as_str().slice(target_end, body.len())) {
+                    self.fail("invalid XML declaration")
+                    return false
+                }
+            }
+            self.at = end + 2
+            return true
+        }
+        if self.looking_at("<!--") {
+            let end = find_from(self.source.as_str(), "-->", self.at + 4)
+            if end < 0 {
+                self.fail("unterminated comment")
+                return false
+            }
+            if find(self.source.as_str().slice(self.at + 4, end), "--") >= 0 {
+                self.fail("\"--\" inside a comment")
+                return false
+            }
+            self.at = end + 3
+            return true
+        }
+        if self.looking_at("<!DOCTYPE") {
+            let mut depth = 0
+            while self.at < self.source.len() {
+                let byte = self.peek()
+                self.at = self.at + 1
+                if byte == 91 { depth = depth + 1 }
+                if byte == 93 { depth = depth - 1 }
+                if byte == 62 && depth == 0 { return true }
+            }
+            self.fail("unterminated DOCTYPE")
+            return false
+        }
+        return false
+    }
+
+    mut func document() {
+        # A byte-order mark may start the document.
+        if self.looking_at("\uFEFF") { self.at = 3 }
+        while self.error.len() == 0 {
+            self.skip_space()
+            if !self.skip_misc() { break }
+        }
+        if self.error.len() > 0 { return }
+        if self.peek() != 60 {
+            self.fail("expected the root element")
+            return
+        }
+        self.element(-1)
+        while self.error.len() == 0 {
+            self.skip_space()
+            if self.at >= self.source.len() { return }
+            if !self.skip_misc() {
+                if self.error.len() == 0 { self.fail("content after the root element") }
+                return
+            }
+        }
+    }
+
+    mut func name() -> String {
+        let start = self.at
+        while self.at < self.source.len() && is_name_byte(self.peek(), self.at == start) { self.at = self.at + 1 }
+        if self.at == start {
+            self.fail("expected a name")
+            return String.new()
+        }
+        return String.from(self.source.as_str().slice(start, self.at))
+    }
+
+    # At "<": one element and its content.
+    mut func element(parent: i64) {
+        self.at = self.at + 1
+        let tag = self.name()
+        if self.error.len() > 0 { return }
+        let mut id = 0
+        if parent < 0 {
+            self.doc.rename(0, tag.as_str())
+        } else {
+            id = self.doc.add_element(parent, tag.as_str())
+        }
+        # Attributes.
+        while self.error.len() == 0 {
+            let had_space = is_xml_space(self.peek())
+            self.skip_space()
+            if self.looking_at("/>") {
+                self.at = self.at + 2
+                return
+            }
+            if self.peek() == 62 {
+                self.at = self.at + 1
+                break
+            }
+            if !had_space {
+                self.fail("expected a space before an attribute")
+                return
+            }
+            let attribute = self.name()
+            if self.error.len() > 0 { return }
+            self.skip_space()
+            if self.peek() != 61 {
+                self.fail("expected = after an attribute name")
+                return
+            }
+            self.at = self.at + 1
+            self.skip_space()
+            let quote = self.peek()
+            if quote != 34 && quote != 39 {
+                self.fail("attribute values need quotes")
+                return
+            }
+            self.at = self.at + 1
+            let mut value = String.new()
+            while true {
+                let byte = self.peek()
+                if byte < 0 {
+                    self.fail("unterminated attribute value")
+                    return
+                }
+                if byte == quote {
+                    self.at = self.at + 1
+                    break
+                }
+                if byte == 60 {
+                    self.fail("\"<\" in an attribute value")
+                    return
+                }
+                if byte == 38 {
+                    let decoded = self.reference()
+                    if self.error.len() > 0 { return }
+                    value.push(decoded.as_str())
+                    continue
+                }
+                # Whitespace in attribute values is normalized to spaces.
+                if byte == 9 || byte == 10 || byte == 13 { value.push(" ") } else { value.push_byte(byte) }
+                self.at = self.at + 1
+            }
+            if self.doc.attribute(id, attribute.as_str()).is_some() {
+                self.fail("duplicate attribute")
+                return
+            }
+            self.doc.set_attribute(id, attribute.as_str(), value.as_str())
+        }
+        # Content until the matching end tag.
+        let mut text = String.new()
+        while self.error.len() == 0 {
+            if self.at >= self.source.len() {
+                self.fail("unclosed element")
+                return
+            }
+            if self.looking_at("</") {
+                if text.len() > 0 { self.doc.add_text(id, text.as_str()) }
+                self.at = self.at + 2
+                let closing = self.name()
+                if self.error.len() > 0 { return }
+                if !closing.equals_str(tag.as_str()) {
+                    self.fail("mismatched end tag")
+                    return
+                }
+                self.skip_space()
+                if self.peek() != 62 {
+                    self.fail("expected > after the end tag name")
+                    return
+                }
+                self.at = self.at + 1
+                return
+            }
+            if self.looking_at("<![CDATA[") {
+                let end = find_from(self.source.as_str(), "]]>", self.at + 9)
+                if end < 0 {
+                    self.fail("unterminated CDATA section")
+                    return
+                }
+                text.push(self.source.as_str().slice(self.at + 9, end))
+                self.at = end + 3
+                continue
+            }
+            if self.looking_at("<?") || self.looking_at("<!--") {
+                self.skip_misc()
+                continue
+            }
+            if self.peek() == 60 {
+                if text.len() > 0 {
+                    self.doc.add_text(id, text.as_str())
+                    text = String.new()
+                }
+                self.element(id)
+                continue
+            }
+            if self.peek() == 38 {
+                let decoded = self.reference()
+                text.push(decoded.as_str())
+                continue
+            }
+            if self.looking_at("]]>") {
+                self.fail("\"]]>\" in text")
+                return
+            }
+            # Line endings are normalized to "\n".
+            if self.peek() == 13 {
+                text.push("\n")
+                self.at = self.at + 1
+                if self.peek() == 10 { self.at = self.at + 1 }
+                continue
+            }
+            text.push_byte(self.peek())
+            self.at = self.at + 1
+        }
+    }
+
+    # At "&": an entity or character reference, decoded.
+    mut func reference() -> String {
+        let end = find_from(self.source.as_str(), ";", self.at)
+        if end < 0 || end - self.at > 12 {
+            self.fail("unterminated reference")
+            return String.new()
+        }
+        let body = String.from(self.source.as_str().slice(self.at + 1, end))
+        self.at = end + 1
+        let name = body.as_str()
+        if name == "lt" { return String.from("<") }
+        if name == "gt" { return String.from(">") }
+        if name == "amp" { return String.from("&") }
+        if name == "quot" { return String.from("\"") }
+        if name == "apos" { return String.from("'") }
+        if name.starts_with("#") {
+            let mut code = -1
+            if name.starts_with("#x") {
+                let digits = name.slice(2, name.len())
+                if digits.len() > 0 && digits.len() <= 6 && is_hex_text(digits) { code = parse_hex_or(digits, 0).to_i64() }
+            } else {
+                let digits = name.slice(1, name.len())
+                if digits.len() > 0 && digits.len() <= 7 && is_digit_text(digits) { code = parse_i64_or(digits, -1) }
+            }
+            let allowed = code == 9 || code == 10 || code == 13 || (code >= 32 && code <= 0xD7FF) || (code >= 0xE000 && code <= 0xFFFD) || (code >= 0x10000 && code <= 0x10FFFF)
+            if !allowed {
+                self.fail("invalid character reference")
+                return String.new()
+            }
+            let mut out = String.new()
+            out.push_char(code)
+            return out
+        }
+        self.fail("unknown entity")
+        return String.new()
+    }
+}
+
+# The pseudo-attributes of <?xml ...?>: version="1.x", then optional
+# encoding and standalone, each after a space.
+func valid_declaration(rest: str) -> bool {
+    let order = ["version", "encoding", "standalone"]
+    let mut next = 0
+    let mut i = 0
+    let mut seen_version = false
+    while true {
+        let start = i
+        while i < rest.len() && is_xml_space(rest.byte_at(i)) { i = i + 1 }
+        if i >= rest.len() { break }
+        if i == start { return false }
+        let name_start = i
+        while i < rest.len() && is_alpha(rest.byte_at(i)) { i = i + 1 }
+        let name = rest.slice(name_start, i)
+        let mut found = -1
+        for k in next..3 {
+            if name == order[k] { found = k }
+        }
+        if found < 0 { return false }
+        next = found + 1
+        while i < rest.len() && is_xml_space(rest.byte_at(i)) { i = i + 1 }
+        if i >= rest.len() || rest.byte_at(i) != 61 { return false }
+        i = i + 1
+        while i < rest.len() && is_xml_space(rest.byte_at(i)) { i = i + 1 }
+        if i >= rest.len() { return false }
+        let quote = rest.byte_at(i)
+        if quote != 34 && quote != 39 { return false }
+        let close = find_from(rest, rest.slice(i, i + 1), i + 1)
+        if close < 0 { return false }
+        let value = rest.slice(i + 1, close)
+        if found == 0 {
+            if !value.starts_with("1.") || value.len() < 3 || !is_digit_text(value.slice(2, value.len())) { return false }
+            seen_version = true
+        }
+        if found == 1 && (value.len() == 0 || !is_alpha(value.byte_at(0))) { return false }
+        if found == 2 && value != "yes" && value != "no" { return false }
+        i = close + 1
+    }
+    return seen_version
+}
+
+func copy_strings(values: &List<String>) -> List<String> {
+    let mut out = List<String>()
+    for i in 0..values.len() { out.add(values[i].copy()) }
+    return out
+}
+
+func is_xml_space(byte: i64) -> bool { return byte == 32 || byte == 9 || byte == 10 || byte == 13 }
+
+# ASCII name characters, plus any non-ASCII byte (UTF-8 letters).
+func is_name_byte(byte: i64, first: bool) -> bool {
+    if byte < 0 { return false }
+    if is_alpha(byte) || byte == 95 || byte == 58 || byte >= 128 { return true }
+    if first { return false }
+    return is_digit(byte) || byte == 45 || byte == 46
+}
+
+func is_name(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for i in 0..text.len() {
+        if !is_name_byte(text.byte_at(i), i == 0) { return false }
+    }
+    return true
+}
+
+func is_hex_text(text: str) -> bool {
+    for byte in text {
+        if !is_hex_digit(byte) { return false }
+    }
+    return true
+}
+
+func is_digit_text(text: str) -> bool {
+    for byte in text {
+        if !is_digit(byte) { return false }
+    }
+    return true
+}
+
+func escape_text(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    for byte in text {
+        if byte == 38 {
+            out.push("&amp;")
+        } else if byte == 60 {
+            out.push("&lt;")
+        } else if byte == 62 {
+            out.push("&gt;")
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    return out
+}
+
+func escape_attribute(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    for byte in text {
+        if byte == 38 {
+            out.push("&amp;")
+        } else if byte == 60 {
+            out.push("&lt;")
+        } else if byte == 34 {
+            out.push("&quot;")
+        } else if byte == 10 {
+            out.push("&#10;")
+        } else if byte == 9 {
+            out.push("&#9;")
+        } else if byte == 13 {
+            out.push("&#13;")
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    return out
+}
