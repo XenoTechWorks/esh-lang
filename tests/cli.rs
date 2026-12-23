@@ -257,3 +257,46 @@ fn welcome() {
     assert!(stdout.contains("esh run"));
     assert!(!stdout.contains('\x1b'));
 }
+
+#[test]
+fn test_blocks_properties_and_cache() {
+    let temp = TempDir::new("cli-test-blocks");
+    assert!(run_esh(temp.path(), None, &["new", "blocks"]).status.success());
+    let project = temp.path().join("blocks");
+    fs::write(
+        project.join("src/main.esh"),
+        "func pages(rows: i64) -> i64 { return rows / 25 }\nfunc main() { print(pages(50)) }\n\
+         test \"two pages\" {\n    assert pages(50) == 2\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("tests/props.esh"),
+        "import std.testing.*\nfunc pages(rows: i64) -> i64 { return rows / 25 }\n\
+         test \"rows fit\" cases 200 {\n    let rows = any_int(0, 1000)\n    print(rows)\n    assert pages(rows) * 25 >= rows\n}\n\
+         test \"trap\" {\n    let values = List<i64>()\n    print(values.get(1))\n}\n",
+    )
+    .unwrap();
+    let failed = run_esh(&project, None, &["test"]);
+    let out = text(&failed.stdout);
+    assert_eq!(failed.status.code(), Some(1), "{}{}", out, text(&failed.stderr));
+    assert!(out.contains("test two pages ... ok"), "{}", out);
+    // Shrunk to the smallest failing input, then replayed with its output.
+    assert!(out.contains("smallest failing input, replayed:\n1\n"), "{}", out);
+    assert!(out.contains("assertion failed: pages(rows) * 25 >= rows (left: 0, right: 1)"), "{}", out);
+    assert!(out.contains("test trap ... FAILED\n  list index out of bounds"), "{}", out);
+    assert!(out.contains("2 passed; 2 failed"), "{}", out);
+
+    fs::write(
+        project.join("tests/props.esh"),
+        "import std.testing.*\ntest \"rows fit\" cases 50 {\n    let rows = any_int(0, 1000)\n    assert (rows + 24) / 25 * 25 >= rows\n}\n",
+    )
+    .unwrap();
+    let first = text(&run_esh(&project, None, &["test"]).stdout);
+    assert!(first.contains("test rows fit ... ok\n"), "{}", first);
+    let second = text(&run_esh(&project, None, &["test"]).stdout);
+    assert!(second.contains("test rows fit ... ok (cached)"), "{}", second);
+    let uncached = text(&run_esh(&project, None, &["test", "--no-cache"]).stdout);
+    assert!(uncached.contains("test rows fit ... ok\n"), "{}", uncached);
+    let filtered = text(&run_esh(&project, None, &["test", "two"]).stdout);
+    assert!(filtered.contains("1 passed; 0 failed"), "{}", filtered);
+}

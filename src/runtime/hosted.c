@@ -1,5 +1,22 @@
-static void esh_fail(const char *message) { fprintf(stderr, "ESH runtime error: %s\n", message); exit(1); }
+/* While a test runs, a failure jumps back to the test runner instead of exiting. */
+static jmp_buf esh_test_jump;
+static int esh_test_active;
+static char esh_test_message[2048];
+static void esh_fail(const char *message) {
+    if (esh_test_active) {
+        snprintf(esh_test_message, sizeof esh_test_message, "%s", message);
+        esh_test_active = 0;
+        longjmp(esh_test_jump, 1);
+    }
+    fprintf(stderr, "ESH runtime error: %s\n", message);
+    exit(1);
+}
 static void esh_fail_str(EshStr message) {
+    if (esh_test_active) {
+        char buffer[2048];
+        snprintf(buffer, sizeof buffer, "%.*s", (int)(message.len > 2000 ? 2000 : message.len), (const char *)message.ptr);
+        esh_fail(buffer);
+    }
     fprintf(stderr, "ESH runtime error: %.*s\n", (int)(message.len > 4096 ? 4096 : message.len), (const char *)message.ptr);
     exit(1);
 }
@@ -60,4 +77,36 @@ __attribute__((weak)) const char *esh_rt_os(void) {
 #else
     return "unknown";
 #endif
+}
+/* Choices for property tests (std.testing). Every choice is recorded, so a
+   failing run can be replayed with smaller choices to shrink it. */
+#define ESH_ANY_MAX 4096
+static uint64_t esh_any_state = UINT64_C(0x853C49E6748FEA9B);
+static int esh_any_replaying;
+static uint64_t esh_any_input[ESH_ANY_MAX];
+static int64_t esh_any_input_length;
+static uint64_t esh_any_record[ESH_ANY_MAX];
+static int64_t esh_any_position;
+static uint64_t esh_any_random(void) {
+    uint64_t z = (esh_any_state += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return z ^ (z >> 31);
+}
+/* A choice in 0..bound-1. New choices favor the edges (0 and bound-1). */
+__attribute__((weak)) uint64_t esh_rt_any(uint64_t bound) {
+    if (bound == 0) return 0;
+    uint64_t value;
+    if (esh_any_replaying) {
+        value = esh_any_position < esh_any_input_length ? esh_any_input[esh_any_position] : 0;
+        if (value >= bound) value = bound - 1;
+    } else {
+        uint64_t roll = esh_any_random();
+        if (roll % 16 == 0) value = 0;
+        else if (roll % 16 == 1) value = bound - 1;
+        else value = esh_any_random() % bound;
+    }
+    if (esh_any_position < ESH_ANY_MAX) esh_any_record[esh_any_position] = value;
+    esh_any_position++;
+    return value;
 }

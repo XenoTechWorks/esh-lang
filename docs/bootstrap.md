@@ -537,6 +537,49 @@ let name = field("ada,36,london", ",", 0) # String "ada"
 print(parse_i64_or("36", 0) + 1)          # 37
 ```
 
+## Testing
+
+Write tests next to the code they test. `esh test` builds every `test` block of
+the project (in `src/` and `tests/*.esh`) into one runner per file and reports
+each test; other programs never include them.
+
+```esh
+func pages(rows: i64) -> i64 { return (rows + 24) / 25 }
+
+test "a partial page counts" {
+    assert pages(26) == 2
+    assert pages(0) == 0, "no rows, no pages"
+}
+```
+
+`assert condition` stops with `assertion failed:` and the condition's source.
+For a comparison it also shows both sides:
+`assertion failed: pages(26) == 2 (left: 1, right: 2)`. An optional second
+argument adds a message. `assert` works in every program, not only tests. In a
+test, a failed `assert`, a `panic`, or a failed runtime check (bounds,
+overflow, `unwrap` on `None`) fails that test and the runner moves on.
+
+**Property tests.** `cases N` runs a test N times with inputs chosen through
+`std.testing`. When a case fails, the runner shrinks the input to the smallest
+one that still fails and runs it again so its output is shown:
+
+```esh
+import std.testing.*
+
+test "every row fits on a page" cases 200 {
+    let rows = any_int(0, 1000)
+    print(rows)
+    assert pages(rows) * 25 >= rows
+}
+```
+
+`std.testing` offers `any_int(lo, hi)`, `any_i64()` (often 0, ±1, or an
+extreme), `any_bool()`, `any_byte()`, `any_index(length)`, `any_f64(lo, hi)`,
+`any_ints(max_length, lo, hi)`, `any_text(max_length)`, and
+`any_text_from(alphabet, max_length)`. Inputs shrink toward the low end of
+their range, lists toward empty. Runs are repeatable: the same tests make the
+same choices; set `ESH_TEST_SEED` to explore other inputs.
+
 ## Compiler structure
 
 `src/` holds the compiler: `lexer.rs`, `parser.rs` (into `ast.rs`), `loader.rs`

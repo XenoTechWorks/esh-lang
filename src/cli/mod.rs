@@ -149,10 +149,15 @@ fn parse_args(command: &str, raw: &[String], options: &[Opt], max_positional: us
 
 /// Compile ESH to C; returns (C code, libraries) or prints diagnostics.
 fn compile_esh(entry: &Path, freestanding: bool, roots: &[PathBuf], library: bool) -> CliResult<(String, Vec<String>)> {
+    compile_esh_files(entry, freestanding, roots, library).map(|(code, links, _)| (code, links))
+}
+
+/// Compile to C; also returns every source file read.
+fn compile_esh_files(entry: &Path, freestanding: bool, roots: &[PathBuf], library: bool) -> CliResult<(String, Vec<String>, Vec<PathBuf>)> {
     let (entry, roots, color) = (entry.to_path_buf(), roots.to_vec(), output::use_color(Stream::Err));
     // Tokens hold Rc, so diagnostics are rendered on the compiler thread.
     let result = crate::with_big_stack(move || {
-        crate::build_program(&entry, freestanding, &roots, library).map_err(|problem| match problem {
+        crate::build_program_files(&entry, freestanding, &roots, library).map_err(|problem| match problem {
             EshError::Compile(problem) => {
                 let path = problem.token.source.as_deref().map(PathBuf::from).unwrap_or_else(|| entry.clone());
                 Ok(output::render_diagnostic(&problem.message, &path, problem.token.line, problem.token.column, color))
@@ -201,7 +206,6 @@ fn compile_c(code: &str, output: &Path, options: &CBuild) -> CliResult<()> {
     } else {
         PathBuf::from(format!("{}.c", output.display()))
     };
-    write_text(&cfile, code)?;
     let mut command = Command::new(&c_compiler);
     command.arg("-std=c11");
     command.args(if options.release { &["-O2"][..] } else { &["-O0", "-g"][..] });
@@ -214,6 +218,14 @@ fn compile_c(code: &str, output: &Path, options: &CBuild) -> CliResult<()> {
             command.arg("-lm");
         }
     }
+    // Skip the C compiler when the code, compiler, and flags are unchanged.
+    let stamp_file = PathBuf::from(format!("{}.stamp", cfile.display()));
+    let stamp = crate::sha1::hex(format!("{}\n{:?}\n{}", c_compiler, command.get_args().collect::<Vec<_>>(), code).as_bytes());
+    if output.exists() && std::fs::read_to_string(&cfile).is_ok_and(|old| old == code) && std::fs::read_to_string(&stamp_file).is_ok_and(|old| old == stamp) {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&stamp_file);
+    write_text(&cfile, code)?;
     let result = command.stdin(Stdio::null()).output().map_err(|e| CliError(format!("cannot run C compiler {}: {}", c_compiler, e)))?;
     if !result.status.success() {
         return Err(CliError(format!(
@@ -222,6 +234,7 @@ fn compile_c(code: &str, output: &Path, options: &CBuild) -> CliResult<()> {
             String::from_utf8_lossy(&result.stderr).trim()
         )));
     }
+    let _ = std::fs::write(&stamp_file, stamp);
     Ok(())
 }
 
@@ -593,14 +606,36 @@ fn cmd_check(raw: &[String]) -> CliResult<i32> {
             Kind::Lib => project.sources(),
             Kind::Bin => project.entry.iter().cloned().collect(),
         };
+        let freestanding = project.freestanding || args.flag("freestanding");
+        let header = format!(
+            "{} {} {:?} {} {:?} {:?}",
+            crate::VERSION,
+            compiler_fingerprint(),
+            roots,
+            freestanding,
+            project.kind == Kind::Lib,
+            targets
+        );
+        let cache_file = project.target().join("check.cache");
+        if check_cache_fresh(&cache_file, &header) {
+            status("Checked", &format!("{} v{}: no errors (nothing changed)", project.name, project.version));
+            return Ok(0);
+        }
+        let mut read: Vec<PathBuf> = Vec::new();
         for path in targets {
-            if let Err(problem) = compile_esh(&path, project.freestanding || args.flag("freestanding"), &roots, project.kind == Kind::Lib) {
-                report_failure(&problem);
-                failures += 1;
+            match compile_esh_files(&path, freestanding, &roots, project.kind == Kind::Lib) {
+                Ok((_, _, files)) => read.extend(files),
+                Err(problem) => {
+                    report_failure(&problem);
+                    failures += 1;
+                }
             }
         }
         if failures == 0 {
+            save_check_cache(&cache_file, &header, &read);
             status("Checked", &format!("{} v{}: no errors", project.name, project.version));
+        } else {
+            let _ = std::fs::remove_file(&cache_file);
         }
     }
     if failures > 0 {
@@ -611,8 +646,9 @@ fn cmd_check(raw: &[String]) -> CliResult<i32> {
 }
 
 /// Run a program, capturing output, killing it after `timeout`.
-fn run_captured(program: &Path, timeout: Duration) -> CliResult<Option<(i32, String, String)>> {
+fn run_captured(program: &Path, args: &[String], timeout: Duration) -> CliResult<Option<(i32, String, String)>> {
     let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -647,37 +683,195 @@ fn debug_str(text: &str) -> String {
     format!("{:?}", text)
 }
 
+/// Build a test runner from the `test` blocks of `files`; None if they have none.
+fn compile_tests(files: &[PathBuf], own: &[PathBuf], roots: &[PathBuf]) -> CliResult<Option<(String, Vec<String>)>> {
+    let (files, own, roots, color) = (files.to_vec(), own.to_vec(), roots.to_vec(), output::use_color(Stream::Err));
+    let first = files[0].clone();
+    let result = crate::with_big_stack(move || {
+        crate::build_tests(&files, &own, &roots).map_err(|problem| match problem {
+            EshError::Compile(problem) => {
+                let path = problem.token.source.as_deref().map(PathBuf::from).unwrap_or_else(|| first.clone());
+                Ok(output::render_diagnostic(&problem.message, &path, problem.token.line, problem.token.column, color))
+            }
+            EshError::Other(message) => Err(message),
+        })
+    });
+    match result {
+        Ok(compiled) => Ok(compiled),
+        Err(Ok(diagnostic)) => {
+            eprint!("{}", diagnostic);
+            Err(CliError(PREVIOUS_ERROR.into()))
+        }
+        Err(Err(message)) => Err(CliError(message)),
+    }
+}
+
+/// Settings shared by every test program of one `esh test` run.
+struct TestRun<'a> {
+    target: PathBuf,
+    roots: Vec<PathBuf>,
+    links: &'a [String],
+    cflags: &'a [String],
+    cc: Option<&'a str>,
+    timeout: u64,
+    filter: Option<String>,
+    cache: bool,
+}
+
+impl TestRun<'_> {
+    /// Build and run one test runner; returns (passed, failed). When the C
+    /// code, compiler, and flags match the last passing run, the run is
+    /// skipped and its report repeated: such a run cannot have changed
+    /// (unless the tests read files or the environment; use --no-cache).
+    fn run_blocks(&self, label: &str, code: &str, links: Vec<String>) -> CliResult<(usize, usize)> {
+        let links = unique(links.into_iter().chain(self.links.iter().cloned()));
+        let seed = std::env::var("ESH_TEST_SEED").unwrap_or_default();
+        let key_text = format!(
+            "{}\n{}\n{:?}\n{:?}\n{:?}\n{}\n{}",
+            crate::VERSION,
+            self.cc.unwrap_or(""),
+            self.cflags,
+            links,
+            self.filter,
+            seed,
+            code
+        );
+        let key = crate::sha1::hex(key_text.as_bytes());
+        let cache_dir = self.target.join("tests").join("cache");
+        let cache_file = cache_dir.join(format!("{}.pass", label));
+        if self.cache {
+            if let Ok(saved) = std::fs::read_to_string(&cache_file) {
+                if let Some(report) = saved.strip_prefix(&format!("{}\n", key)) {
+                    let (passed, failed) = print_test_report(report, true);
+                    return Ok((passed, failed));
+                }
+            }
+        }
+        let output = self.target.join("tests").join(format!("{}{}", label, EXE));
+        compile_c(code, &output, &CBuild { release: false, freestanding: false, links: &links, cflags: self.cflags, cc: self.cc })?;
+        let args: Vec<String> = self.filter.iter().cloned().collect();
+        let Some((status, stdout, stderr)) = run_captured(&output, &args, Duration::from_secs(self.timeout))? else {
+            println!("test {} ... {}\n  timed out after {}s", label, paint_on(Stream::Out, "FAILED", "31"), self.timeout);
+            return Ok((0, 1));
+        };
+        let (passed, mut failed) = print_test_report(&stdout, false);
+        if !stderr.trim().is_empty() {
+            print!("{}", stderr);
+        }
+        if status != 0 && failed == 0 {
+            println!("test {} ... {}\n  exit code {}", label, paint_on(Stream::Out, "FAILED", "31"), status);
+            failed = 1;
+        }
+        if failed == 0 && self.cache {
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let _ = std::fs::write(&cache_file, format!("{}\n{}", key, stdout));
+        } else {
+            let _ = std::fs::remove_file(&cache_file);
+        }
+        Ok((passed, failed))
+    }
+}
+
+/// Echo a runner's report (without its summary line), colored; count results.
+fn print_test_report(report: &str, cached: bool) -> (usize, usize) {
+    let (mut passed, mut failed) = (0, 0);
+    for line in report.lines() {
+        if line.starts_with("test result:") || (line.is_empty() && !failed > 0) {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("test ").and_then(|rest| rest.strip_suffix(" ... ok")) {
+            passed += 1;
+            let note = if cached { " (cached)" } else { "" };
+            println!("test {} ... {}{}", name, paint_on(Stream::Out, "ok", "32"), note);
+        } else if line.starts_with("test ") && line.contains(" ... FAILED") {
+            failed += 1;
+            println!("{}", line.replace("FAILED", &paint_on(Stream::Out, "FAILED", "31")));
+        } else {
+            println!("{}", line);
+        }
+    }
+    (passed, failed)
+}
+
 fn cmd_test(raw: &[String]) -> CliResult<i32> {
-    let args = parse_args("test", raw, &[Opt("timeout", &["--timeout"], true), CC, PATH, CFLAG], 1, false)?;
+    let args = parse_args(
+        "test",
+        raw,
+        &[Opt("timeout", &["--timeout"], true), Opt("no-cache", &["--no-cache"], false), CC, PATH, CFLAG],
+        1,
+        false,
+    )?;
     let extra = Extra::from(&args);
     let timeout: u64 = match args.value("timeout") {
         Some(text) => text.parse().map_err(|_| CliError(format!("esh test: --timeout expects whole seconds, found {:?}", text)))?,
         None => 30,
     };
     let project = require_project()?;
+    let filter = args.first().map(String::from);
     let mut tests: Vec<PathBuf> = std::fs::read_dir(project.root.join("tests"))
         .map(|entries| entries.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "esh")).collect())
         .unwrap_or_default();
     tests.sort();
-    if let Some(filter) = args.first() {
-        tests.retain(|t| t.file_stem().is_some_and(|s| s.to_string_lossy().contains(filter)));
-    }
-    if tests.is_empty() {
-        warning("no tests found in tests/*.esh");
-        return Ok(0);
-    }
     let roots = extra.roots(project.paths()?);
     let links_base = project.links.clone();
     let cflags: Vec<String> = project.cflags.iter().chain(&extra.cflags).cloned().collect();
+    let run = TestRun {
+        target: project.target(),
+        roots: roots.clone(),
+        links: &links_base,
+        cflags: &cflags,
+        cc: extra.cc.as_deref(),
+        timeout,
+        filter: filter.clone(),
+        cache: !args.flag("no-cache"),
+    };
     let (mut passed, mut failed) = (0, 0);
+    let mut found = false;
+
+    // Test blocks in the project's own sources.
+    let sources = project.sources();
+    if !project.freestanding && !sources.is_empty() {
+        let mut files = sources.clone();
+        if let Some(entry) = &project.entry {
+            files.retain(|f| f != entry);
+            files.insert(0, entry.clone());
+        }
+        if let Some((code, links)) = compile_tests(&files, &[project.root.join("src")], &run.roots)? {
+            found = true;
+            let (p, f) = run.run_blocks("src", &code, links)?;
+            passed += p;
+            failed += f;
+        }
+    }
+
     for test in &tests {
         let stem = test.file_stem().unwrap().to_string_lossy().into_owned();
+        // A file with test blocks is a test runner; filtering is by test name.
+        let blocks = match compile_tests(std::slice::from_ref(test), std::slice::from_ref(test), &run.roots) {
+            Ok(blocks) => blocks,
+            Err(problem) => {
+                failed += 1;
+                println!("test {} ... {}\n  {}", stem, paint_on(Stream::Out, "FAILED", "31"), problem.0);
+                continue;
+            }
+        };
+        if let Some((code, links)) = blocks {
+            found = true;
+            let (p, f) = run.run_blocks(&format!("tests_{}", stem), &code, links)?;
+            passed += p;
+            failed += f;
+            continue;
+        }
+        if filter.as_ref().is_some_and(|filter| !stem.contains(filter.as_str())) {
+            continue;
+        }
+        found = true;
         let output = project.target().join("tests").join(format!("{}{}", stem, EXE));
         let outcome: CliResult<Result<(), String>> = (|| {
             let (code, links) = compile_esh(test, false, &roots, false)?;
             let links = unique(links.into_iter().chain(links_base.iter().cloned()));
             compile_c(&code, &output, &CBuild { release: false, freestanding: false, links: &links, cflags: &cflags, cc: extra.cc.as_deref() })?;
-            let Some((status, stdout, stderr)) = run_captured(&output, Duration::from_secs(timeout))? else {
+            let Some((status, stdout, stderr)) = run_captured(&output, &[], Duration::from_secs(timeout))? else {
                 return Ok(Err(format!("timed out after {}s", timeout)));
             };
             if status != 0 {
@@ -708,6 +902,10 @@ fn cmd_test(raw: &[String]) -> CliResult<i32> {
                 println!("test {} ... {}\n  {}", stem, paint_on(Stream::Out, "FAILED", "31"), reason);
             }
         }
+    }
+    if !found {
+        warning("no tests found: add test blocks to src/ or tests/*.esh");
+        return Ok(0);
     }
     let verdict = if failed == 0 { paint_on(Stream::Out, "ok", "32") } else { paint_on(Stream::Out, "FAILED", "31") };
     println!("\ntest result: {}. {} passed; {} failed", verdict, passed, failed);
@@ -1105,4 +1303,78 @@ pub fn main(argv: Vec<String>) -> i32 {
             1
         }
     }
+}
+
+/// The `.esh` files directly in `dir`, as one fingerprint (a new or removed
+/// file in a package folder changes what a program sees).
+fn listing_hash(dir: &Path) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".esh"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    crate::sha1::hex(names.join("\n").as_bytes())
+}
+
+fn file_hash(path: &Path) -> Option<String> {
+    std::fs::read(path).ok().map(|bytes| crate::sha1::hex(&bytes))
+}
+
+/// Whether the last successful `esh check` read exactly the same files.
+fn check_cache_fresh(cache_file: &Path, header: &str) -> bool {
+    let Ok(saved) = std::fs::read_to_string(cache_file) else { return false };
+    let mut lines = saved.lines();
+    if lines.next() != Some(header) {
+        return false;
+    }
+    for line in lines {
+        let mut parts = line.splitn(3, '\t');
+        let (kind, path, hash) = (parts.next(), parts.next(), parts.next());
+        let (Some(kind), Some(path), Some(hash)) = (kind, path, hash) else { return false };
+        let current = match kind {
+            "F" => file_hash(Path::new(path)),
+            "D" => Some(listing_hash(Path::new(path))),
+            _ => None,
+        };
+        if current.as_deref() != Some(hash) {
+            return false;
+        }
+    }
+    true
+}
+
+fn save_check_cache(cache_file: &Path, header: &str, files: &[PathBuf]) {
+    let mut lines = vec![header.to_string()];
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for file in files {
+        if let Some(hash) = file_hash(file) {
+            lines.push(format!("F\t{}\t{}", file.display(), hash));
+        }
+        if let Some(dir) = file.parent() {
+            if !dirs.iter().any(|d| d == dir) {
+                dirs.push(dir.to_path_buf());
+            }
+        }
+    }
+    for dir in dirs {
+        lines.push(format!("D\t{}\t{}", dir.display(), listing_hash(&dir)));
+    }
+    if let Some(parent) = cache_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(cache_file, lines.join("\n") + "\n");
+}
+
+/// Size and modification time of the running `esh`, so a rebuilt compiler
+/// never reuses results from an older one.
+fn compiler_fingerprint() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| format!("{}:{:?}", m.len(), m.modified().ok()))
+        .unwrap_or_default()
 }

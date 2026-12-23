@@ -105,6 +105,8 @@ pub enum Stmt {
     If { token: Token, condition: Expr, yes: Vec<Stmt>, no: Vec<Stmt> },
     Match { token: Token, value: Expr, arms: Vec<MatchArm> },
     Assign { token: Token, target: Expr, value: Expr },
+    /// `assert condition` or `assert condition, message`; `text` is the condition's source.
+    Assert { token: Token, condition: Expr, message: Option<Expr>, text: String },
     Expr { token: Token, value: Expr },
 }
 
@@ -114,9 +116,19 @@ impl Stmt {
             Stmt::Let { token, .. } | Stmt::Return { token, .. } | Stmt::Unsafe { token, .. } => token,
             Stmt::While { token, .. } | Stmt::For { token, .. } | Stmt::If { token, .. } => token,
             Stmt::Match { token, .. } | Stmt::Assign { token, .. } | Stmt::Expr { token, .. } => token,
+            Stmt::Assert { token, .. } => token,
             Stmt::Break(token) | Stmt::Continue(token) => token,
         }
     }
+}
+
+/// A `test "name" { ... }` block (`cases N` makes it a property test). The body
+/// is a function with no parameters whose name no program can write.
+#[derive(Debug)]
+pub struct TestDecl {
+    pub name: String,
+    pub cases: i64,
+    pub func: Rc<FuncDecl>,
 }
 
 pub type TypeParams = Vec<(Token, Option<Token>)>;
@@ -177,6 +189,8 @@ pub struct Module {
     pub functions: Vec<Rc<FuncDecl>>,
     pub consts: Vec<Rc<Const>>,
     pub links: Vec<String>,
+    /// `test "name" { ... }` blocks, compiled only by `esh test`.
+    pub tests: Vec<Rc<TestDecl>>,
     /// Simple name -> qualified candidates visible in this module.
     pub vis_types: RefCell<HashMap<String, Vec<String>>>,
     pub vis_values: RefCell<HashMap<String, Vec<String>>>,

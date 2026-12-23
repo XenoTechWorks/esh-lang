@@ -3,6 +3,13 @@
 ## Unreleased
 
 **Toolchain**
+- `test "name" { ... }` blocks next to the code, `assert` with both sides of
+  a failed comparison, and property tests (`cases N` with `std.testing` inputs)
+  that shrink a failure to the smallest input; a failing check in one test no
+  longer stops the others
+- Nothing is redone when nothing changed: `esh check` answers from a cache of
+  the files it read, builds skip the C compiler for unchanged C, and `esh test`
+  reuses the report of unchanged passing tests (`--no-cache` to rerun)
 - The compiler and the `esh` command are now written in Rust (standard
   library only) instead of Python, and ship as a single `esh` binary that the
   launcher builds with cargo on first use and after `esh update`. Checking and

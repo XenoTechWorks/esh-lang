@@ -269,6 +269,10 @@ impl Compiler {
                     returns = match_returns;
                     diverges = self.moves.diverged;
                 }
+                Stmt::Assert { token, condition, message, text } => {
+                    let line = self.assert_stmt(token, condition, message.as_ref(), text)?;
+                    lines.push(line);
+                }
                 Stmt::Expr { token, value: expr } => {
                     if let Expr::Call { token: call_token, args, .. } = expr {
                         if call_token.text == "print" {
@@ -783,6 +787,9 @@ impl Compiler {
                     functions.push(info);
                 }
             }
+            if self.test_paths.is_some() {
+                self.register_tests(module, &mut functions);
+            }
             for library in &module.links {
                 if !self.links.contains(library) {
                     self.links.push(library.clone());
@@ -879,6 +886,7 @@ impl Compiler {
             i.params = params;
             i.result = result;
         }
+        self.name_tests();
         for info in &consts {
             let (node, module) = {
                 let i = info.borrow();
@@ -903,7 +911,7 @@ impl Compiler {
         }
 
         let main_name = qualify(&self.root.package, "main");
-        if !self.freestanding && !self.library {
+        if !self.freestanding && !self.library && self.test_paths.is_none() {
             match self.values.get(&main_name) {
                 Some(ValueEntry::Func(info)) => {
                     let i = info.borrow();
@@ -1085,7 +1093,9 @@ impl Compiler {
         parts.extend(thunks);
         parts.extend(definitions);
         let mut program = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n");
-        if !self.freestanding && !self.library {
+        if self.test_paths.is_some() {
+            program.push_str(&format!("\n{}", self.test_runner()));
+        } else if !self.freestanding && !self.library {
             let main_cname = match self.values.get(&main_name) {
                 Some(ValueEntry::Func(info)) => info.borrow().cname.clone(),
                 _ => unreachable!(),

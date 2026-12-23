@@ -37,7 +37,7 @@ confirm everything is in place.
 | `esh check [files...]` | Type-check the project (or files) without building |
 | `esh build [--release] [folder\|file.esh]` | Build a project folder or file into `target/debug` or `target/release` |
 | `esh run [--release] [folder\|file.esh] [-- args]` | Build and run a project folder or file |
-| `esh test [filter]` | Build and run `tests/*.esh`; compare stdout with `tests/<name>.out` |
+| `esh test [filter] [--no-cache]` | Run `test` blocks from `src/` and `tests/*.esh`, and run `tests/*.esh` programs (stdout compared with `tests/<name>.out`); the filter matches test names and file names |
 | `esh add <name> <source>` | Add a dependency (`../path`, `github:owner/repo@v1.0`) |
 | `esh fetch [--update]` | Download git dependencies; `--update` moves them to the newest matching commit |
 | `esh clean` | Remove `target/` |
@@ -49,6 +49,14 @@ confirm everything is in place.
 
 Commands work from any directory inside a project; `esh` searches upward for
 `esh.toml`. Single files work without a project: `esh run script.esh`.
+
+**Nothing is redone when nothing changed.** `esh check` remembers the files it
+read (and the package folders they came from) and answers at once while they
+are unchanged. `esh build`, `esh run`, and `esh test` skip the C compiler when
+the generated C, the compiler, and the flags are the same as last time.
+`esh test` repeats the report of a test program whose C code is unchanged since
+it last passed, marked `(cached)`; pass `--no-cache` when tests read files or
+the environment. `esh clean` removes all of it.
 
 Build a whole project using its `esh.toml`, entry point, imports, and dependencies:
 

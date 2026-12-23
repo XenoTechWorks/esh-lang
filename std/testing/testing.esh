@@ -1,0 +1,104 @@
+package std.testing
+
+import std.text.*
+
+# Inputs for property tests. A test with `cases N` runs N times; each call
+# below makes a choice that the test runner records. When a case fails, the
+# runner shrinks the choices (fewer and smaller) to the smallest input that
+# still fails, then replays that case so its output is shown.
+#
+#     test "sorting keeps every element" cases 200 {
+#         let values = any_ints(20, -100, 100)
+#         let sorted = sorted_copy(&values)
+#         assert sorted.len() == values.len()
+#     }
+#
+# Shrinking moves choices toward the low end: any_int(lo, hi) shrinks toward
+# lo, lists toward empty, text toward "". Outside `esh test` the choices are
+# simply pseudo-random.
+
+extern "esh_rt_any" func rt_any(bound: u64) -> u64
+
+# A choice in 0..bound-1 (0 when bound is 0).
+func any_below(bound: u64) -> u64 {
+    unsafe { return rt_any(bound) }
+}
+
+# A whole number from lo to hi, both included.
+func any_int(lo: i64, hi: i64) -> i64 {
+    if hi < lo { panic("any_int: hi is below lo") }
+    let span = hi.as_u64().wrapping_sub(lo.as_u64())
+    if span == 18446744073709551615 {
+        return any_below(span).as_i64().wrapping_add(lo)
+    }
+    return lo.wrapping_add(any_below(span + 1).as_i64())
+}
+
+# A whole number near zero: small sizes first, then larger ones; shrinks to 0.
+func any_small(limit: i64) -> i64 {
+    return any_int(0, limit)
+}
+
+# A number that is often 0, 1, -1, or an extreme, and shrinks toward 0.
+func any_i64() -> i64 {
+    let kind = any_below(8)
+    if kind == 0 { return 0 }
+    if kind == 1 { return 1 }
+    if kind == 2 { return -1 }
+    if kind == 3 { return 9223372036854775807 }
+    if kind == 4 { return -9223372036854775807 - 1 }
+    let magnitude = any_int(0, 1000000)
+    if any_bool() { return -magnitude }
+    return magnitude
+}
+
+func any_bool() -> bool {
+    return any_below(2) == 1
+}
+
+# A byte value, 0 to 255.
+func any_byte() -> i64 {
+    return any_int(0, 255)
+}
+
+# A position in a collection of `length` items (0 to length - 1).
+func any_index(length: i64) -> i64 {
+    if length <= 0 { panic("any_index: the collection is empty") }
+    return any_int(0, length - 1)
+}
+
+# A float from lo to hi, in a thousand steps.
+func any_f64(lo: f64, hi: f64) -> f64 {
+    let step = any_int(0, 1000)
+    return lo + (hi - lo) * step.to_f64() / 1000.0
+}
+
+# Up to max_length numbers, each from lo to hi.
+func any_ints(max_length: i64, lo: i64, hi: i64) -> List<i64> {
+    let mut values = List<i64>()
+    let length = any_int(0, max_length)
+    for i in 0..length { values.add(any_int(lo, hi)) }
+    return values
+}
+
+# Up to max_length printable ASCII characters (space to ~).
+func any_text(max_length: i64) -> String {
+    let mut text = String.new()
+    let length = any_int(0, max_length)
+    for i in 0..length { text.push_byte(any_int(32, 126)) }
+    return text
+}
+
+# Up to max_length characters taken from `alphabet`.
+func any_text_from(alphabet: str, max_length: i64) -> String {
+    if alphabet.len() == 0 { panic("any_text_from: the alphabet is empty") }
+    let mut text = String.new()
+    let length = any_int(0, max_length)
+    for i in 0..length { text.push_byte(alphabet.byte_at(any_index(alphabet.len()))) }
+    return text
+}
+
+# One of `count` choices, for picking a branch: 0 to count - 1.
+func any_choice(count: i64) -> i64 {
+    return any_index(count)
+}

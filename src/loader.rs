@@ -82,6 +82,23 @@ impl Loader {
         Ok(module)
     }
 
+    /// Load another file of the same program (after `load_root`), with its
+    /// package and imports. Files already loaded are skipped.
+    pub fn load_also(&mut self, path: &Path) -> Result<(), EshError> {
+        let path = resolve(path);
+        if self.files.contains_key(&path) {
+            return Ok(());
+        }
+        let module = self.parse_file(&path)?;
+        let package = module.package.clone();
+        let package_token = module.package_token.clone();
+        self.add(module, Some(path))?;
+        if let Some(token) = package_token {
+            self.load_package(&package, &token)?;
+        }
+        Ok(())
+    }
+
     pub fn load_source(&mut self, source: &str) -> Result<Rc<Module>, EshError> {
         let module = self.parse(source, None)?;
         self.add(module, None)

@@ -323,6 +323,9 @@ pub struct Compiler {
     pub decl_tokens: HashMap<String, Token>,
     /// Return type of the function being compiled (for `?`).
     pub current_result: String,
+    /// Test mode: the files whose `test` blocks are compiled (None otherwise).
+    pub test_paths: Option<HashSet<std::path::PathBuf>>,
+    pub tests: Vec<crate::testing::TestEntry>,
 }
 
 pub fn split_generic(typ: &str) -> Option<(String, Vec<String>)> {
@@ -449,6 +452,8 @@ impl Compiler {
             view_types: HashMap::new(),
             decl_tokens: HashMap::new(),
             current_result: "void".into(),
+            test_paths: None,
+            tests: Vec::new(),
         }
     }
 

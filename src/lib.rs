@@ -16,6 +16,7 @@ pub mod parser;
 pub mod runtime;
 pub mod sha1;
 pub mod sums;
+pub mod testing;
 pub mod toml;
 pub mod views;
 
@@ -56,11 +57,57 @@ pub fn compile_source(source: &str, freestanding: bool, roots: &[PathBuf]) -> Re
 
 /// Compile a root file plus its imports; returns (C code, libraries to link).
 pub fn build_program(path: &Path, freestanding: bool, roots: &[PathBuf], library: bool) -> Result<(String, Vec<String>), EshError> {
+    build_program_files(path, freestanding, roots, library).map(|(code, links, _)| (code, links))
+}
+
+/// Like `build_program`, also returning every source file that was read.
+pub fn build_program_files(
+    path: &Path,
+    freestanding: bool,
+    roots: &[PathBuf],
+    library: bool,
+) -> Result<(String, Vec<String>, Vec<PathBuf>), EshError> {
     let mut loader = Loader::new(roots, toolchain_root());
     let root = loader.load_root(path)?;
+    let files: Vec<PathBuf> = loader.modules.iter().filter_map(|m| m.path.clone()).collect();
     let mut compiler = Compiler::new(loader.modules.clone(), root, freestanding, library);
     let code = compiler.compile()?;
-    Ok((code, compiler.links.clone()))
+    Ok((code, compiler.links.clone(), files))
+}
+
+/// Compile the `test` blocks of `files` (the first is the root) into a test
+/// runner program. Tests come from files under `own` (and `files` themselves).
+/// None if there are no tests.
+pub fn build_tests(files: &[PathBuf], own: &[PathBuf], roots: &[PathBuf]) -> Result<Option<(String, Vec<String>)>, EshError> {
+    let mut loader = Loader::new(roots, toolchain_root());
+    let root = loader.load_root(&files[0])?;
+    for file in &files[1..] {
+        loader.load_also(file)?;
+    }
+    let own: Vec<PathBuf> = own.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
+    let wanted: Vec<PathBuf> = files.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
+    let paths: std::collections::HashSet<PathBuf> = loader
+        .modules
+        .iter()
+        .filter_map(|m| m.path.clone())
+        .filter(|p| wanted.contains(p) || own.iter().any(|dir| p.starts_with(dir)))
+        .collect();
+    if !testing::has_tests(&loader.modules, &paths) {
+        return Ok(None);
+    }
+    let mut compiler = Compiler::new(loader.modules.clone(), root, false, false);
+    compiler.test_paths = Some(paths);
+    let code = compiler.compile()?;
+    Ok(Some((code, compiler.links.clone())))
+}
+
+/// Compile a source string in test mode (used by the compiler's own tests).
+pub fn compile_tests_source(source: &str, roots: &[PathBuf]) -> Result<String, EshError> {
+    let mut loader = Loader::new(roots, toolchain_root());
+    let root = loader.load_source(source)?;
+    let mut compiler = Compiler::new(loader.modules.clone(), root, false, false);
+    compiler.test_paths = Some(Default::default());
+    Ok(compiler.compile()?)
 }
 
 /// Run `work` on a thread with a large stack: the compiler recurses over

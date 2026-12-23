@@ -225,6 +225,11 @@ impl Parser {
             if token.kind == "package" || token.kind == "import" {
                 return fail(&token, format!("{} must appear at the top of the file", token.text));
             }
+            if token.kind == "name" && token.text == "test" && self.peek_kind(1) == "string" {
+                let test = self.test_decl()?;
+                module.tests.push(Rc::new(test));
+                continue;
+            }
             if self.accept("const").is_some() {
                 let name = self.expect("name")?;
                 self.expect(":")?;
@@ -397,6 +402,55 @@ impl Parser {
         Ok(StructDecl { name, fields, methods, implements, packed, type_params })
     }
 
+    /// `test "name" { ... }` or `test "name" cases 200 { ... }`.
+    fn test_decl(&mut self) -> CResult<TestDecl> {
+        let token = self.take();
+        let name_token = self.expect("string")?;
+        let name = literal_text(&name_token).unwrap_or_default();
+        let mut cases = 0;
+        if self.current().kind == "name" && self.current().text == "cases" {
+            self.take();
+            let count = self.expect("int")?;
+            cases = parse_int(&count)? as i64;
+            if cases < 1 {
+                return fail(&count, "a property test needs at least 1 case");
+            }
+        }
+        let body = self.block()?;
+        self.newlines();
+        // The function name cannot be written in ESH, so it never clashes.
+        let func_name = Token::new(
+            "name",
+            &format!("#test:{}:{}", token.line, token.column),
+            token.line,
+            token.column,
+            token.source.clone(),
+        );
+        let func = Rc::new(FuncDecl {
+            name: func_name, params: Vec::new(), result: "void".into(), body: Some(body), export: false,
+            extern_symbol: None, is_static: false, is_mut: false, private: true, type_params: Vec::new(),
+        });
+        Ok(TestDecl { name, cases, func })
+    }
+
+    /// The source of tokens `start..end`, spaced the way people write it.
+    fn source_text(&self, start: usize, end: usize) -> String {
+        let mut text = String::new();
+        let mut previous = "";
+        for token in &self.tokens[start..end] {
+            let kind = token.kind.as_str();
+            let tight = matches!(kind, "." | "," | ")" | "]" | "?") || (kind == "(" && previous == "name")
+                || (kind == "[" && matches!(previous, "name" | ")" | "]"))
+                || matches!(previous, "." | "(" | "[" | "!" | "&");
+            if !text.is_empty() && !tight {
+                text.push(' ');
+            }
+            text.push_str(&token.text);
+            previous = kind;
+        }
+        text
+    }
+
     /// `let Some(x) = value` after `if` or `while`: (pattern, binding, value).
     fn let_pattern(&mut self) -> CResult<(Token, Token, Expr)> {
         self.expect("let")?;
@@ -441,6 +495,15 @@ impl Parser {
 
     fn statement(&mut self) -> CResult<Stmt> {
         let token = self.current().clone();
+        if token.kind == "name" && token.text == "assert" && !matches!(self.peek_kind(1), "=" | "." | "newline" | ";" | "}") {
+            self.take();
+            let start = self.pos;
+            let condition = self.expression(0)?;
+            let text = self.source_text(start, self.pos);
+            let message = if self.accept(",").is_some() { Some(self.expression(0)?) } else { None };
+            self.end()?;
+            return Ok(Stmt::Assert { token, condition, message, text });
+        }
         if self.accept("let").is_some() {
             let mutable = self.accept("mut").is_some();
             let name = self.expect("name")?;
