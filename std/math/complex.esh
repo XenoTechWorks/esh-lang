@@ -1,0 +1,267 @@
+package std.math
+
+import std.text.*
+
+# Complex numbers and the fast Fourier transform.
+#
+#     let z = Complex.of(3.0, 4.0)
+#     print(z.abs())                                 # 5
+#     let spectrum = fft(&signal)                    # List<Complex>, any length
+#     let product = convolve(&a, &b)                 # polynomial multiplication
+#
+# fft works for every length: powers of two use radix-2, others use
+# Bluestein's algorithm (a power-of-two convolution in disguise).
+
+struct Complex {
+    re: f64
+    im: f64
+
+    static func of(re: f64, im: f64) -> Complex { return Complex(re: re, im: im) }
+    static func real(re: f64) -> Complex { return Complex(re: re, im: 0.0) }
+    static func zero() -> Complex { return Complex(re: 0.0, im: 0.0) }
+    static func i() -> Complex { return Complex(re: 0.0, im: 1.0) }
+
+    # r·e^(iθ).
+    static func polar(radius: f64, angle: f64) -> Complex {
+        return Complex(re: radius * cos(angle), im: radius * sin(angle))
+    }
+
+    func add(other: Complex) -> Complex { return Complex(re: self.re + other.re, im: self.im + other.im) }
+    func sub(other: Complex) -> Complex { return Complex(re: self.re - other.re, im: self.im - other.im) }
+
+    func mul(other: Complex) -> Complex {
+        return Complex(re: self.re * other.re - self.im * other.im, im: self.re * other.im + self.im * other.re)
+    }
+
+    # Division scaled to avoid overflow (Smith's method).
+    func div(other: Complex) -> Complex {
+        if other.re.abs() >= other.im.abs() {
+            let ratio = other.im / other.re
+            let denominator = other.re + other.im * ratio
+            return Complex(re: (self.re + self.im * ratio) / denominator, im: (self.im - self.re * ratio) / denominator)
+        }
+        let ratio = other.re / other.im
+        let denominator = other.re * ratio + other.im
+        return Complex(re: (self.re * ratio + self.im) / denominator, im: (self.im * ratio - self.re) / denominator)
+    }
+
+    func scale(factor: f64) -> Complex { return Complex(re: self.re * factor, im: self.im * factor) }
+    func neg() -> Complex { return Complex(re: -self.re, im: -self.im) }
+    func conj() -> Complex { return Complex(re: self.re, im: -self.im) }
+    func abs() -> f64 { return hypot(self.re, self.im) }
+    func norm() -> f64 { return self.re * self.re + self.im * self.im }
+    func arg() -> f64 { return atan2(self.im, self.re) }
+
+    func exp() -> Complex { return Complex.polar(exp(self.re), self.im) }
+
+    # Principal logarithm.
+    func ln() -> Complex { return Complex(re: log(self.abs()), im: self.arg()) }
+
+    # Principal square root.
+    func sqrt() -> Complex {
+        if self.re == 0.0 && self.im == 0.0 { return Complex.zero() }
+        let t = sqrt((self.re.abs() + self.abs()) / 2.0)
+        if self.re >= 0.0 { return Complex(re: t, im: self.im / (2.0 * t)) }
+        let mut im = t
+        if self.im < 0.0 { im = -t }
+        return Complex(re: self.im.abs() / (2.0 * t), im: im)
+    }
+
+    # Principal power: e^(w·ln z); 0^w is 0 (1 when w is 0).
+    func pow(power: Complex) -> Complex {
+        if self.re == 0.0 && self.im == 0.0 {
+            if power.re == 0.0 && power.im == 0.0 { return Complex.real(1.0) }
+            return Complex.zero()
+        }
+        return power.mul(self.ln()).exp()
+    }
+
+    func powi(exponent: i64) -> Complex {
+        let mut result = Complex.real(1.0)
+        let mut base = self
+        let mut n = exponent.abs()
+        while n > 0 {
+            if n % 2 == 1 { result = result.mul(base) }
+            base = base.mul(base)
+            n = n / 2
+        }
+        if exponent < 0 { return Complex.real(1.0).div(result) }
+        return result
+    }
+
+    func approx_equals(other: Complex, tolerance: f64) -> bool {
+        return self.sub(other).abs() <= tolerance
+    }
+
+    # "3+4i", "-2.5i", "1-1i"; up to `places` decimals, trailing zeros dropped.
+    func to_text(places: i64) -> String {
+        let mut out = String.new()
+        let re = trimmed_number(self.re, places)
+        let im = trimmed_number(self.im, places)
+        if im.equals_str("0") || im.equals_str("-0") {
+            out.push(re.as_str())
+            return out
+        }
+        if !re.equals_str("0") && !re.equals_str("-0") {
+            out.push(re.as_str())
+            if self.im >= 0.0 { out.push("+") }
+        }
+        out.push(im.as_str())
+        out.push("i")
+        return out
+    }
+}
+
+func trimmed_number(value: f64, places: i64) -> String {
+    let mut text = String.new()
+    text.push_f64(value, places)
+    if find(text.as_str(), ".") < 0 { return text }
+    let mut end = text.len()
+    while end > 0 && text.byte_at(end - 1) == 48 { end = end - 1 }
+    if end > 0 && text.byte_at(end - 1) == 46 { end = end - 1 }
+    let mut out = String.from(text.as_str().slice(0, end))
+    if out.equals_str("-0") { out = String.from("0") }
+    return out
+}
+
+# The discrete Fourier transform: X[k] = Σ x[n]·e^(-2πikn/N).
+func fft(values: &List<Complex>) -> List<Complex> { return transform(values, false) }
+
+# The inverse transform, scaled by 1/N so ifft(fft(x)) == x.
+func ifft(values: &List<Complex>) -> List<Complex> {
+    let raw = transform(values, true)
+    let mut out = List<Complex>()
+    let n = values.len()
+    for k in 0..n { out.add(raw.get(k).scale(1.0 / n.to_f64())) }
+    return out
+}
+
+# The transform of a real signal.
+func fft_real(values: &List<f64>) -> List<Complex> {
+    let mut input = List<Complex>()
+    for value in values { input.add(Complex.real(value)) }
+    return transform(&input, false)
+}
+
+# Unscaled forward or inverse transform of any length.
+func transform(values: &List<Complex>, inverse: bool) -> List<Complex> {
+    let n = values.len()
+    if n <= 1 { return values.copy() }
+    if n & (n - 1) == 0 { return radix2(values, inverse) }
+    return bluestein(values, inverse)
+}
+
+func radix2(values: &List<Complex>, inverse: bool) -> List<Complex> {
+    let n = values.len()
+    let mut out = values.copy()
+    # Bit-reversed order.
+    let mut j = 0
+    for i in 1..n {
+        let mut bit = n >> 1
+        while j & bit != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j ^ bit
+        if i < j {
+            let hold = out.get(i)
+            out.set(i, out.get(j))
+            out.set(j, hold)
+        }
+    }
+    let mut length = 2
+    while length <= n {
+        let mut angle = -TAU / length.to_f64()
+        if inverse { angle = -angle }
+        let half = length / 2
+        let mut start = 0
+        while start < n {
+            for k in 0..half {
+                # Each twiddle computed directly, which keeps errors small for big n.
+                let w = Complex.polar(1.0, angle * k.to_f64())
+                let even = out.get(start + k)
+                let odd = out.get(start + k + half).mul(w)
+                out.set(start + k, even.add(odd))
+                out.set(start + k + half, even.sub(odd))
+            }
+            start = start + length
+        }
+        length = length * 2
+    }
+    return out
+}
+
+func bluestein(values: &List<Complex>, inverse: bool) -> List<Complex> {
+    let n = values.len()
+    let mut size = 1
+    while size < 2 * n - 1 { size = size * 2 }
+    let mut sign = -1.0
+    if inverse { sign = 1.0 }
+    # Chirp w[k] = e^(sign·πik²/n), with k² reduced mod 2n to keep angles exact.
+    let mut chirp = List<Complex>()
+    for k in 0..n {
+        let square = (k * k) % (2 * n)
+        chirp.add(Complex.polar(1.0, sign * PI * square.to_f64() / n.to_f64()))
+    }
+    let mut a = List<Complex>()
+    let mut b = List<Complex>()
+    for k in 0..size {
+        a.add(Complex.zero())
+        b.add(Complex.zero())
+    }
+    for k in 0..n {
+        a.set(k, values.get(k).mul(chirp.get(k)))
+        b.set(k, chirp.get(k).conj())
+        if k > 0 { b.set(size - k, chirp.get(k).conj()) }
+    }
+    let fa = radix2(&a, false)
+    let fb = radix2(&b, false)
+    let mut product = List<Complex>()
+    for k in 0..size { product.add(fa.get(k).mul(fb.get(k))) }
+    let back = radix2(&product, true)
+    let mut out = List<Complex>()
+    for k in 0..n { out.add(back.get(k).scale(1.0 / size.to_f64()).mul(chirp.get(k))) }
+    return out
+}
+
+# Linear convolution of two real sequences (length a + b - 1), via FFT.
+func convolve(a: &List<f64>, b: &List<f64>) -> List<f64> {
+    let mut out = List<f64>()
+    if a.len() == 0 || b.len() == 0 { return out }
+    let length = a.len() + b.len() - 1
+    let mut size = 1
+    while size < length { size = size * 2 }
+    let mut fa = List<Complex>()
+    let mut fb = List<Complex>()
+    for k in 0..size {
+        if k < a.len() { fa.add(Complex.real(a.get(k))) } else { fa.add(Complex.zero()) }
+        if k < b.len() { fb.add(Complex.real(b.get(k))) } else { fb.add(Complex.zero()) }
+    }
+    let ta = radix2(&fa, false)
+    let tb = radix2(&fb, false)
+    let mut product = List<Complex>()
+    for k in 0..size { product.add(ta.get(k).mul(tb.get(k))) }
+    let back = radix2(&product, true)
+    for k in 0..length { out.add(back.get(k).re / size.to_f64()) }
+    return out
+}
+
+# Exact convolution of integer sequences (polynomial or big-number
+# multiplication); exact while every result stays below about 2^50.
+func convolve_i64(a: &List<i64>, b: &List<i64>) -> List<i64> {
+    let mut fa = List<f64>()
+    for value in a { fa.add(value.to_f64()) }
+    let mut fb = List<f64>()
+    for value in b { fb.add(value.to_f64()) }
+    let mut out = List<i64>()
+    for value in convolve(&fa, &fb) { out.add(round(value).to_i64()) }
+    return out
+}
+
+# Magnitudes of a real signal's spectrum, bins 0..n/2 inclusive.
+func power_spectrum(values: &List<f64>) -> List<f64> {
+    let spectrum = fft_real(values)
+    let mut out = List<f64>()
+    for k in 0..values.len() / 2 + 1 { out.add(spectrum.get(k).abs()) }
+    return out
+}

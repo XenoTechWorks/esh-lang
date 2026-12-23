@@ -71,7 +71,7 @@ The standard library is ordinary ESH source in `std/`:
 
 | Package | Contents | Builds |
 |---|---|---|
-| `std.math` | `PI`, `TAU`, `E`; `sqrt`, `pow`, `floor`, `ceil`, `round`, `trunc`, trigonometry and hyperbolics, `exp`, `log`, `log2`, `log10`, `hypot`, `cbrt`, `fmod`, `lerp`, `remap`, `smoothstep`, `approx_eq`, `is_nan`; integers: `gcd`, `lcm`, `isqrt`, `ipow`, `mod_pow`, `is_prime`, `factorial`, `binomial`, `div_floor`, `mod_floor`, `div_ceil`; lists: `mean`, `variance`, `std_dev`, `median`, `percentile` | hosted |
+| `std.math` | `PI`, `TAU`, `E`; `sqrt`, `pow`, `floor`, `ceil`, `round`, `trunc`, trigonometry and hyperbolics, `exp`, `log`, `log2`, `log10`, `hypot`, `cbrt`, `fmod`, `lerp`, `remap`, `smoothstep`, `approx_eq`, `is_nan`; integers: `gcd`, `lcm`, `isqrt`, `ipow`, `mod_pow`, `is_prime`, `factorial`, `binomial`, `div_floor`, `mod_floor`, `div_ceil`; lists: `mean`, `variance`, `std_dev`, `median`, `percentile`; `Complex` with `fft`, `ifft` (any length), `convolve`, `power_spectrum`; `Rational` exact fractions (`approximate`, `to_decimal`, `parse_rational`) | hosted |
 | `std.text` | `String` (owned, growable: push, number formatting, find, replace, trim, split, parse); views without copying: `split`, `split_n`, `words`, `lines`, `before`, `after`, `trim_view`, `without_prefix`; `join`, `wrap`, `format_thousands`, `format_bytes`, `equals_ignore_case`; `str` helpers: `find`, `replace`, `field`, `line`, `parse_i64_or`, `parse_f64_or`, UTF-8 `decode_char`/`char_count`; ASCII classification `is_digit`, `is_space`, ... | all (String needs heap hooks when freestanding) |
 | `std.mem` | `copy`, `fill`, `zero`, `equal` over `Ptr<u8>` | all |
 | `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
@@ -104,6 +104,7 @@ The standard library is ordinary ESH source in `std/`:
 | `std.cron` | `Cron.parse` (five fields, names, steps, `@daily` shortcuts), `matches`, `next_after`, `upcoming` | all |
 | `std.sketch` | `BloomFilter`, `HyperLogLog` (mergeable distinct counts), `CountMinSketch` | hosted |
 | `std.shell` | `split_words` (POSIX quoting rules), `quote`, `quote_all` | all |
+| `std.image` | `Image` and `Rgba`: drawing (lines, rectangles, circles, alpha blending), crop, resize, PNG read and write (every color type and bit depth), PPM, BMP | hosted |
 | `std.markdown` | `to_html`: CommonMark headings, lists, quotes, fences, emphasis, links, images; raw HTML is escaped | all |
 | `std.fuzzy` | `levenshtein`, `damerau_levenshtein`, `hamming`, `lcs_length`, `jaro_winkler`, `fuzzy_score`, `fuzzy_rank`, `closest`, `soundex` | all |
 | `std.stats` | `Summary` (one-pass, mergeable), `quantile`, `iqr`, `mode`, `correlation`, `rank_correlation`, `linear_fit`, `Histogram`, `z_scores`, `normal_cdf` | hosted |

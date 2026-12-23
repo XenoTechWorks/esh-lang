@@ -1,0 +1,280 @@
+package std.math
+
+import std.text.*
+
+# Exact fractions over i64, always in lowest terms with a positive
+# denominator. Arithmetic traps on overflow like all ESH integer math.
+#
+#     let third = Rational.of(1, 3)
+#     print(third.add(Rational.of(1, 6)).to_text().as_str())   # 1/2
+#     let pi = Rational.approximate(3.141592653589793, 1000)     # 355/113
+#     let half = parse_rational("0.5") ?? Rational.zero()         # 1/2
+
+struct Rational {
+    priv n: i64
+    priv d: i64
+
+    static func of(numerator: i64, denominator: i64) -> Rational {
+        if denominator == 0 { panic("a rational number cannot have denominator 0") }
+        let divisor = gcd(numerator, denominator)
+        let mut n = numerator / divisor
+        let mut d = denominator / divisor
+        if d < 0 {
+            n = -n
+            d = -d
+        }
+        return Rational(n: n, d: d)
+    }
+
+    static func whole(value: i64) -> Rational { return Rational(n: value, d: 1) }
+    static func zero() -> Rational { return Rational(n: 0, d: 1) }
+    static func one() -> Rational { return Rational(n: 1, d: 1) }
+
+    # The closest fraction to `value` with denominator at most `max_denominator`
+    # (best rational approximation, by continued fractions).
+    static func approximate(value: f64, max_denominator: i64) -> Rational {
+        if is_nan(value) || is_infinite(value) { panic("cannot approximate a non-finite number") }
+        let negative = value < 0.0
+        let mut x = value.abs()
+        # Convergents h/k.
+        let mut h0 = 0
+        let mut h1 = 1
+        let mut k0 = 1
+        let mut k1 = 0
+        let mut steps = 0
+        while steps < 64 {
+            let whole = floor(x)
+            if whole > 9.0e15 { break }
+            let a = whole.to_i64()
+            let k2 = a * k1 + k0
+            if k2 > max_denominator {
+                # Try the best semiconvergent before stopping.
+                let room = (max_denominator - k0) / k1.max(1)
+                if k1 > 0 && room > 0 {
+                    let candidate = Rational.of(room * h1 + h0, room * k1 + k0)
+                    let current = Rational.of(h1, k1)
+                    let target = value.abs()
+                    if (candidate.to_f64() - target).abs() < (current.to_f64() - target).abs() {
+                        if negative { return candidate.neg() }
+                        return candidate
+                    }
+                }
+                break
+            }
+            let h2 = a * h1 + h0
+            h0 = h1
+            h1 = h2
+            k0 = k1
+            k1 = k2
+            let fraction = x - whole
+            if fraction < 1.0e-12 { break }
+            x = 1.0 / fraction
+            steps = steps + 1
+        }
+        if k1 == 0 { return Rational.zero() }
+        let result = Rational.of(h1, k1)
+        if negative { return result.neg() }
+        return result
+    }
+
+    func numerator() -> i64 { return self.n }
+    func denominator() -> i64 { return self.d }
+    func is_integer() -> bool { return self.d == 1 }
+    func is_zero() -> bool { return self.n == 0 }
+    func sign() -> i64 {
+        if self.n > 0 { return 1 }
+        if self.n < 0 { return -1 }
+        return 0
+    }
+
+    func add(other: Rational) -> Rational {
+        # Reduce by the denominators' gcd first to keep numbers small.
+        let g = gcd(self.d, other.d)
+        let left = self.n * (other.d / g)
+        let right = other.n * (self.d / g)
+        return Rational.of(left + right, self.d / g * other.d)
+    }
+
+    func sub(other: Rational) -> Rational { return self.add(other.neg()) }
+
+    func mul(other: Rational) -> Rational {
+        let g1 = gcd(self.n, other.d).max(1)
+        let g2 = gcd(other.n, self.d).max(1)
+        return Rational.of((self.n / g1) * (other.n / g2), (self.d / g2) * (other.d / g1))
+    }
+
+    func div(other: Rational) -> Rational {
+        if other.n == 0 { panic("division by zero") }
+        return self.mul(other.recip())
+    }
+
+    func neg() -> Rational { return Rational(n: -self.n, d: self.d) }
+    func abs() -> Rational { return Rational(n: self.n.abs(), d: self.d) }
+
+    func recip() -> Rational {
+        if self.n == 0 { panic("division by zero") }
+        return Rational.of(self.d, self.n)
+    }
+
+    func powi(exponent: i64) -> Rational {
+        let mut result = Rational.one()
+        let mut base = self
+        let mut k = exponent.abs()
+        while k > 0 {
+            if k % 2 == 1 { result = result.mul(base) }
+            k = k / 2
+            if k > 0 { base = base.mul(base) }
+        }
+        if exponent < 0 { return result.recip() }
+        return result
+    }
+
+    # -1, 0 or 1, compared exactly (cross-multiplied in 128-bit-safe steps).
+    func compare(other: Rational) -> i64 {
+        let difference = self.sub(other)
+        return difference.sign()
+    }
+
+    func equals(other: Rational) -> bool { return self.n == other.n && self.d == other.d }
+    func less_than(other: Rational) -> bool { return self.compare(other) < 0 }
+
+    # Rounded toward negative infinity / positive infinity / nearest (halves away from zero).
+    func floor() -> i64 { return div_floor(self.n, self.d) }
+    func ceil() -> i64 { return div_ceil(self.n, self.d) }
+    func round() -> i64 {
+        let doubled = Rational.of(2 * self.n + self.sign() * self.d, 2 * self.d)
+        if self.n >= 0 { return doubled.floor() }
+        return doubled.ceil()
+    }
+
+    func to_f64() -> f64 { return self.n.to_f64() / self.d.to_f64() }
+
+    # "3/4", "-2", "0".
+    func to_text() -> String {
+        let mut out = String.new()
+        out.push_i64(self.n)
+        if self.d != 1 {
+            out.push("/")
+            out.push_i64(self.d)
+        }
+        return out
+    }
+
+    # Mixed number: "1 3/4", "-2 1/3", "5", "2/3".
+    func to_mixed() -> String {
+        let whole = self.n.abs() / self.d
+        let rest = self.n.abs() % self.d
+        let mut out = String.new()
+        if self.n < 0 { out.push("-") }
+        if whole > 0 || rest == 0 { out.push_i64(whole) }
+        if rest != 0 {
+            if whole > 0 { out.push(" ") }
+            out.push_i64(rest)
+            out.push("/")
+            out.push_i64(self.d)
+        }
+        return out
+    }
+
+    # Decimal expansion with a repeating part in parentheses: 1/3 → "0.(3)",
+    # 1/6 → "0.1(6)", 3/8 → "0.375". Stops after `max_digits` digits with "...".
+    func to_decimal(max_digits: i64) -> String {
+        let mut out = String.new()
+        if self.n < 0 { out.push("-") }
+        out.push_i64(self.n.abs() / self.d)
+        let mut remainder = self.n.abs() % self.d
+        if remainder == 0 { return out }
+        out.push(".")
+        let mut digits = String.new()
+        let mut seen = List<i64>()
+        while remainder != 0 && digits.len() < max_digits {
+            let mut repeat_at = -1
+            for i in 0..seen.len() {
+                if seen.get(i) == remainder { repeat_at = i }
+            }
+            if repeat_at >= 0 {
+                out.push(digits.as_str().slice(0, repeat_at))
+                out.push("(")
+                out.push(digits.as_str().slice(repeat_at, digits.len()))
+                out.push(")")
+                return out
+            }
+            seen.add(remainder)
+            remainder = remainder * 10
+            digits.push_i64(remainder / self.d)
+            remainder = remainder % self.d
+        }
+        out.push(digits.as_str())
+        if remainder != 0 { out.push("...") }
+        return out
+    }
+}
+
+# "3/4", "-7", "2.125", "1 1/2" (mixed), "-0.5".
+func parse_rational(text: str) -> Option<Rational> {
+    let trimmed = trim(text)
+    let source = trimmed.as_str()
+    if source.len() == 0 { return None }
+    let space = find(source, " ")
+    if space > 0 {
+        let whole = parse_rational(source.slice(0, space))?
+        let rest = trim(source.slice(space + 1, source.len()))
+        let part = parse_rational(rest.as_str())?
+        if !whole.is_integer() || part.is_integer() || part.sign() < 0 { return None }
+        if whole.sign() < 0 || source.starts_with("-") { return Some(whole.sub(part)) }
+        return Some(whole.add(part))
+    }
+    let slash = find(source, "/")
+    if slash >= 0 {
+        let top = parse_integer(source.slice(0, slash))?
+        let bottom = parse_integer(source.slice(slash + 1, source.len()))?
+        if bottom == 0 { return None }
+        return Some(Rational.of(top, bottom))
+    }
+    let dot = find(source, ".")
+    if dot >= 0 {
+        let mut negative = false
+        let mut start = 0
+        if source.starts_with("-") {
+            negative = true
+            start = 1
+        } else if source.starts_with("+") {
+            start = 1
+        }
+        let whole_text = source.slice(start, dot)
+        let fraction_text = source.slice(dot + 1, source.len())
+        if whole_text.len() + fraction_text.len() == 0 || fraction_text.len() > 18 { return None }
+        let mut whole = 0
+        if whole_text.len() > 0 { whole = parse_unsigned(whole_text)? }
+        let mut fraction = 0
+        if fraction_text.len() > 0 { fraction = parse_unsigned(fraction_text)? }
+        let scale = ipow(10, fraction_text.len())
+        let value = Rational.whole(whole).add(Rational.of(fraction, scale))
+        if negative { return Some(value.neg()) }
+        return Some(value)
+    }
+    return Some(Rational.whole(parse_integer(source)?))
+}
+
+func parse_integer(text: str) -> Option<i64> {
+    if text.starts_with("-") { return Some(-(parse_unsigned(text.slice(1, text.len()))?)) }
+    if text.starts_with("+") { return parse_unsigned(text.slice(1, text.len())) }
+    return parse_unsigned(text)
+}
+
+func parse_unsigned(text: str) -> Option<i64> {
+    if text.len() == 0 || text.len() > 18 { return None }
+    let mut value = 0
+    for byte in text {
+        if !is_digit(byte) { return None }
+        value = value * 10 + byte - 48
+    }
+    return Some(value)
+}
+
+# Sum of a list of fractions.
+func rational_sum(values: &List<Rational>) -> Rational {
+    let mut total = Rational.zero()
+    for value in values { total = total.add(value) }
+    return total
+}

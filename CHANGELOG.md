@@ -91,6 +91,11 @@
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
   base32, base32hex, base58 and Z85 in `std.encoding`
+- New package `std.image`: PNG encoder and decoder (all color types and bit
+  depths, CRC-checked), PPM and BMP, and simple drawing
+- `std.math`: `Complex`, `fft`/`ifft` for any length (radix-2 and Bluestein),
+  `convolve`, `power_spectrum`; `Rational` exact fractions with
+  `approximate`, `to_decimal` (repeating digits), `parse_rational`
 - New packages: `std.xml`, `std.cron`, `std.sketch` (Bloom filter, HyperLogLog,
   count-min), `std.shell` (word splitting and quoting)
 - `&value` now works for any copyable value, not only names and calls:

@@ -1,0 +1,134 @@
+import std.image.*
+import std.math.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func show_color(color: Rgba) {
+    let mut out = String.new()
+    out.push_i64(color.r)
+    out.push(",")
+    out.push_i64(color.g)
+    out.push(",")
+    out.push_i64(color.b)
+    out.push(",")
+    out.push_i64(color.a)
+    say(move out)
+}
+
+func main() {
+    # image
+    let mut picture = Image.new(16, 12, Rgba.of(255, 255, 255, 255))
+    picture.fill_rect(2, 2, 4, 3, Rgba.of(200, 30, 30, 255))
+    picture.line(0, 11, 15, 0, Rgba.of(0, 0, 0, 255))
+    picture.blend(10, 8, Rgba.of(0, 0, 255, 128))
+    picture.circle(11, 6, 3, Rgba.of(0, 160, 0, 255))
+    show_color(picture.get(3, 3))
+    show_color(picture.get(10, 8))
+    show_color(picture.get(14, 6))
+    show_color(picture.get(15, 0))
+    let png = picture.to_png()
+    print(png.get(1) == 80 && png.get(25) == 2)
+    match Image.from_png(&png) {
+        Some(back) => {
+            print(back.width())
+            print(back.height())
+            let original = picture.rgba()
+            let decoded = back.rgba()
+            let mut same = original.len() == decoded.len()
+            for i in 0..original.len() {
+                if original.get(i) != decoded.get(i) { same = false }
+            }
+            print(same)
+        }
+        None => { print("decode failed") }
+    }
+    let mut seethrough = Image.new(4, 4, Rgba.transparent())
+    seethrough.set(1, 1, Rgba.of(10, 20, 30, 40))
+    let again = Image.from_png(&seethrough.to_png()) ?? Image.new(1, 1, Rgba.of(0, 0, 0, 255))
+    show_color(again.get(1, 1))
+    let mut broken = png.copy()
+    broken.set(40, broken.get(40) ^ 1)
+    print(Image.from_png(&broken).is_none())
+    print(Image.from_png(&List<i64>()).is_none())
+    let small = picture.resize(8, 6)
+    show_color(small.get(1, 1))
+    let piece = picture.crop(2, 2, 3, 3)
+    show_color(piece.get(0, 0))
+    let flipped = picture.flip_horizontal()
+    show_color(flipped.get(0, 0))
+    let ppm = Image.from_ppm(&picture.to_ppm()) ?? Image.new(1, 1, Rgba.transparent())
+    show_color(ppm.get(3, 3))
+    let bmp = picture.to_bmp()
+    print(bmp.len())
+
+    # complex
+    let z = Complex.of(3.0, 4.0)
+    print(z.abs())
+    say(z.mul(Complex.of(1.0, -2.0)).to_text(6))
+    say(z.div(Complex.of(1.0, 2.0)).to_text(6))
+    say(Complex.of(-4.0, 0.0).sqrt().to_text(6))
+    say(Complex.of(0.0, PI).exp().to_text(6))
+    say(Complex.i().pow(Complex.i()).to_text(6))
+    say(Complex.of(1.0, 1.0).powi(8).to_text(6))
+    say(Complex.of(2.0, 0.0).powi(-2).to_text(6))
+    say(z.conj().to_text(3))
+    let mut signal = List<f64>()
+    for k in 0..8 { signal.add(sin(TAU * k.to_f64() / 8.0) + 0.5 * cos(TAU * 2.0 * k.to_f64() / 8.0)) }
+    let mut line = String.new()
+    for magnitude in power_spectrum(&signal) {
+        line.push(trimmed_number(magnitude, 6).as_str())
+        line.push(" ")
+    }
+    say(move line)
+    let mut odd = List<Complex>()
+    for k in 0..5 { odd.add(Complex.real(k.to_f64() + 1.0)) }
+    let spectrum = fft(&odd)
+    say(spectrum.get(0).to_text(6))
+    say(spectrum.get(1).to_text(6))
+    say(ifft(&spectrum).get(3).to_text(6))
+    let mut a = List<i64>()
+    for value in [1, 2, 3] { a.add(value) }
+    let mut b = List<i64>()
+    for value in [4, 5] { b.add(value) }
+    let product = convolve_i64(&a, &b)
+    let mut digits = String.new()
+    for value in product {
+        digits.push_i64(value)
+        digits.push(" ")
+    }
+    say(move digits)
+
+    # rational
+    let third = Rational.of(1, 3)
+    say(third.add(Rational.of(1, 6)).to_text())
+    say(Rational.of(6, -8).to_text())
+    say(Rational.of(7, 4).to_mixed())
+    say(Rational.of(-7, 3).to_mixed())
+    say(Rational.of(2, 3).mul(Rational.of(9, 4)).to_text())
+    say(Rational.of(2, 3).div(Rational.of(4, 9)).to_text())
+    say(Rational.of(2, 3).powi(-3).to_text())
+    say(Rational.approximate(PI, 1000).to_text())
+    say(Rational.approximate(PI, 100).to_text())
+    say(Rational.approximate(-0.75, 10).to_text())
+    say(Rational.approximate(E, 10000).to_text())
+    say(Rational.of(1, 3).to_decimal(20))
+    say(Rational.of(1, 6).to_decimal(20))
+    say(Rational.of(3, 8).to_decimal(20))
+    say(Rational.of(-22, 7).to_decimal(20))
+    say(Rational.of(1, 97).to_decimal(10))
+    print(Rational.of(7, 2).floor())
+    print(Rational.of(-7, 2).floor())
+    print(Rational.of(-7, 2).round())
+    print(Rational.of(5, 2).ceil())
+    print(Rational.of(1, 3).less_than(Rational.of(1, 2)))
+    for text in ["3/4", "-6/8", "2.125", "-0.5", "1 1/2", "-2 1/3", "17", "1/0", "abc", "1.2.3", ""] {
+        match parse_rational(text) {
+            Some(value) => { say(value.to_text()) }
+            None => { print("none") }
+        }
+    }
+    let mut parts = List<Rational>()
+    for k in 1..11 { parts.add(Rational.of(1, k * (k + 1))) }
+    say(rational_sum(&parts).to_text())
+}

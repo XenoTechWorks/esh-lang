@@ -1,0 +1,605 @@
+package std.image
+
+import std.compress.*
+import std.hash.*
+import std.math.*
+import std.text.*
+
+# RGBA images: drawing, and reading and writing PNG, PPM and BMP.
+#
+#     let mut picture = Image.new(64, 64, Rgba.of(255, 255, 255, 255))
+#     picture.fill_rect(8, 8, 16, 16, Rgba.of(200, 30, 30, 255))
+#     picture.line(0, 63, 63, 0, Rgba.of(0, 0, 0, 255))
+#     write_bytes("out.png", &picture.to_png())          # std.fs
+#     let loaded = Image.from_png(&bytes) ?? Image.new(1, 1, Rgba.transparent())
+#
+# PNG decoding handles every standard color type and bit depth (gray,
+# RGB, palette, gray+alpha, RGBA; 1-16 bits) without interlacing, checks
+# chunk CRCs, and returns None for damaged or unsupported files. 16-bit
+# samples are reduced to 8 bits.
+
+struct Rgba {
+    r: i64
+    g: i64
+    b: i64
+    a: i64
+
+    static func of(r: i64, g: i64, b: i64, a: i64) -> Rgba {
+        return Rgba(r: r.max(0).min(255), g: g.max(0).min(255), b: b.max(0).min(255), a: a.max(0).min(255))
+    }
+
+    static func transparent() -> Rgba { return Rgba(r: 0, g: 0, b: 0, a: 0) }
+
+    func equals(other: Rgba) -> bool {
+        return self.r == other.r && self.g == other.g && self.b == other.b && self.a == other.a
+    }
+
+    # This color drawn over `below` (straight alpha, "source over").
+    func over(below: Rgba) -> Rgba {
+        if self.a == 255 { return self }
+        if self.a == 0 { return below }
+        let top = self.a.to_f64() / 255.0
+        let bottom = below.a.to_f64() / 255.0 * (1.0 - top)
+        let alpha = top + bottom
+        let r = (self.r.to_f64() * top + below.r.to_f64() * bottom) / alpha
+        let g = (self.g.to_f64() * top + below.g.to_f64() * bottom) / alpha
+        let b = (self.b.to_f64() * top + below.b.to_f64() * bottom) / alpha
+        return Rgba.of(round(r).to_i64(), round(g).to_i64(), round(b).to_i64(), round(alpha * 255.0).to_i64())
+    }
+}
+
+struct Image {
+    priv w: i64
+    priv h: i64
+    # Four bytes per pixel, row by row.
+    priv pixels: List<i64>
+
+    static func new(width: i64, height: i64, fill: Rgba) -> Image {
+        if width < 1 || height < 1 { panic("an image needs width and height of at least 1") }
+        let mut pixels = List<i64>()
+        for i in 0..width * height {
+            pixels.add(fill.r)
+            pixels.add(fill.g)
+            pixels.add(fill.b)
+            pixels.add(fill.a)
+        }
+        return Image(w: width, h: height, pixels: move pixels)
+    }
+
+    # From RGBA bytes, row by row.
+    static func from_rgba(width: i64, height: i64, bytes: &List<i64>) -> Option<Image> {
+        if width < 1 || height < 1 || bytes.len() != width * height * 4 { return None }
+        return Some(Image(w: width, h: height, pixels: bytes.copy()))
+    }
+
+    func width() -> i64 { return self.w }
+    func height() -> i64 { return self.h }
+
+    # The pixels as RGBA bytes, row by row.
+    func rgba() -> List<i64> { return self.pixels.copy() }
+
+    func contains(x: i64, y: i64) -> bool { return x >= 0 && y >= 0 && x < self.w && y < self.h }
+
+    func get(x: i64, y: i64) -> Rgba {
+        if !self.contains(x, y) { panic("pixel outside the image") }
+        let at = (y * self.w + x) * 4
+        return Rgba(r: self.pixels.get(at), g: self.pixels.get(at + 1), b: self.pixels.get(at + 2), a: self.pixels.get(at + 3))
+    }
+
+    # Sets a pixel; positions outside the image are ignored (for clipping).
+    mut func set(x: i64, y: i64, color: Rgba) {
+        if !self.contains(x, y) { return }
+        let at = (y * self.w + x) * 4
+        self.pixels.set(at, color.r)
+        self.pixels.set(at + 1, color.g)
+        self.pixels.set(at + 2, color.b)
+        self.pixels.set(at + 3, color.a)
+    }
+
+    # Draws a color over the pixel, blending by its alpha.
+    mut func blend(x: i64, y: i64, color: Rgba) {
+        if !self.contains(x, y) { return }
+        self.set(x, y, color.over(self.get(x, y)))
+    }
+
+    mut func fill(color: Rgba) {
+        for y in 0..self.h {
+            for x in 0..self.w { self.set(x, y, color) }
+        }
+    }
+
+    mut func fill_rect(x: i64, y: i64, width: i64, height: i64, color: Rgba) {
+        for row in y.max(0)..(y + height).min(self.h) {
+            for column in x.max(0)..(x + width).min(self.w) { self.set(column, row, color) }
+        }
+    }
+
+    # A one-pixel line (Bresenham).
+    mut func line(x0: i64, y0: i64, x1: i64, y1: i64, color: Rgba) {
+        let dx = (x1 - x0).abs()
+        let dy = -(y1 - y0).abs()
+        let mut sx = 1
+        if x0 > x1 { sx = -1 }
+        let mut sy = 1
+        if y0 > y1 { sy = -1 }
+        let mut error = dx + dy
+        let mut x = x0
+        let mut y = y0
+        while true {
+            self.set(x, y, color)
+            if x == x1 && y == y1 { break }
+            let doubled = 2 * error
+            if doubled >= dy {
+                error = error + dy
+                x = x + sx
+            }
+            if doubled <= dx {
+                error = error + dx
+                y = y + sy
+            }
+        }
+    }
+
+    mut func rect(x: i64, y: i64, width: i64, height: i64, color: Rgba) {
+        self.line(x, y, x + width - 1, y, color)
+        self.line(x, y + height - 1, x + width - 1, y + height - 1, color)
+        self.line(x, y, x, y + height - 1, color)
+        self.line(x + width - 1, y, x + width - 1, y + height - 1, color)
+    }
+
+    # A filled circle.
+    mut func disc(cx: i64, cy: i64, radius: i64, color: Rgba) {
+        for y in cy - radius..cy + radius + 1 {
+            for x in cx - radius..cx + radius + 1 {
+                let dx = x - cx
+                let dy = y - cy
+                if dx * dx + dy * dy <= radius * radius { self.set(x, y, color) }
+            }
+        }
+    }
+
+    # A circle outline (midpoint algorithm).
+    mut func circle(cx: i64, cy: i64, radius: i64, color: Rgba) {
+        let mut x = radius
+        let mut y = 0
+        let mut error = 1 - radius
+        while x >= y {
+            self.set(cx + x, cy + y, color)
+            self.set(cx + y, cy + x, color)
+            self.set(cx - y, cy + x, color)
+            self.set(cx - x, cy + y, color)
+            self.set(cx - x, cy - y, color)
+            self.set(cx - y, cy - x, color)
+            self.set(cx + y, cy - x, color)
+            self.set(cx + x, cy - y, color)
+            y = y + 1
+            if error < 0 {
+                error = error + 2 * y + 1
+            } else {
+                x = x - 1
+                error = error + 2 * (y - x) + 1
+            }
+        }
+    }
+
+    # A copy of a region (clipped to the image).
+    func crop(x: i64, y: i64, width: i64, height: i64) -> Image {
+        let mut out = Image.new(width.max(1), height.max(1), Rgba.transparent())
+        for row in 0..height {
+            for column in 0..width {
+                if self.contains(x + column, y + row) { out.set(column, row, self.get(x + column, y + row)) }
+            }
+        }
+        return out
+    }
+
+    # Nearest-neighbour scaling.
+    func resize(width: i64, height: i64) -> Image {
+        let mut out = Image.new(width, height, Rgba.transparent())
+        for y in 0..height {
+            for x in 0..width { out.set(x, y, self.get(x * self.w / width, y * self.h / height)) }
+        }
+        return out
+    }
+
+    func flip_horizontal() -> Image {
+        let mut out = Image.new(self.w, self.h, Rgba.transparent())
+        for y in 0..self.h {
+            for x in 0..self.w { out.set(self.w - 1 - x, y, self.get(x, y)) }
+        }
+        return out
+    }
+
+    # Draws another image at (x, y), blending by alpha.
+    mut func draw(other: &Image, x: i64, y: i64) {
+        for row in 0..other.h {
+            for column in 0..other.w { self.blend(x + column, y + row, other.get(column, row)) }
+        }
+    }
+
+    # ----- PNG ---------------------------------------------------------------
+
+    # An 8-bit RGBA PNG (RGB when every pixel is opaque).
+    func to_png() -> List<i64> {
+        let mut opaque = true
+        let mut i = 3
+        while i < self.pixels.len() {
+            if self.pixels.get(i) != 255 { opaque = false }
+            i = i + 4
+        }
+        let mut channels = 4
+        if opaque { channels = 3 }
+        # Each row gets the filter whose output has the smallest sum of
+        # absolute values (the usual heuristic).
+        let stride = self.w * channels
+        let mut raw = List<i64>()
+        let mut previous = List<i64>()
+        for k in 0..stride { previous.add(0) }
+        for y in 0..self.h {
+            let mut row = List<i64>()
+            for x in 0..self.w {
+                let at = (y * self.w + x) * 4
+                for c in 0..channels { row.add(self.pixels.get(at + c)) }
+            }
+            let mut best_type = 0
+            let mut best = filter_row(&row, &previous, channels, 0)
+            let mut best_cost = filter_cost(&best)
+            for kind in 1..5 {
+                let candidate = filter_row(&row, &previous, channels, kind)
+                let cost = filter_cost(&candidate)
+                if cost < best_cost {
+                    best_cost = cost
+                    best_type = kind
+                    best = move candidate
+                }
+            }
+            raw.add(best_type)
+            raw.extend(&best)
+            previous = move row
+        }
+        let mut out = List<i64>()
+        for byte in [137, 80, 78, 71, 13, 10, 26, 10] { out.add(byte) }
+        let mut header = List<i64>()
+        header.extend(&be32(self.w))
+        header.extend(&be32(self.h))
+        header.add(8)
+        if opaque { header.add(2) } else { header.add(6) }
+        header.add(0)
+        header.add(0)
+        header.add(0)
+        out.extend(&chunk("IHDR", &header))
+        let compressed = zlib_compress(&raw)
+        out.extend(&chunk("IDAT", &compressed))
+        out.extend(&chunk("IEND", &List<i64>()))
+        return out
+    }
+
+    static func from_png(data: &List<i64>) -> Option<Image> {
+        let signature = [137, 80, 78, 71, 13, 10, 26, 10]
+        if data.len() < 8 { return None }
+        for i in 0..8 {
+            if data.get(i) != signature[i] { return None }
+        }
+        let mut at = 8
+        let mut width = 0
+        let mut height = 0
+        let mut depth = 0
+        let mut color = -1
+        let mut palette = List<i64>()
+        let mut alpha_table = List<i64>()
+        let mut transparent_key = List<i64>()
+        let mut compressed = List<i64>()
+        let mut ended = false
+        while at + 12 <= data.len() {
+            let length = read_be32(data, at)
+            if length < 0 || at + 12 + length > data.len() { return None }
+            let mut kind = String.new()
+            for k in 0..4 { kind.push_byte(data.get(at + 4 + k)) }
+            let mut crc = Crc32.new()
+            let mut covered = List<i64>()
+            for k in at + 4..at + 8 + length { covered.add(data.get(k)) }
+            crc.update_bytes(&covered)
+            if crc.value().to_i64() != read_be32(data, at + 8 + length) { return None }
+            let body = at + 8
+            if kind.equals_str("IHDR") {
+                if length != 13 { return None }
+                width = read_be32(data, body)
+                height = read_be32(data, body + 4)
+                depth = data.get(body + 8)
+                color = data.get(body + 9)
+                if data.get(body + 10) != 0 || data.get(body + 11) != 0 { return None }
+                # Interlaced images are not supported.
+                if data.get(body + 12) != 0 { return None }
+            } else if kind.equals_str("PLTE") {
+                for k in 0..length { palette.add(data.get(body + k)) }
+            } else if kind.equals_str("tRNS") {
+                for k in 0..length {
+                    if color == 3 { alpha_table.add(data.get(body + k)) } else { transparent_key.add(data.get(body + k)) }
+                }
+            } else if kind.equals_str("IDAT") {
+                for k in 0..length { compressed.add(data.get(body + k)) }
+            } else if kind.equals_str("IEND") {
+                ended = true
+                break
+            } else if is_upper(data.get(at + 4)) {
+                # An unknown critical chunk.
+                return None
+            }
+            at = at + 12 + length
+        }
+        if !ended || width < 1 || height < 1 || width > 100000 || height > 100000 { return None }
+        let channels = channel_count(color)
+        if channels == 0 || !valid_depth(color, depth) { return None }
+        let raw = zlib_decompress(&compressed)?
+        let bits_per_pixel = channels * depth
+        let stride = (width * bits_per_pixel + 7) / 8
+        let step = (bits_per_pixel + 7) / 8
+        if raw.len() < height * (stride + 1) { return None }
+        let mut pixels = List<i64>()
+        let mut previous = List<i64>()
+        for k in 0..stride { previous.add(0) }
+        for y in 0..height {
+            let start = y * (stride + 1)
+            let filter = raw.get(start)
+            if filter > 4 { return None }
+            let mut row = List<i64>()
+            for k in 0..stride {
+                let value = raw.get(start + 1 + k)
+                let mut left = 0
+                if k >= step { left = row.get(k - step) }
+                let up = previous.get(k)
+                let mut up_left = 0
+                if k >= step { up_left = previous.get(k - step) }
+                let mut predicted = 0
+                if filter == 1 { predicted = left }
+                if filter == 2 { predicted = up }
+                if filter == 3 { predicted = (left + up) / 2 }
+                if filter == 4 { predicted = paeth(left, up, up_left) }
+                row.add((value + predicted) & 255)
+            }
+            for x in 0..width {
+                let pixel = decode_pixel(&row, x, color, depth, &palette, &alpha_table, &transparent_key)
+                if pixel.r < 0 { return None }
+                pixels.add(pixel.r)
+                pixels.add(pixel.g)
+                pixels.add(pixel.b)
+                pixels.add(pixel.a)
+            }
+            previous = move row
+        }
+        return Some(Image(w: width, h: height, pixels: move pixels))
+    }
+
+    # ----- PPM and BMP ---------------------------------------------------------
+
+    # Binary PPM (P6): RGB with no alpha.
+    func to_ppm() -> List<i64> {
+        let mut header = String.from("P6\n")
+        header.push_i64(self.w)
+        header.push(" ")
+        header.push_i64(self.h)
+        header.push("\n255\n")
+        let mut out = List<i64>()
+        for byte in header.as_str() { out.add(byte) }
+        for i in 0..self.w * self.h {
+            out.add(self.pixels.get(i * 4))
+            out.add(self.pixels.get(i * 4 + 1))
+            out.add(self.pixels.get(i * 4 + 2))
+        }
+        return out
+    }
+
+    static func from_ppm(data: &List<i64>) -> Option<Image> {
+        # Header: P6, width, height, maximum, each separated by whitespace,
+        # with # comments.
+        let mut fields = List<i64>()
+        let mut at = 0
+        if data.len() < 2 || data.get(0) != 80 || data.get(1) != 54 { return None }
+        at = 2
+        while fields.len() < 3 {
+            while at < data.len() && (is_space(data.get(at)) || data.get(at) == 35) {
+                if data.get(at) == 35 {
+                    while at < data.len() && data.get(at) != 10 { at = at + 1 }
+                } else {
+                    at = at + 1
+                }
+            }
+            let mut value = 0
+            let start = at
+            while at < data.len() && is_digit(data.get(at)) && at - start < 9 {
+                value = value * 10 + data.get(at) - 48
+                at = at + 1
+            }
+            if at == start { return None }
+            fields.add(value)
+        }
+        at = at + 1
+        let width = fields.get(0)
+        let height = fields.get(1)
+        if fields.get(2) != 255 || width < 1 || height < 1 { return None }
+        if at + width * height * 3 > data.len() { return None }
+        let mut pixels = List<i64>()
+        for i in 0..width * height {
+            pixels.add(data.get(at + i * 3))
+            pixels.add(data.get(at + i * 3 + 1))
+            pixels.add(data.get(at + i * 3 + 2))
+            pixels.add(255)
+        }
+        return Some(Image(w: width, h: height, pixels: move pixels))
+    }
+
+    # A 32-bit BMP with alpha (BITMAPV4 header, top-down rows).
+    func to_bmp() -> List<i64> {
+        let image_size = self.w * self.h * 4
+        let mut out = List<i64>()
+        out.add(66)
+        out.add(77)
+        out.extend(&le32(14 + 108 + image_size))
+        out.extend(&le32(0))
+        out.extend(&le32(14 + 108))
+        out.extend(&le32(108))
+        out.extend(&le32(self.w))
+        out.extend(&le32(-self.h))
+        out.add(1)
+        out.add(0)
+        out.add(32)
+        out.add(0)
+        # BI_BITFIELDS with explicit masks, then the color space fields.
+        out.extend(&le32(3))
+        out.extend(&le32(image_size))
+        out.extend(&le32(2835))
+        out.extend(&le32(2835))
+        out.extend(&le32(0))
+        out.extend(&le32(0))
+        out.extend(&le32(0x00FF0000))
+        out.extend(&le32(0x0000FF00))
+        out.extend(&le32(0x000000FF))
+        out.extend(&le32(0xFF000000))
+        # "sRGB" color space tag, then 48 bytes of unused endpoints and gamma.
+        out.extend(&le32(0x73524742))
+        for k in 0..48 { out.add(0) }
+        for i in 0..self.w * self.h {
+            out.add(self.pixels.get(i * 4 + 2))
+            out.add(self.pixels.get(i * 4 + 1))
+            out.add(self.pixels.get(i * 4))
+            out.add(self.pixels.get(i * 4 + 3))
+        }
+        return out
+    }
+}
+
+# ----- PNG helpers --------------------------------------------------------------------
+
+func channel_count(color: i64) -> i64 {
+    if color == 0 || color == 3 { return 1 }
+    if color == 2 { return 3 }
+    if color == 4 { return 2 }
+    if color == 6 { return 4 }
+    return 0
+}
+
+func valid_depth(color: i64, depth: i64) -> bool {
+    if color == 0 { return depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16 }
+    if color == 3 { return depth == 1 || depth == 2 || depth == 4 || depth == 8 }
+    return depth == 8 || depth == 16
+}
+
+# Sample `index` (of `depth` bits) from an unfiltered row.
+func sample(row: &List<i64>, index: i64, depth: i64) -> i64 {
+    if depth == 8 { return row.get(index) }
+    if depth == 16 { return row.get(index * 2) * 256 + row.get(index * 2 + 1) }
+    let bit = index * depth
+    let byte = row.get(bit / 8)
+    let shift = 8 - depth - bit % 8
+    return (byte >> shift) & ((1 << depth) - 1)
+}
+
+# The pixel at x as 8-bit RGBA; r is -1 for a bad palette index.
+func decode_pixel(row: &List<i64>, x: i64, color: i64, depth: i64, palette: &List<i64>, alpha_table: &List<i64>, key: &List<i64>) -> Rgba {
+    let max = (1 << depth) - 1
+    if color == 3 {
+        let index = sample(row, x, depth)
+        if index * 3 + 2 >= palette.len() { return Rgba(r: -1, g: 0, b: 0, a: 0) }
+        let mut alpha = 255
+        if index < alpha_table.len() { alpha = alpha_table.get(index) }
+        return Rgba(r: palette.get(index * 3), g: palette.get(index * 3 + 1), b: palette.get(index * 3 + 2), a: alpha)
+    }
+    let channels = channel_count(color)
+    let mut values = List<i64>()
+    let mut raw = List<i64>()
+    for c in 0..channels {
+        let value = sample(row, x * channels + c, depth)
+        raw.add(value)
+        # Scale to 8 bits (16-bit: keep the high byte, rounded).
+        if depth == 16 {
+            values.add((value * 255 + 32767) / 65535)
+        } else {
+            values.add(value * 255 / max)
+        }
+    }
+    if color == 0 || color == 4 {
+        let gray = values.get(0)
+        let mut alpha = 255
+        if color == 4 { alpha = values.get(1) }
+        if color == 0 && key.len() >= 2 && raw.get(0) == key.get(0) * 256 + key.get(1) { alpha = 0 }
+        return Rgba(r: gray, g: gray, b: gray, a: alpha)
+    }
+    let mut alpha = 255
+    if color == 6 { alpha = values.get(3) }
+    if color == 2 && key.len() >= 6 {
+        let matches_key = raw.get(0) == key.get(0) * 256 + key.get(1) && raw.get(1) == key.get(2) * 256 + key.get(3) && raw.get(2) == key.get(4) * 256 + key.get(5)
+        if matches_key { alpha = 0 }
+    }
+    return Rgba(r: values.get(0), g: values.get(1), b: values.get(2), a: alpha)
+}
+
+func paeth(left: i64, up: i64, up_left: i64) -> i64 {
+    let estimate = left + up - up_left
+    let to_left = (estimate - left).abs()
+    let to_up = (estimate - up).abs()
+    let to_up_left = (estimate - up_left).abs()
+    if to_left <= to_up && to_left <= to_up_left { return left }
+    if to_up <= to_up_left { return up }
+    return up_left
+}
+
+func filter_row(row: &List<i64>, previous: &List<i64>, step: i64, kind: i64) -> List<i64> {
+    let mut out = List<i64>()
+    for k in 0..row.len() {
+        let mut left = 0
+        if k >= step { left = row.get(k - step) }
+        let up = previous.get(k)
+        let mut up_left = 0
+        if k >= step { up_left = previous.get(k - step) }
+        let mut predicted = 0
+        if kind == 1 { predicted = left }
+        if kind == 2 { predicted = up }
+        if kind == 3 { predicted = (left + up) / 2 }
+        if kind == 4 { predicted = paeth(left, up, up_left) }
+        out.add((row.get(k) - predicted) & 255)
+    }
+    return out
+}
+
+# Sum of the bytes read as signed values: small means compressible.
+func filter_cost(row: &List<i64>) -> i64 {
+    let mut total = 0
+    for byte in row {
+        if byte < 128 { total = total + byte } else { total = total + 256 - byte }
+    }
+    return total
+}
+
+func chunk(kind: str, body: &List<i64>) -> List<i64> {
+    let mut out = be32(body.len())
+    let mut covered = List<i64>()
+    for byte in kind { covered.add(byte) }
+    covered.extend(body)
+    out.extend(&covered)
+    let mut crc = Crc32.new()
+    crc.update_bytes(&covered)
+    out.extend(&be32(crc.value().to_i64()))
+    return out
+}
+
+func be32(value: i64) -> List<i64> {
+    let mut out = List<i64>()
+    out.add((value >> 24) & 255)
+    out.add((value >> 16) & 255)
+    out.add((value >> 8) & 255)
+    out.add(value & 255)
+    return out
+}
+
+func le32(value: i64) -> List<i64> {
+    let mut out = List<i64>()
+    out.add(value & 255)
+    out.add((value >> 8) & 255)
+    out.add((value >> 16) & 255)
+    out.add((value >> 24) & 255)
+    return out
+}
+
+func read_be32(data: &List<i64>, at: i64) -> i64 {
+    return data.get(at) * 16777216 + data.get(at + 1) * 65536 + data.get(at + 2) * 256 + data.get(at + 3)
+}
