@@ -225,6 +225,20 @@ impl Parser {
             if token.kind == "package" || token.kind == "import" {
                 return fail(&token, format!("{} must appear at the top of the file", token.text));
             }
+            if token.kind == "name" && token.text == "service" && self.peek_kind(1) == "name" && self.peek_kind(2) == ":" {
+                self.take();
+                let name = self.expect("name")?;
+                self.expect(":")?;
+                let interface = self.type_ref()?;
+                let word = self.expect("name")?;
+                if word.text != "default" {
+                    return fail(&word, "expected default Provider after the service's interface");
+                }
+                let default = self.type_ref()?;
+                self.end()?;
+                module.services.push(Rc::new(ServiceDecl { name, interface, default }));
+                continue;
+            }
             if token.kind == "name" && token.text == "test" && self.peek_kind(1) == "string" {
                 let test = self.test_decl()?;
                 module.tests.push(Rc::new(test));
@@ -270,7 +284,7 @@ impl Parser {
                     let (method, params, result) = self.signature(false)?;
                     methods.push(Rc::new(FuncDecl {
                         name: method, params, result, body: None, export: false, extern_symbol: None,
-                        is_static: false, is_mut: false, private: false, type_params: Vec::new(),
+                        is_static: false, is_mut: false, private: false, type_params: Vec::new(), uses: Vec::new(),
                     }));
                     self.end()?;
                 }
@@ -296,17 +310,18 @@ impl Parser {
                 let extern_symbol = Some(symbol.unwrap_or_else(|| name.text.clone()));
                 module.functions.push(Rc::new(FuncDecl {
                     name, params, result, body: None, export: false, extern_symbol,
-                    is_static: false, is_mut: false, private: false, type_params: Vec::new(),
+                    is_static: false, is_mut: false, private: false, type_params: Vec::new(), uses: Vec::new(),
                 }));
             } else {
                 let export = self.accept("export").is_some();
                 self.expect("func")?;
                 let (name, params, result) = self.signature(true)?;
                 let type_params = std::mem::take(&mut self.last_type_params);
+                let uses = self.uses()?;
                 let body = self.block()?;
                 module.functions.push(Rc::new(FuncDecl {
                     name, params, result, body: Some(body), export, extern_symbol: None,
-                    is_static: false, is_mut: false, private: false, type_params,
+                    is_static: false, is_mut: false, private: false, type_params, uses,
                 }));
             }
             self.newlines();
@@ -381,10 +396,11 @@ impl Parser {
                 let is_mut = self.accept("mut").is_some();
                 self.expect("func")?;
                 let (method, params, result) = self.signature(false)?;
+                let uses = self.uses()?;
                 let body = self.block()?;
                 methods.push(Rc::new(FuncDecl {
                     name: method, params, result, body: Some(body), export: false, extern_symbol: None,
-                    is_static, is_mut, private, type_params: Vec::new(),
+                    is_static, is_mut, private, type_params: Vec::new(), uses,
                 }));
                 self.newlines();
                 continue;
@@ -400,6 +416,19 @@ impl Parser {
         }
         self.expect("}")?;
         Ok(StructDecl { name, fields, methods, implements, packed, type_params })
+    }
+
+    /// `uses a, b` after a signature: the services a function may use.
+    fn uses(&mut self) -> CResult<Vec<Token>> {
+        let mut names = Vec::new();
+        if self.current().kind == "name" && self.current().text == "uses" {
+            self.take();
+            names.push(self.expect("name")?);
+            while self.accept(",").is_some() {
+                names.push(self.expect("name")?);
+            }
+        }
+        Ok(names)
     }
 
     /// `test "name" { ... }` or `test "name" cases 200 { ... }`.
@@ -429,6 +458,7 @@ impl Parser {
         let func = Rc::new(FuncDecl {
             name: func_name, params: Vec::new(), result: "void".into(), body: Some(body), export: false,
             extern_symbol: None, is_static: false, is_mut: false, private: true, type_params: Vec::new(),
+            uses: Vec::new(),
         });
         Ok(TestDecl { name, cases, func })
     }
@@ -495,6 +525,14 @@ impl Parser {
 
     fn statement(&mut self) -> CResult<Stmt> {
         let token = self.current().clone();
+        if token.kind == "name" && token.text == "with" && self.peek_kind(1) == "name" && self.peek_kind(2) == "=" {
+            self.take();
+            let service = self.expect("name")?;
+            self.expect("=")?;
+            let provider = self.expression(0)?;
+            let body = self.block()?;
+            return Ok(Stmt::With { token, service, provider, body });
+        }
         if token.kind == "name" && token.text == "assert" && !matches!(self.peek_kind(1), "=" | "." | "newline" | ";" | "}") {
             self.take();
             let start = self.pos;

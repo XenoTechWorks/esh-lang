@@ -151,7 +151,6 @@ const REJECTIONS: &[(&str, &str)] = &[
     ("func bad(values: &List<i64>) { values.add(1) } func main() {}", "requires a mutable list"),
     ("func use(view: &List<i64>, values: List<i64>) {} func main() { let values = List<i64>(); use(&values, move values) }", "borrow and move"),
     ("struct Bad { value: &List<i64> } func main() {}", "support only"),
-    ("struct Empty {} func main() {}", "at least one field"),
     ("struct List { value: i64 } func main() {}", "reserved struct"),
     ("struct Pair { x: i64; x: i64 } func main() {}", "duplicate field"),
     ("struct Pair { x: i64 } func main() { let p = Pair() }", "missing field"),
@@ -1132,4 +1131,38 @@ fn str_views() {
     expect_trap("func main() { print(\"abc\".slice(2, 1)) }", "string slice out of bounds");
     expect_trap("func main() { print(\"abc\".slice(0, 4)) }", "string slice out of bounds");
     expect_trap("func main() { panic(\"abcdef\".slice(1, 3)) }", "ESH runtime error: bc");
+}
+
+const SERVICE_HEADER: &str = "interface Clock {\n    func now() -> i64\n}\nstruct SystemClock : Clock {\n    func now() -> i64 { return 1000 }\n}\n\
+struct FixedClock : Clock {\n    at: i64\n    func now() -> i64 { return self.at }\n}\nservice clock: Clock default SystemClock\n\
+func elapsed(start: i64) -> i64 uses clock { return clock.now() - start }\n";
+
+/// Services: using one must be declared, and a provider stays borrowed.
+const SERVICE_ERRORS: &[(&str, &str)] = &[
+    ("func f() -> i64 { return clock.now() }\nfunc main() {}", "add `uses clock` to its signature"),
+    ("func f() -> i64 { return elapsed(1) }\nfunc main() {}", "or call it inside `with clock = ...`"),
+    ("func f() -> i64 uses elapsed { return 1 }\nfunc main() {}", "'elapsed' is not a service"),
+    (
+        "struct Big : Clock {\n    items: List<i64>\n    func now() -> i64 { return 5 }\n}\nfunc main() {\nlet b = Big(items: List<i64>())\nwith clock = &b {\nlet taken = move b\nprint(elapsed(0))\n}\n}",
+        "cannot move 'b' while it is borrowed: 'with clock' borrows it",
+    ),
+    ("struct Sneaky : Clock {\n    x: i64\n    func now() -> i64 uses clock { return 1 }\n}\nfunc main() {}", "so it cannot use services"),
+    ("service other: Clock default FixedClock\nfunc main() {}", "must have no fields"),
+    ("func main() {\nwith nothing = 5 { print(1) }\n}", "'nothing' is not a service"),
+];
+
+#[test]
+fn service_errors() {
+    let mut failures = Vec::new();
+    for (body, message) in SERVICE_ERRORS {
+        let source = format!("{}{}\n", SERVICE_HEADER, body);
+        match compile_source(&source, false, &[]) {
+            Ok(_) => failures.push(format!("accepted:\n{}", body)),
+            Err(error) if !error.to_string().contains(message) => {
+                failures.push(format!("{}\n  expected {:?}, got {:?}", body, message, error.to_string()))
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(failures.is_empty(), "{} case(s) failed:\n{}", failures.len(), failures.join("\n"));
 }

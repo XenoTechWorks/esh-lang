@@ -1,0 +1,473 @@
+package std.time
+
+import std.text.*
+
+# Time: the current time through a replaceable clock, durations, and calendar
+# dates and times in UTC.
+#
+#     let start = monotonic_ns()
+#     work()
+#     print(format_duration(elapsed_ns(start)).as_str())   # 12.5ms
+#     print(today().iso().as_str())                        # 2026-12-23
+#
+# Functions that read the clock declare `uses clock`, so a test can stop time:
+#
+#     test "a day later" {
+#         let noon = FixedClock.at(2026, 12, 23, 12, 0, 0)
+#         with clock = &noon {
+#             assert today().iso().equals_str("2026-12-23")
+#         }
+#     }
+#
+# Sleeping also goes through the clock: a FixedClock returns at once.
+
+extern "esh_rt_time_ns" func rt_time_ns() -> i64
+extern "esh_rt_monotonic_ns" func rt_monotonic_ns() -> i64
+extern "esh_rt_sleep_ns" func rt_sleep_ns(nanoseconds: i64)
+
+const NS_PER_US: i64 = 1000
+const NS_PER_MS: i64 = 1000000
+const NS_PER_SECOND: i64 = 1000000000
+const NS_PER_MINUTE: i64 = 60000000000
+const NS_PER_HOUR: i64 = 3600000000000
+const SECONDS_PER_DAY: i64 = 86400
+
+# ----- clocks ---------------------------------------------------------------
+
+interface Clock {
+    # Nanoseconds since 1970-01-01 00:00:00 UTC.
+    func now_ns() -> i64
+    # Nanoseconds from an arbitrary start; never goes backwards.
+    func monotonic_ns() -> i64
+    # Wait this many nanoseconds.
+    func sleep_ns(nanoseconds: i64)
+}
+
+# The real clock of the computer.
+struct SystemClock : Clock {
+    func now_ns() -> i64 {
+        unsafe { return rt_time_ns() }
+    }
+    func monotonic_ns() -> i64 {
+        unsafe { return rt_monotonic_ns() }
+    }
+    func sleep_ns(nanoseconds: i64) {
+        unsafe { rt_sleep_ns(nanoseconds) }
+    }
+}
+
+# A clock stopped at one moment, for tests. Sleeping returns at once.
+struct FixedClock : Clock {
+    at_ns: i64
+
+    # Stopped at a calendar moment (UTC).
+    static func at(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> FixedClock {
+        let seconds = days_from_civil(year, month, day) * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second
+        return FixedClock(at_ns: seconds * NS_PER_SECOND)
+    }
+
+    static func at_seconds(seconds: i64) -> FixedClock {
+        return FixedClock(at_ns: seconds * NS_PER_SECOND)
+    }
+
+    # The same clock, moved forward.
+    func later_ns(nanoseconds: i64) -> FixedClock {
+        return FixedClock(at_ns: self.at_ns + nanoseconds)
+    }
+
+    func now_ns() -> i64 { return self.at_ns }
+    func monotonic_ns() -> i64 { return self.at_ns }
+    func sleep_ns(nanoseconds: i64) {}
+}
+
+service clock: Clock default SystemClock
+
+# ----- reading the clock ------------------------------------------------------
+
+func now_ns() -> i64 uses clock {
+    return clock.now_ns()
+}
+
+func now_ms() -> i64 uses clock {
+    return floor_div(clock.now_ns(), NS_PER_MS)
+}
+
+# Whole seconds since 1970 (Unix time).
+func now_seconds() -> i64 uses clock {
+    return floor_div(clock.now_ns(), NS_PER_SECOND)
+}
+
+# For measuring: take monotonic_ns() before, elapsed_ns(start) after.
+func monotonic_ns() -> i64 uses clock {
+    return clock.monotonic_ns()
+}
+
+func elapsed_ns(start_ns: i64) -> i64 uses clock {
+    return clock.monotonic_ns() - start_ns
+}
+
+func elapsed_ms(start_ns: i64) -> i64 uses clock {
+    return elapsed_ns(start_ns) / NS_PER_MS
+}
+
+func sleep_ns(nanoseconds: i64) uses clock {
+    clock.sleep_ns(nanoseconds)
+}
+
+func sleep_ms(milliseconds: i64) uses clock {
+    clock.sleep_ns(milliseconds * NS_PER_MS)
+}
+
+# The current moment as a calendar date and time (UTC).
+func now_utc() -> DateTime uses clock {
+    return DateTime.from_ns(clock.now_ns())
+}
+
+func today() -> Date uses clock {
+    return now_utc().date()
+}
+
+# ----- durations --------------------------------------------------------------
+
+# A short human form: 850ns, 12.5us, 3.25ms, 1.5s, 2m 05s, 3h 07m, 2d 04h.
+func format_duration(nanoseconds: i64) -> String {
+    let mut out = String.new()
+    let mut value = nanoseconds
+    if value < 0 {
+        out.push("-")
+        value = -value
+    }
+    if value < NS_PER_US {
+        out.push_i64(value)
+        out.push("ns")
+    } else if value < NS_PER_MS {
+        let part = scaled(value, NS_PER_US, "us")
+        out.push_string(&part)
+    } else if value < NS_PER_SECOND {
+        let part = scaled(value, NS_PER_MS, "ms")
+        out.push_string(&part)
+    } else if value < NS_PER_MINUTE {
+        let part = scaled(value, NS_PER_SECOND, "s")
+        out.push_string(&part)
+    } else if value < NS_PER_HOUR {
+        out.push_i64(value / NS_PER_MINUTE)
+        out.push("m ")
+        out.push_radix((value % NS_PER_MINUTE / NS_PER_SECOND).to_u64(), 10, 2, false)
+        out.push("s")
+    } else if value < SECONDS_PER_DAY * NS_PER_SECOND {
+        out.push_i64(value / NS_PER_HOUR)
+        out.push("h ")
+        out.push_radix((value % NS_PER_HOUR / NS_PER_MINUTE).to_u64(), 10, 2, false)
+        out.push("m")
+    } else {
+        let day = SECONDS_PER_DAY * NS_PER_SECOND
+        out.push_i64(value / day)
+        out.push("d ")
+        out.push_radix((value % day / NS_PER_HOUR).to_u64(), 10, 2, false)
+        out.push("h")
+    }
+    return out
+}
+
+# `value / unit` with up to two decimals, trailing zeros dropped.
+func scaled(value: i64, unit: i64, suffix: str) -> String {
+    let mut out = String.from_i64(value / unit)
+    let hundredths = value % unit * 100 / unit
+    if hundredths != 0 {
+        out.push(".")
+        out.push_i64(hundredths / 10)
+        if hundredths % 10 != 0 { out.push_i64(hundredths % 10) }
+    }
+    out.push(suffix)
+    return out
+}
+
+# `value` in decimal, padded with zeros to `width` digits.
+func padded(value: i64, width: i64) -> String {
+    let mut out = String.new()
+    out.push_radix(value.to_u64(), 10, width, false)
+    return out
+}
+
+# ----- calendar ---------------------------------------------------------------
+
+# Division rounding toward negative infinity (for times before 1970).
+func floor_div(value: i64, divisor: i64) -> i64 {
+    let quotient = value / divisor
+    if (value % divisor != 0) && ((value < 0) != (divisor < 0)) { return quotient - 1 }
+    return quotient
+}
+
+func floor_mod(value: i64, divisor: i64) -> i64 {
+    return value - floor_div(value, divisor) * divisor
+}
+
+func is_leap_year(year: i64) -> bool {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+func days_in_month(year: i64, month: i64) -> i64 {
+    if month == 2 {
+        if is_leap_year(year) { return 29 }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { return 30 }
+    return 31
+}
+
+# Days since 1970-01-01 for a date (proleptic Gregorian calendar).
+func days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let mut y = year
+    if month <= 2 { y = y - 1 }
+    let era = floor_div(y, 400)
+    let year_of_era = y - era * 400
+    let mut shifted_month = month - 3
+    if month <= 2 { shifted_month = month + 9 }
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+    return era * 146097 + day_of_era - 719468
+}
+
+# A calendar date.
+struct Date {
+    year: i64
+    month: i64
+    day: i64
+
+    # The date `days` days after 1970-01-01.
+    static func from_days(days: i64) -> Date {
+        let z = days + 719468
+        let era = floor_div(z, 146097)
+        let day_of_era = z - era * 146097
+        let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+        let shifted_month = (5 * day_of_year + 2) / 153
+        let day = day_of_year - (153 * shifted_month + 2) / 5 + 1
+        let mut month = shifted_month + 3
+        if shifted_month >= 10 { month = shifted_month - 9 }
+        let mut year = year_of_era + era * 400
+        if month <= 2 { year = year + 1 }
+        return Date(year: year, month: month, day: day)
+    }
+
+    # Checked construction: None for dates that do not exist.
+    static func checked(year: i64, month: i64, day: i64) -> Option<Date> {
+        if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) { return None }
+        return Some(Date(year: year, month: month, day: day))
+    }
+
+    # Days since 1970-01-01.
+    func days() -> i64 {
+        return days_from_civil(self.year, self.month, self.day)
+    }
+
+    # 0 = Monday ... 6 = Sunday.
+    func weekday() -> i64 {
+        return floor_mod(self.days() + 3, 7)
+    }
+
+    func weekday_name() -> str {
+        return weekday_name(self.weekday())
+    }
+
+    func month_name() -> str {
+        return month_name(self.month)
+    }
+
+    # 1 for January 1st.
+    func day_of_year() -> i64 {
+        return self.days() - days_from_civil(self.year, 1, 1) + 1
+    }
+
+    func add_days(count: i64) -> Date {
+        return Date.from_days(self.days() + count)
+    }
+
+    # Whole days from this date to `other` (negative if `other` is earlier).
+    func days_until(other: Date) -> i64 {
+        return other.days() - self.days()
+    }
+
+    # The same day `count` months later, clamped to the month's length.
+    func add_months(count: i64) -> Date {
+        let index = self.year * 12 + self.month - 1 + count
+        let year = floor_div(index, 12)
+        let month = floor_mod(index, 12) + 1
+        let day = min_i64(self.day, days_in_month(year, month))
+        return Date(year: year, month: month, day: day)
+    }
+
+    func equals(other: Date) -> bool {
+        return self.year == other.year && self.month == other.month && self.day == other.day
+    }
+
+    # Negative, zero, or positive as this date is before, equal to, or after `other`.
+    func compare(other: Date) -> i64 {
+        return self.days() - other.days()
+    }
+
+    # YYYY-MM-DD.
+    func iso() -> String {
+        let mut out = String.with_capacity(10)
+        out.push_radix((self.year).to_u64(), 10, 4, false)
+        out.push("-")
+        out.push_radix((self.month).to_u64(), 10, 2, false)
+        out.push("-")
+        out.push_radix((self.day).to_u64(), 10, 2, false)
+        return out
+    }
+}
+
+# A calendar date and time of day (UTC), to the nanosecond.
+struct DateTime {
+    year: i64
+    month: i64
+    day: i64
+    hour: i64
+    minute: i64
+    second: i64
+    nanosecond: i64
+
+    # The moment `ns` nanoseconds after 1970-01-01 00:00:00 UTC.
+    static func from_ns(ns: i64) -> DateTime {
+        let seconds = floor_div(ns, NS_PER_SECOND)
+        let date = Date.from_days(floor_div(seconds, SECONDS_PER_DAY))
+        let in_day = floor_mod(seconds, SECONDS_PER_DAY)
+        return DateTime(year: date.year, month: date.month, day: date.day, hour: in_day / 3600,
+                        minute: in_day % 3600 / 60, second: in_day % 60, nanosecond: floor_mod(ns, NS_PER_SECOND))
+    }
+
+    static func from_seconds(seconds: i64) -> DateTime {
+        return DateTime.from_ns(seconds * NS_PER_SECOND)
+    }
+
+    func date() -> Date {
+        return Date(year: self.year, month: self.month, day: self.day)
+    }
+
+    # Nanoseconds since 1970-01-01 00:00:00 UTC.
+    func to_ns() -> i64 {
+        return self.to_seconds() * NS_PER_SECOND + self.nanosecond
+    }
+
+    # Seconds since 1970-01-01 00:00:00 UTC (Unix time).
+    func to_seconds() -> i64 {
+        return days_from_civil(self.year, self.month, self.day) * SECONDS_PER_DAY + self.hour * 3600 + self.minute * 60 + self.second
+    }
+
+    func add_seconds(count: i64) -> DateTime {
+        return DateTime.from_ns(self.to_ns() + count * NS_PER_SECOND)
+    }
+
+    func weekday() -> i64 {
+        return self.date().weekday()
+    }
+
+    # YYYY-MM-DDTHH:MM:SSZ (ISO 8601 / RFC 3339).
+    func iso() -> String {
+        let mut out = self.date().iso()
+        out.push("T")
+        out.push_radix((self.hour).to_u64(), 10, 2, false)
+        out.push(":")
+        out.push_radix((self.minute).to_u64(), 10, 2, false)
+        out.push(":")
+        out.push_radix((self.second).to_u64(), 10, 2, false)
+        out.push("Z")
+        return out
+    }
+
+    # Like iso(), with milliseconds: 2026-12-23T05:24:20.123Z.
+    func iso_ms() -> String {
+        let mut out = self.date().iso()
+        out.push("T")
+        out.push_radix((self.hour).to_u64(), 10, 2, false)
+        out.push(":")
+        out.push_radix((self.minute).to_u64(), 10, 2, false)
+        out.push(":")
+        out.push_radix((self.second).to_u64(), 10, 2, false)
+        out.push(".")
+        out.push_radix((self.nanosecond / NS_PER_MS).to_u64(), 10, 3, false)
+        out.push("Z")
+        return out
+    }
+
+    # HH:MM:SS.
+    func clock_text() -> String {
+        let mut out = String.with_capacity(8)
+        out.push_radix((self.hour).to_u64(), 10, 2, false)
+        out.push(":")
+        out.push_radix((self.minute).to_u64(), 10, 2, false)
+        out.push(":")
+        out.push_radix((self.second).to_u64(), 10, 2, false)
+        return out
+    }
+}
+
+# Reads YYYY-MM-DD; None if it is not a real date in that form.
+func parse_date(text: str) -> Option<Date> {
+    if text.len() != 10 || text.byte_at(4) != 45 || text.byte_at(7) != 45 { return None }
+    let year = digits(text, 0, 4)?
+    let month = digits(text, 5, 7)?
+    let day = digits(text, 8, 10)?
+    return Date.checked(year, month, day)
+}
+
+# Reads YYYY-MM-DDTHH:MM:SS with an optional Z (UTC); None if malformed.
+func parse_datetime(text: str) -> Option<DateTime> {
+    if text.len() < 19 { return None }
+    let date = parse_date(text.slice(0, 10))?
+    let separator = text.byte_at(10)
+    if separator != 84 && separator != 32 { return None }
+    if text.byte_at(13) != 58 || text.byte_at(16) != 58 { return None }
+    let hour = digits(text, 11, 13)?
+    let minute = digits(text, 14, 16)?
+    let second = digits(text, 17, 19)?
+    if hour > 23 || minute > 59 || second > 60 { return None }
+    let rest = text.slice(19, text.len())
+    if rest.len() != 0 && rest != "Z" { return None }
+    return Some(DateTime(year: date.year, month: date.month, day: date.day, hour: hour, minute: minute,
+                         second: second, nanosecond: 0))
+}
+
+func weekday_name(weekday: i64) -> str {
+    if weekday == 0 { return "Monday" }
+    if weekday == 1 { return "Tuesday" }
+    if weekday == 2 { return "Wednesday" }
+    if weekday == 3 { return "Thursday" }
+    if weekday == 4 { return "Friday" }
+    if weekday == 5 { return "Saturday" }
+    return "Sunday"
+}
+
+func month_name(month: i64) -> str {
+    if month == 1 { return "January" }
+    if month == 2 { return "February" }
+    if month == 3 { return "March" }
+    if month == 4 { return "April" }
+    if month == 5 { return "May" }
+    if month == 6 { return "June" }
+    if month == 7 { return "July" }
+    if month == 8 { return "August" }
+    if month == 9 { return "September" }
+    if month == 10 { return "October" }
+    if month == 11 { return "November" }
+    return "December"
+}
+
+# ----- helpers ----------------------------------------------------------------
+
+func min_i64(a: i64, b: i64) -> i64 {
+    if a < b { return a }
+    return b
+}
+
+# The decimal number in text[start..end], or None if any byte is not a digit.
+func digits(text: str, start: i64, end: i64) -> Option<i64> {
+    let mut value = 0
+    for i in start..end {
+        let byte = text.byte_at(i)
+        if byte < 48 || byte > 57 { return None }
+        value = value * 10 + byte - 48
+    }
+    return Some(value)
+}

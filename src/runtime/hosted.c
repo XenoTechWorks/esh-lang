@@ -110,3 +110,37 @@ __attribute__((weak)) uint64_t esh_rt_any(uint64_t bound) {
     esh_any_position++;
     return value;
 }
+/* Time for std.time. */
+#ifdef _WIN32
+extern __declspec(dllimport) void __stdcall Sleep(unsigned long milliseconds);
+#endif
+__attribute__((weak)) int64_t esh_rt_time_ns(void) {
+    struct timespec now;
+    if (!timespec_get(&now, TIME_UTC)) return 0;
+    return (int64_t)now.tv_sec * INT64_C(1000000000) + (int64_t)now.tv_nsec;
+}
+__attribute__((weak)) int64_t esh_rt_monotonic_ns(void) {
+#ifdef _WIN32
+    return esh_rt_time_ns();
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * INT64_C(1000000000) + (int64_t)now.tv_nsec;
+#endif
+}
+__attribute__((weak)) void esh_rt_sleep_ns(int64_t nanoseconds) {
+    if (nanoseconds <= 0) return;
+#ifdef _WIN32
+    Sleep((unsigned long)(nanoseconds / 1000000));
+#else
+    struct timespec wait = { (time_t)(nanoseconds / 1000000000), (long)(nanoseconds % 1000000000) };
+    while (nanosleep(&wait, &wait) != 0) {}
+#endif
+}
+/* A seed for std.random: the time mixed with an address (differs per run). */
+__attribute__((weak)) uint64_t esh_rt_entropy(void) {
+    static int marker;
+    uint64_t seed = (uint64_t)esh_rt_time_ns() ^ ((uint64_t)(uintptr_t)&marker << 16) ^ (uint64_t)esh_rt_monotonic_ns();
+    esh_any_state ^= seed;
+    return esh_any_random();
+}

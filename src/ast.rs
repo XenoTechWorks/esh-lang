@@ -107,6 +107,8 @@ pub enum Stmt {
     Assign { token: Token, target: Expr, value: Expr },
     /// `assert condition` or `assert condition, message`; `text` is the condition's source.
     Assert { token: Token, condition: Expr, message: Option<Expr>, text: String },
+    /// `with service = provider { body }`: use `provider` for the service inside body.
+    With { token: Token, service: Token, provider: Expr, body: Vec<Stmt> },
     Expr { token: Token, value: Expr },
 }
 
@@ -116,10 +118,19 @@ impl Stmt {
             Stmt::Let { token, .. } | Stmt::Return { token, .. } | Stmt::Unsafe { token, .. } => token,
             Stmt::While { token, .. } | Stmt::For { token, .. } | Stmt::If { token, .. } => token,
             Stmt::Match { token, .. } | Stmt::Assign { token, .. } | Stmt::Expr { token, .. } => token,
-            Stmt::Assert { token, .. } => token,
+            Stmt::Assert { token, .. } | Stmt::With { token, .. } => token,
             Stmt::Break(token) | Stmt::Continue(token) => token,
         }
     }
+}
+
+/// `service name: Interface default Provider`: a replaceable implementation of
+/// an interface. `Provider` is a struct with no fields that implements it.
+#[derive(Debug)]
+pub struct ServiceDecl {
+    pub name: Token,
+    pub interface: String,
+    pub default: String,
 }
 
 /// A `test "name" { ... }` block (`cases N` makes it a property test). The body
@@ -145,6 +156,8 @@ pub struct FuncDecl {
     pub is_mut: bool,
     pub private: bool,
     pub type_params: TypeParams,
+    /// Services the function may use (`uses clock, files`).
+    pub uses: Vec<Token>,
 }
 
 #[derive(Debug)]
@@ -191,6 +204,7 @@ pub struct Module {
     pub links: Vec<String>,
     /// `test "name" { ... }` blocks, compiled only by `esh test`.
     pub tests: Vec<Rc<TestDecl>>,
+    pub services: Vec<Rc<ServiceDecl>>,
     /// Simple name -> qualified candidates visible in this module.
     pub vis_types: RefCell<HashMap<String, Vec<String>>>,
     pub vis_values: RefCell<HashMap<String, Vec<String>>>,

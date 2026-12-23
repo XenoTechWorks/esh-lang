@@ -43,6 +43,14 @@
   `take()`, `replace()`, `ok()`, `err()`, `ok_or()`, and `==` on Options and
   Results; `unwrap_or` accepts owned defaults
 - Fixed: `f().unwrap()`, `match f()` and `f()?` evaluated `f()` twice
+- Services: `service clock: Clock default SystemClock` declares a replaceable
+  implementation of an interface; functions that use one say so (`func f()
+  uses clock`), and `with clock = &fake { ... }` swaps it for a block (restored
+  on every way out; the provider stays borrowed). Tests swap services to stop
+  time or fake files without passing them through every call
+- Structs may have no fields
+- Methods of a generic type are compiled only when called, so `Holder<String>`
+  works even if one of its methods would copy a T
 - `move` works inside `if`, `match`, and loops: values moved on some paths are
   tracked as "may have been moved" and freed through drop flags; a loop may
   only move an outside value on a path that leaves the loop
@@ -55,6 +63,10 @@
 - `str.as_ptr()` and, inside `unsafe`, `Ptr<u8>.as_str()`
 
 **Standard library**
+- `std.time`: the current time through the replaceable `clock` service
+  (`SystemClock`, `FixedClock` for tests), monotonic timing and sleeping,
+  `Date` and `DateTime` (UTC calendar math, weekdays, adding days and months,
+  ISO 8601 formatting and parsing), and `format_duration`
 - `std.text.String`: owned growable UTF-8 string with number formatting
   (decimal, hex, binary, fixed-point floats), editing, search, replace,
   trim, padding, splitting into fields and lines, and parsing

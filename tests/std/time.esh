@@ -1,0 +1,60 @@
+import std.time.*
+import std.text.*
+
+func show_date(d: Date) {
+    let text = d.iso()
+    print(text.as_str())
+}
+
+func main() {
+    show_date(Date.from_days(0))
+    show_date(Date.from_days(-1))
+    show_date(Date.from_days(19000))
+    show_date(Date(year: 2024, month: 1, day: 31).add_months(1))
+    show_date(Date(year: 2000, month: 2, day: 28).add_days(1))
+    print(Date(year: 2026, month: 12, day: 23).weekday_name())
+    print(Date(year: 2026, month: 12, day: 23).day_of_year())
+    print(Date(year: 2026, month: 1, day: 1).days_until(Date(year: 2027, month: 1, day: 1)))
+    print(is_leap_year(1900))
+    print(is_leap_year(2000))
+    # round trip over a wide range of days
+    let mut bad = 0
+    for day in -800000..800000 {
+        if Date.from_days(day).days() != day { bad = bad + 1 }
+    }
+    print(bad)
+    let noon = FixedClock.at(2026, 12, 23, 12, 30, 5)
+    with clock = &noon {
+        let now = now_utc()
+        let text_iso = now.iso()
+        print(text_iso.as_str())
+        let text_clock_text = now.clock_text()
+        print(text_clock_text.as_str())
+        show_date(today())
+        print(now_seconds())
+        sleep_ms(100000)
+        print(elapsed_ns(monotonic_ns()))
+    }
+    let parsed = parse_datetime("2026-03-01T08:09:10Z")
+    if let Some(moment) = parsed {
+        let text_iso = moment.iso()
+        print(text_iso.as_str())
+        let earlier = moment.add_seconds(-1)
+        show_date(earlier.date())
+    }
+    print(parse_date("2026-02-29").is_some())
+    print(parse_date("2028-02-29").is_some())
+    print(parse_date("2026-1-01").is_some())
+    let before = DateTime.from_ns(-1)
+    let text_iso_ms = before.iso_ms()
+        print(text_iso_ms.as_str())
+    let durations = [850, 12500, 3250000, 1500000000, 125000000000, 11220000000000, 189000000000000, -2000]
+    for i in 0..8 {
+        let text = format_duration(durations[i])
+        print(text.as_str())
+    }
+    let start = monotonic_ns()
+    sleep_ms(2)
+    print(elapsed_ns(start) >= 2000000)
+    print(now_seconds() > 1700000000)
+}

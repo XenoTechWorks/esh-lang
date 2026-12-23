@@ -258,6 +258,7 @@ pub enum ValueEntry {
     Func(FRef),
     GenericFunc(FRef),
     Const(Rc<RefCell<ConstInfo>>),
+    Service(crate::services::ServiceRef),
 }
 
 /// How a place can be assigned: as a C lvalue, through a list setter, or not at all.
@@ -306,6 +307,9 @@ pub struct Compiler {
     pub current_struct: Option<String>,
     pub type_subst: HashMap<String, String>,
     pub pending: Vec<FRef>,
+    /// Methods of generic instances not compiled yet: compiled on first use, so
+    /// a method that needs more of T (copying it, say) only matters if called.
+    pub lazy_methods: HashSet<usize>,
     pub deferred: Vec<SRef>,
     pub instances: HashMap<String, FRef>,
     pub drop_functions: OrderedMap<Option<(String, String)>>,
@@ -326,6 +330,13 @@ pub struct Compiler {
     /// Test mode: the files whose `test` blocks are compiled (None otherwise).
     pub test_paths: Option<HashSet<std::path::PathBuf>>,
     pub tests: Vec<crate::testing::TestEntry>,
+    pub services: Vec<crate::services::ServiceRef>,
+    /// Services the current function may use; None for `main` and tests.
+    pub current_uses: Option<Vec<String>>,
+    /// Services provided by the `with` blocks around the current code.
+    pub with_stack: Vec<String>,
+    /// Hidden bindings for the next block's scope (restores of `with`).
+    pub scope_extras: Vec<(String, Binding)>,
 }
 
 pub fn split_generic(typ: &str) -> Option<(String, Vec<String>)> {
@@ -440,6 +451,7 @@ impl Compiler {
             current_struct: None,
             type_subst: HashMap::new(),
             pending: Vec::new(),
+            lazy_methods: HashSet::new(),
             deferred: Vec::new(),
             instances: HashMap::new(),
             drop_functions: OrderedMap::default(),
@@ -454,6 +466,10 @@ impl Compiler {
             current_result: "void".into(),
             test_paths: None,
             tests: Vec::new(),
+            services: Vec::new(),
+            current_uses: None,
+            with_stack: Vec::new(),
+            scope_extras: Vec::new(),
         }
     }
 
@@ -560,7 +576,7 @@ impl Compiler {
         self.generic_ids
     }
 
-    fn find(&self, types: bool, token: &Token, name: &str, module: Option<&ModRef>) -> CResult<Option<String>> {
+    pub fn find(&self, types: bool, token: &Token, name: &str, module: Option<&ModRef>) -> CResult<Option<String>> {
         let module = module.unwrap_or(&self.module);
         let table = if types { module.vis_types.borrow() } else { module.vis_values.borrow() };
         match table.get(name) {
@@ -755,6 +771,9 @@ impl Compiler {
     }
 
     pub fn drop_code(&mut self, typ: &str, cname: &str) -> Option<String> {
+        if let Some(code) = Self::restore_code(typ, cname) {
+            return Some(code);
+        }
         if is_list(typ) {
             return Some(format!("{}(&{});", self.list_function(list_element(typ), "drop"), cname));
         }
@@ -1443,6 +1462,9 @@ impl Compiler {
                     return Ok(self.sum_value(node, None)?.expect("None"));
                 }
                 if let Some(qualified) = self.find_value(token, &token.text)? {
+                    if let Some(ValueEntry::Service(info)) = self.values.get(&qualified).cloned() {
+                        return self.service_value(token, &info);
+                    }
                     if let Some(ValueEntry::Const(info)) = self.values.get(&qualified).cloned() {
                         let (value, typ) = {
                             let info = info.borrow();
@@ -1847,8 +1869,7 @@ impl Compiler {
                 self.deferred.push(info.clone());
             } else {
                 self.finish_struct(&info)?;
-                let methods: Vec<FRef> = info.borrow().methods.values().cloned().collect();
-                self.pending.extend(methods);
+                self.queue_instance_methods(&info);
             }
             Ok(())
         })();
@@ -1856,6 +1877,31 @@ impl Compiler {
         self.type_subst = saved_subst;
         result?;
         Ok(key)
+    }
+
+    /// Queue what a new generic instance needs at once (`drop`, interface
+    /// methods for its vtables); the rest waits for a call.
+    pub fn queue_instance_methods(&mut self, info: &SRef) {
+        let (methods, implements) = {
+            let i = info.borrow();
+            (i.methods.iter().map(|(n, m)| (n.clone(), m.clone())).collect::<Vec<_>>(), i.implements.clone())
+        };
+        for (name, method) in methods {
+            let needed = name == "drop"
+                || implements.iter().any(|interface| self.interface_info(interface).borrow().methods.contains(&name));
+            if needed {
+                self.pending.push(method);
+            } else {
+                self.lazy_methods.insert(Rc::as_ptr(&method) as usize);
+            }
+        }
+    }
+
+    /// A method is being called: compile it if it was waiting.
+    pub fn use_method(&mut self, info: &FRef) {
+        if self.lazy_methods.remove(&(Rc::as_ptr(info) as usize)) {
+            self.pending.push(info.clone());
+        }
     }
 
     pub fn instantiate_func(&mut self, token: &Token, qualified: &str, arguments: Vec<String>) -> CResult<FRef> {
@@ -1946,6 +1992,9 @@ impl Compiler {
         }
         let values: Vec<String> = declared.iter().map(|(n, _, _)| format!(".esh_field_{} = {}", n, supplied[n])).collect();
         let ctype = self.c_type(struct_name);
+        if values.is_empty() {
+            return Ok((struct_name.to_string(), format!("(({}){{ 0 }})", ctype)));
+        }
         Ok((struct_name.to_string(), format!("(({}){{ {} }})", ctype, values.join(", "))))
     }
 
@@ -2059,6 +2108,7 @@ impl Compiler {
         match entry {
             ValueEntry::GenericFunc(info) => {
                 let decl = info.borrow().decl.clone();
+                self.check_call_uses(token, &info)?;
                 if decl.params.len() != args.len() {
                     return fail(token, format!("{} expects {} arguments, found {}", name, decl.params.len(), args.len()));
                 }
@@ -2088,7 +2138,7 @@ impl Compiler {
                 }
                 self.call_args(token, &info, args, Vec::new())
             }
-            ValueEntry::Const(_) => fail(token, format!("{} is not a function", repr(name))),
+            ValueEntry::Const(_) | ValueEntry::Service(_) => fail(token, format!("{} is not a function", repr(name))),
         }
     }
 
@@ -2117,6 +2167,7 @@ impl Compiler {
     }
 
     pub fn call_args(&mut self, token: &Token, info: &FRef, arguments: &[Expr], prefix: Vec<String>) -> CResult<Typed> {
+        self.check_call_uses(token, info)?;
         let (params, result, cname) = {
             let i = info.borrow();
             (i.params.clone(), i.result.clone(), i.cname.clone())
@@ -2193,6 +2244,7 @@ impl Compiler {
             if !info.borrow().decl.is_static {
                 return fail(token, format!("{} is an instance method; call it on a {} value", name, struct_name));
             }
+            self.use_method(&info);
             self.check_private(token, &struct_name, &info)?;
             return self.call_args(token, &info, arguments, Vec::new());
         }
@@ -2382,6 +2434,7 @@ impl Compiler {
             if name == "drop" {
                 return fail(token, "drop() runs automatically when the owner leaves scope");
             }
+            self.use_method(&info);
             self.check_private(token, &struct_name, &info)?;
             if !borrowed && root.is_none() && self.owned_struct(&struct_name) {
                 return fail(token, "an owned value must be stored before calling methods");

@@ -723,7 +723,8 @@ impl TestRun<'_> {
     /// code, compiler, and flags match the last passing run, the run is
     /// skipped and its report repeated: such a run cannot have changed
     /// (unless the tests read files or the environment; use --no-cache).
-    fn run_blocks(&self, label: &str, code: &str, links: Vec<String>) -> CliResult<(usize, usize)> {
+    fn run_blocks(&self, label: &str, code: &str, links: Vec<String>, whole_file: bool) -> CliResult<(usize, usize)> {
+        let filter = if whole_file { None } else { self.filter.clone() };
         let links = unique(links.into_iter().chain(self.links.iter().cloned()));
         let seed = std::env::var("ESH_TEST_SEED").unwrap_or_default();
         let key_text = format!(
@@ -732,7 +733,7 @@ impl TestRun<'_> {
             self.cc.unwrap_or(""),
             self.cflags,
             links,
-            self.filter,
+            filter,
             seed,
             code
         );
@@ -749,7 +750,7 @@ impl TestRun<'_> {
         }
         let output = self.target.join("tests").join(format!("{}{}", label, EXE));
         compile_c(code, &output, &CBuild { release: false, freestanding: false, links: &links, cflags: self.cflags, cc: self.cc })?;
-        let args: Vec<String> = self.filter.iter().cloned().collect();
+        let args: Vec<String> = filter.iter().cloned().collect();
         let Some((status, stdout, stderr)) = run_captured(&output, &args, Duration::from_secs(self.timeout))? else {
             println!("test {} ... {}\n  timed out after {}s", label, paint_on(Stream::Out, "FAILED", "31"), self.timeout);
             return Ok((0, 1));
@@ -838,7 +839,7 @@ fn cmd_test(raw: &[String]) -> CliResult<i32> {
         }
         if let Some((code, links)) = compile_tests(&files, &[project.root.join("src")], &run.roots)? {
             found = true;
-            let (p, f) = run.run_blocks("src", &code, links)?;
+            let (p, f) = run.run_blocks("src", &code, links, false)?;
             passed += p;
             failed += f;
         }
@@ -857,7 +858,9 @@ fn cmd_test(raw: &[String]) -> CliResult<i32> {
         };
         if let Some((code, links)) = blocks {
             found = true;
-            let (p, f) = run.run_blocks(&format!("tests_{}", stem), &code, links)?;
+            // A filter that names the file runs all of its tests.
+            let whole_file = filter.as_ref().is_some_and(|filter| stem.contains(filter.as_str()));
+            let (p, f) = run.run_blocks(&format!("tests_{}", stem), &code, links, whole_file)?;
             passed += p;
             failed += f;
             continue;

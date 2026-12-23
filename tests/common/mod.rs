@@ -91,7 +91,10 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    Command::new(esh_bin()).args(args).stdin(Stdio::null()).output().unwrap()
+    // Each run gets its own working folder: single-file builds write
+    // target/ there, and parallel tests must not share one.
+    let work = TempDir::new("cwd");
+    Command::new(esh_bin()).args(args).current_dir(work.path()).stdin(Stdio::null()).output().unwrap()
 }
 
 pub fn esh_in<I, S>(dir: &Path, args: I) -> Output

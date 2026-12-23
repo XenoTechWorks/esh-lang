@@ -77,6 +77,9 @@ impl Compiler {
         parameters: Option<&Params>,
         self_binding: Option<(String, bool)>,
     ) -> CResult<(String, bool)> {
+        for (name, binding) in std::mem::take(&mut self.scope_extras) {
+            self.scopes.last_mut().unwrap().insert(name, binding);
+        }
         if let Some((owner, mutable)) = self_binding {
             self.scopes.last_mut().unwrap().insert("self".into(), (owner, mutable, "(*esh_self)".into()));
         }
@@ -190,6 +193,12 @@ impl Compiler {
                     let drops = self.drop_scopes(loop_start);
                     lines.extend(drops);
                     lines.push(format!("{};", keyword));
+                }
+                Stmt::With { .. } => {
+                    let (code, body_returns) = self.with_stmt(node, result)?;
+                    returns = body_returns;
+                    diverges = self.moves.diverged;
+                    lines.push(code);
                 }
                 Stmt::Unsafe { body, .. } => {
                     self.unsafe_depth += 1;
@@ -547,7 +556,7 @@ impl Compiler {
         Ok(qualified)
     }
 
-    fn declare_value(&mut self, token: &Token, package: &str, kind: &str, entry: ValueEntry) -> CResult<String> {
+    pub fn declare_value(&mut self, token: &Token, package: &str, kind: &str, entry: ValueEntry) -> CResult<String> {
         let name = &token.text;
         let reserved = RESERVED_FUNCTIONS.contains(&name.as_str());
         let names = self.package_values.entry(package.to_string()).or_default();
@@ -648,9 +657,6 @@ impl Compiler {
                 return fail(field_token, "struct fields support only values, not borrows or interfaces");
             }
             info.borrow_mut().fields.insert(field_token.text.clone(), (typ, *private));
-        }
-        if info.borrow().fields.is_empty() {
-            return fail(&decl.name, "struct requires at least one field");
         }
         for interface_token in &decl.implements {
             let interface = self.find_type(interface_token, &interface_token.text)?;
@@ -790,6 +796,7 @@ impl Compiler {
             if self.test_paths.is_some() {
                 self.register_tests(module, &mut functions);
             }
+            self.register_services(module)?;
             for library in &module.links {
                 if !self.links.contains(library) {
                     self.links.push(library.clone());
@@ -839,8 +846,7 @@ impl Compiler {
             self.finish_struct(info)?;
         }
         for info in &deferred {
-            let methods: Vec<FRef> = info.borrow().methods.values().cloned().collect();
-            self.pending.extend(methods);
+            self.queue_instance_methods(info);
         }
         self.type_subst = HashMap::new();
         for info in &functions {
@@ -986,6 +992,8 @@ impl Compiler {
         let drops: Vec<(String, String)> = self.drop_functions.values().filter_map(|entry| entry.clone()).collect();
         declarations.extend(drops.iter().map(|(declaration, _)| declaration.clone()));
 
+        let (service_declarations, service_definitions) = self.service_code()?;
+        declarations.splice(0..0, service_declarations);
         let mut thunks: Vec<String> = drops.iter().map(|(_, definition)| definition.clone()).collect();
         thunks.extend(late_lists);
         for info in &all_structs {
@@ -1021,6 +1029,7 @@ impl Compiler {
                 thunks.push(format!("static const EshVt_{} {} = {{ {} }};", mangle(&interface), vtable, entries.join(", ")));
             }
         }
+        thunks.extend(service_definitions);
 
         let mut enum_definitions = Vec::new();
         let enum_entries: Vec<(String, Rc<Vec<String>>)> = self
@@ -1201,6 +1210,9 @@ impl Compiler {
         self.moved = HashSet::new();
         self.moves = crate::moves::MoveTracker::default();
         self.current_result = result.clone();
+        let unrestricted = decl.name.text.starts_with("#test")
+            || (owner.is_none() && decl.name.text == "main" && self.module.package == self.root.package && !self.freestanding);
+        self.enter_function_uses(info, unrestricted)?;
         let mut names = Vec::new();
         for (i, (_, t)) in params.iter().enumerate() {
             names.push(format!("{} esh_v{}", self.c_type(t), self.counter + i + 1));
@@ -1308,6 +1320,9 @@ impl Compiler {
             let mut members = Vec::new();
             for (name, t) in fields {
                 members.push(format!("    {} esh_field_{};", self.c_type(&t), name));
+            }
+            if members.is_empty() {
+                members.push("    char esh_empty;".to_string()); // C has no empty structs
             }
             let packed = if packed { " __attribute__((packed))" } else { "" };
             bodies.push(format!("struct{} {} {{\n{}\n}};", packed, ctype, members.join("\n")));

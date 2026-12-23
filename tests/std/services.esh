@@ -1,0 +1,42 @@
+interface Clock {
+    func now() -> i64
+}
+struct SystemClock : Clock {
+    func now() -> i64 { return 1000 }
+}
+struct FixedClock : Clock {
+    at: i64
+    func now() -> i64 { return self.at }
+}
+service clock: Clock default SystemClock
+func elapsed(start: i64) -> i64 uses clock { return clock.now() - start }
+func report(start: i64) -> i64 uses clock { return elapsed(start) * 2 }
+func first_with(fake: &FixedClock) -> i64 {
+    with clock = fake { return elapsed(0) }
+}
+func loop_with(fake: &FixedClock) -> i64 uses clock {
+    let mut total = 0
+    for i in 0..3 {
+        with clock = fake {
+            if i == 1 { continue }
+            total = total + elapsed(0)
+        }
+    }
+    return total + elapsed(0)
+}
+func main() {
+    print(elapsed(400))
+    let fake = FixedClock(at: 500)
+    with clock = &fake {
+        print(elapsed(100))
+        print(report(100))
+        let later = FixedClock(at: 900)
+        with clock = &later { print(elapsed(0)) }
+        print(elapsed(0))
+    }
+    print(elapsed(0))
+    let seven = FixedClock(at: 7)
+    print(first_with(&seven))
+    print(elapsed(0))
+    print(loop_with(&seven))
+}

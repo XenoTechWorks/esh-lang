@@ -81,6 +81,7 @@ The standard library is ordinary ESH source in `std/`. It is small today:
 | `std.fs` | `read_text`, `write_text`, `append_text`, `exists`, `file_size`, `remove`, `rename`, `copy_file`; `InputFile` (buffered lines/bytes) and `OutputFile` (create/append), both close on drop | hosted |
 | `std.env` | `arg_count`, `arg`, `args`, `has_flag`, `option_or` (`--name v` / `--name=v`), `var_or`, `has_var`, `os`, `home_dir`, `temp_dir` | hosted |
 | `std.path` | `join`, `parent`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `component`, `normalize` | all |
+| `std.time` | `now_ms`, `now_seconds`, `monotonic_ns`, `elapsed_ns`, `sleep_ms`, `now_utc`, `today`; `Date`, `DateTime` (UTC calendar, ISO 8601), `parse_date`, `format_duration`; the `clock` service with `SystemClock` and `FixedClock` | hosted |
 | `std.ui` | `Canvas`, `Font`, `Theme`, `Input`, `Ui` immediate-mode widgets | all |
 | `std.ui.window` | `Window` (SDL2): events, present a canvas | hosted, links SDL2 |
 | `std.ui.image` | `save_bmp`, `save_ppm` | hosted |
@@ -579,6 +580,35 @@ extreme), `any_bool()`, `any_byte()`, `any_index(length)`, `any_f64(lo, hi)`,
 `any_text_from(alphabet, max_length)`. Inputs shrink toward the low end of
 their range, lists toward empty. Runs are repeatable: the same tests make the
 same choices; set `ESH_TEST_SEED` to explore other inputs.
+
+## Services
+
+A service is a replaceable implementation of an interface, reached without
+passing it through every call: the clock, the file system, a random source.
+
+```esh
+service clock: Clock default SystemClock     # SystemClock has no fields
+
+func elapsed(start: i64) -> i64 uses clock { # says what it reaches for
+    return clock.now_ns() - start
+}
+
+test "elapsed" {
+    let fake = FixedClock(at_ns: 500)
+    with clock = &fake {                     # until the end of the block
+        assert elapsed(100) == 400
+    }
+}
+```
+
+- A function names the services it uses (`uses clock, files`), and so does
+  every caller, unless the call sits inside `with clock = ...`. `main` and
+  tests may use any service. The compiler reports a missing `uses`.
+- `with` borrows the provider for the whole block and restores the previous
+  one on every way out (`return`, `break`, `continue`, `?`, a failed test).
+- Methods that implement an interface cannot use services: callers through
+  the interface could not see it.
+- Each test starts with the default providers.
 
 ## Compiler structure
 

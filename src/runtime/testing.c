@@ -4,6 +4,7 @@
 #include <unistd.h>
 #endif
 typedef struct { const char *name; void (*run)(void); int64_t cases; } EshTest;
+static void esh_services_reset(void);
 static int esh_test_quiet_fd = -1;
 /* Hide the test's own output while shrinking reruns it many times. */
 static void esh_test_quiet(bool quiet) {
@@ -27,6 +28,7 @@ static void esh_test_quiet(bool quiet) {
 /* Run once; true if it passed. */
 static bool esh_test_try(void (*run)(void)) {
     esh_any_position = 0;
+    esh_services_reset();
     esh_test_active = 1;
     if (setjmp(esh_test_jump)) return false;
     run();
