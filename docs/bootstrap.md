@@ -297,6 +297,26 @@ borrows the whole list: adding, removing, replacing, or clearing while the view
 is still used is an error. Owned struct fields can be replaced the same way
 (`self.items = List<i64>()`), and the old value is freed.
 
+**Looping and list methods.** `for x in items` walks a list, an array, or the
+bytes of a `str`, copying each element (for owned elements, loop over
+`0..items.len()` and use `items[i]` in place). Changing the list inside the
+loop is safe: every access is bounds checked. Built-in methods for every list:
+`is_empty`, `reverse`, `truncate(n)`; for copyable elements: `first`, `last`
+(Options), `copy`, `extend(&other)`, `fill(value)`; with `==`: `contains`,
+`index_of` (Option), `count`, `dedup` (drops repeats next to each other); for
+numbers and `str`: `sort` (stable merge sort), `sort_desc`, `is_sorted`, `min`,
+`max`, and `binary_search` (on a sorted list); for numbers: `sum` (overflow
+checked).
+
+```esh
+let mut scores = List<i64>()
+for s in [70, 95, 82, 95] { scores.add(s) }
+scores.sort()                     # 70 82 95 95
+scores.dedup()                    # 70 82 95
+print(scores.max() ?? 0)          # 95
+print(scores.binary_search(82).is_some())
+```
+
 **Owning structs and `drop()`.** A struct that contains a `List`, `Box`, or
 another owning struct is itself owning: it moves instead of copying and its
 fields are freed when it goes away. A struct can also define a destructor:

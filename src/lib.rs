@@ -16,6 +16,7 @@ pub mod parser;
 pub mod runtime;
 pub mod sha1;
 pub mod sums;
+pub mod lists;
 pub mod services;
 pub mod testing;
 pub mod toml;

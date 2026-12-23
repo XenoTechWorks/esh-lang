@@ -1167,3 +1167,36 @@ fn service_errors() {
     }
     assert!(failures.is_empty(), "{} case(s) failed:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// Built-in list methods and `for ... in` over lists.
+const LIST_ERRORS: &[&str] = &[
+    "import std.text.*\nfunc main() {\nlet mut names = List<String>()\nnames.sort()\n}",
+    "func main() {\nlet xs = List<i64>()\nxs.sort()\n}",
+    "func main() {\nlet mut xs = List<bool>()\nprint(xs.max().is_none())\n}",
+    "import std.text.*\nfunc main() {\nlet names = List<String>()\nlet other = names.copy()\n}",
+    "import std.text.*\nfunc main() {\nlet names = List<String>()\nfor n in names { print(n.len()) }\n}",
+    "func main() {\nlet xs = List<i64>()\nxs.truncate(1, 2)\n}",
+];
+
+#[test]
+fn list_method_errors() {
+    let expected = [
+        "needs numbers or str elements",
+        "sort requires a mutable list",
+        "needs numbers or str elements",
+        "needs elements that can be copied",
+        "for ... in cannot copy out owned",
+        "truncate expects 1 argument, found 2",
+    ];
+    let mut failures = Vec::new();
+    for (source, message) in LIST_ERRORS.iter().zip(expected.iter()) {
+        match compile_source(source, false, &[]) {
+            Ok(_) => failures.push(format!("accepted:\n{}", source)),
+            Err(error) if !error.to_string().contains(message) => {
+                failures.push(format!("{}\n  expected {:?}, got {:?}", source, message, error.to_string()))
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(failures.is_empty(), "{} case(s) failed:\n{}", failures.len(), failures.join("\n"));
+}

@@ -583,7 +583,10 @@ impl Parser {
             let name = self.expect("name")?;
             self.expect("in")?;
             let start = self.expression(0)?;
-            self.expect("..")?;
+            if self.accept("..").is_none() {
+                let body = self.block()?;
+                return Ok(for_each(token, name, start, body));
+            }
             let stop = self.expression(0)?;
             return Ok(Stmt::For { token, name, start, stop, body: self.block()? });
         }
@@ -809,4 +812,48 @@ impl Parser {
 
 pub fn parse_module(tokens: Vec<Token>) -> Result<Module, CompileError> {
     Parser::new(tokens).program()
+}
+
+/// `for name in items { body }` over a list or array, as an index loop:
+///
+/// ```text
+///     let #items = items                    # only if `items` is not a place
+///     for #index in 0..#items.len() {
+///         let name = #items[#index]
+///         body
+///     }
+/// ```
+///
+/// Indexing is bounds checked, so changing the list in the body is safe.
+fn for_each(token: Token, name: Token, items: Expr, body: Vec<Stmt>) -> Stmt {
+    let hidden = |text: &str| Token::new("name", &format!("#{}{}_{}", text, token.line, token.column), token.line, token.column, token.source.clone());
+    fn is_place(expr: &Expr) -> bool {
+        match expr {
+            Expr::Name(_) => true,
+            Expr::Field(_, base) => is_place(base),
+            _ => false,
+        }
+    }
+    let mut statements = Vec::new();
+    let items = if is_place(&items) {
+        items
+    } else {
+        let holder = hidden("items");
+        statements.push(Stmt::Let { token: token.clone(), name: holder.clone(), mutable: false, annotation: None, value: items });
+        Expr::Name(holder)
+    };
+    let index = hidden("index");
+    let at = |text: &str, kind: &str| Token::new(kind, text, token.line, token.column, token.source.clone());
+    let element = Expr::Index(at("[", "["), Box::new(items.clone()), Box::new(Expr::Name(index.clone())));
+    let mut inner = vec![Stmt::Let { token: token.clone(), name, mutable: false, annotation: None, value: element }];
+    inner.extend(body);
+    let length = Expr::Method(at("len", "name"), Box::new(items), Vec::new());
+    let zero = Expr::Int(at("0", "int"));
+    statements.push(Stmt::For { token: token.clone(), name: index, start: zero, stop: length, body: inner });
+    if statements.len() == 1 {
+        return statements.pop().unwrap();
+    }
+    // A block of its own, so the hidden holder is freed after the loop.
+    let truth = Expr::Bool(at("true", "true"));
+    Stmt::If { token, condition: truth, yes: statements, no: Vec::new() }
 }

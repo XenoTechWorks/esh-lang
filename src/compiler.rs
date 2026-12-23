@@ -1578,6 +1578,14 @@ impl Compiler {
                     }
                 };
                 if self.is_owned(&place.typ) {
+                    if let Expr::Index(_, _, index) = node {
+                        if matches!(index.as_ref(), Expr::Name(name) if name.text.starts_with("#index")) {
+                            return fail(
+                                token,
+                                format!("for ... in cannot copy out owned {} elements; loop over the indexes and use each in place: for i in 0..items.len() {{ items[i].method() }}", place.typ),
+                            );
+                        }
+                    }
                     if matches!(node, Expr::Index(..)) {
                         return fail(
                             token,
@@ -2366,6 +2374,9 @@ impl Compiler {
                 return fail(token, "an owned list must be stored in a variable before calling methods here (a `while` condition or the right side of `&&`, `||` or `??` may run several times or not at all)");
             }
             let element = list_element(&list_type).to_string();
+            if let Some(done) = self.list_extra_method(token, receiver, arguments, &element, &code, borrowed, mutable)? {
+                return Ok(done);
+            }
             let count = match name {
                 "len" | "pop" | "clear" => 0,
                 "add" | "get" | "remove" => 1,

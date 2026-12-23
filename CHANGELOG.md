@@ -51,6 +51,10 @@
 - Methods can be called on owned results directly (`make().len()`,
   `date.iso().as_str()`): the value is kept until the end of the block, and
   views into it are borrow checked like any local
+- `for x in items` over lists, arrays and the bytes of a `str`
+- New list methods: `sort`, `sort_desc`, `is_sorted`, `binary_search`, `min`,
+  `max`, `sum`, `contains`, `index_of`, `count`, `dedup`, `reverse`,
+  `truncate`, `first`, `last`, `copy`, `extend`, `fill`, `is_empty`
 - Structs may have no fields
 - Methods of a generic type are compiled only when called, so `Holder<String>`
   works even if one of its methods would copy a T
