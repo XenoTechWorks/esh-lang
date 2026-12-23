@@ -67,6 +67,10 @@ impl Compiler {
     ) -> CResult<(String, bool)> {
         self.scopes.push(OrderedMap::default());
         let outcome = self.block_body(nodes, result, parameters, self_binding);
+        if outcome.is_ok() {
+            let scope = self.scopes.last().cloned().unwrap_or_default();
+            self.note_scope_end(&scope);
+        }
         self.scopes.pop();
         outcome
     }
@@ -94,6 +98,8 @@ impl Compiler {
             }
             self.prelude = Vec::new();
             let start = lines.len();
+            self.node_types.clear();
+            self.receiver_types.clear();
             match node {
                 Stmt::Let { name, mutable, annotation, value, .. } => {
                     let (typ, code) = match annotation {
@@ -109,7 +115,9 @@ impl Compiler {
                         return fail(name, format!("borrowed {} cannot be stored yet", what));
                     }
                     self.check_type(name, &typ, false)?;
+                    let origins = self.origin_of(value);
                     let cname = self.bind(name, &typ, *mutable)?;
+                    self.note_flow(&cname, origins);
                     let ctype = self.c_type(&typ);
                     lines.push(format!("{} {} = {};", ctype, cname, code));
                 }
@@ -142,6 +150,9 @@ impl Compiler {
                         }
                     };
                     self.require(token, &actual, result)?;
+                    if let Some(value) = value {
+                        self.note_return(value);
+                    }
                     match &returned {
                         Some((_, cname)) if !self.moved.contains(cname) => {
                             self.moved.insert(cname.clone());
@@ -192,10 +203,14 @@ impl Compiler {
                     }
                 }
                 Stmt::While { token, condition, body } => {
+                    let loop_start = self.bc.as_mut().map(|bc| bc.begin_loop());
                     let (typ, condition) = self.expression(condition)?;
                     self.require(token, &typ, "bool")?;
                     let condition_steps = std::mem::take(&mut self.prelude);
                     let (body_code, _) = self.nested(body, result, true)?;
+                    if let (Some(bc), Some(start)) = (self.bc.as_mut(), loop_start) {
+                        bc.end_loop(start);
+                    }
                     lines.push(format!(
                         "while (true) {{\n{}\nif (!{}) break;\n{}\n}}",
                         condition_steps.join("\n"),
@@ -287,6 +302,8 @@ impl Compiler {
                 return fail(token, "borrowed parameters cannot be reassigned");
             }
             let (_, code) = self.expect(value, &typ)?;
+            let origins = self.origin_of(value);
+            self.note_flow(&cname, origins);
             return Ok(format!("{} = {};", cname, code));
         }
         let mut place = if matches!(target, Expr::Field(..) | Expr::Index(..)) { self.try_place(target)? } else { None };
@@ -306,18 +323,21 @@ impl Compiler {
         if self.is_owned(&place.typ) {
             return fail(target.token(), "owned values cannot be reassigned yet; use their methods");
         }
-        match &place.lvalue {
+        let line = match &place.lvalue {
             LValue::List { element, pointer, index } => {
                 let (_, value_code) = self.expect(value, element)?;
                 let setter = self.list_function(element, "set");
-                Ok(format!("{}({}, {}, {});", setter, pointer, index, value_code))
+                format!("{}({}, {}, {});", setter, pointer, index, value_code)
             }
-            LValue::No => fail(target.token(), "cannot assign to this expression"),
+            LValue::No => return fail(target.token(), "cannot assign to this expression"),
             LValue::Yes => {
                 let (_, value_code) = self.expect(value, &place.typ)?;
-                Ok(format!("{} = {};", place.code, value_code))
+                format!("{} = {};", place.code, value_code)
             }
-        }
+        };
+        // After compiling the value, so its views are known.
+        self.note_change(target, std::slice::from_ref(value), target.token());
+        Ok(line)
     }
 
     fn for_loop(&mut self, node: &Stmt, result: &str) -> CResult<String> {
@@ -349,11 +369,15 @@ impl Compiler {
         let end_name = self.temp(&start_type, &stop_code);
         let outer_steps = std::mem::take(&mut self.prelude);
         self.scopes.push(OrderedMap::default());
+        let loop_start = self.bc.as_mut().map(|bc| bc.begin_loop());
         let outcome = (|| -> CResult<(String, String)> {
             let cname = self.bind(name, &start_type, false)?;
             let (code, _) = self.nested(body, result, true)?;
             Ok((cname, code))
         })();
+        if let (Some(bc), Some(start)) = (self.bc.as_mut(), loop_start) {
+            bc.end_loop(start);
+        }
         self.scopes.pop();
         self.prelude = outer_steps;
         let (cname, code) = outcome?;
@@ -989,7 +1013,14 @@ impl Compiler {
         let params_c = if all_params.is_empty() { "void".to_string() } else { all_params.join(", ") };
         let signature = format!("{}{} {}({})", storage, self.c_type(&result), cname, params_c);
         let body = decl.body.as_ref().expect("function body");
-        let (code, returns) = self.block(body, &result, Some(&params), self_binding)?;
+        let saved_bc = self.bc.replace(crate::borrowck::BorrowState::new());
+        if self_binding.is_some() {
+            self.bc.as_mut().unwrap().define_self();
+        }
+        let compiled = self.block(body, &result, Some(&params), self_binding);
+        let facts = std::mem::replace(&mut self.bc, saved_bc);
+        let (code, returns) = compiled?;
+        facts.expect("borrow facts").check()?;
         if result != "void" && !returns {
             return fail(&decl.name, "function must return a value on every path");
         }

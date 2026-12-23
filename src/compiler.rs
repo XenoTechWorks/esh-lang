@@ -311,6 +311,15 @@ pub struct Compiler {
     pub links: Vec<String>,
     pub phase_ready: bool,
     pub generic_ids: usize,
+    /// Borrow facts for the function being compiled.
+    pub bc: Option<crate::borrowck::BorrowState>,
+    /// Types of expressions compiled in the current statement (by node address).
+    pub node_types: HashMap<*const Expr, String>,
+    /// Receiver types of method calls in the current statement.
+    pub receiver_types: HashMap<*const Expr, String>,
+    pub view_types: HashMap<String, bool>,
+    /// Declaration token of each local, by C name.
+    pub decl_tokens: HashMap<String, Token>,
 }
 
 pub fn split_generic(typ: &str) -> Option<(String, Vec<String>)> {
@@ -431,6 +440,11 @@ impl Compiler {
             links: Vec::new(),
             phase_ready: false,
             generic_ids: 0,
+            bc: None,
+            node_types: HashMap::new(),
+            receiver_types: HashMap::new(),
+            view_types: HashMap::new(),
+            decl_tokens: HashMap::new(),
         }
     }
 
@@ -928,6 +942,8 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
         self.counter += 1;
         let cname = format!("esh_v{}", self.counter);
         self.scopes.last_mut().unwrap().insert(name.clone(), (typ.to_string(), mutable, cname.clone()));
+        self.decl_tokens.insert(cname.clone(), token.clone());
+        self.note_define(&cname, name);
         Ok(cname)
     }
 
@@ -1119,6 +1135,7 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                     return Ok(None);
                 }
                 let (typ, mutable, cname) = self.variable(token)?;
+                self.note_use(&cname, token);
                 Ok(Some(Place { typ, code: cname, mutable, root: Some(token.clone()), lvalue: LValue::Yes }))
             }
             Expr::Field(_, base) | Expr::Index(_, base, _) => match self.try_place(base)? {
@@ -1286,6 +1303,9 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
 
     pub fn expression(&mut self, node: &Expr) -> CResult<Typed> {
         let (typ, code) = self.expression_code(node)?;
+        if self.bc.is_some() {
+            self.node_types.insert(node as *const Expr, typ.clone());
+        }
         if matches!(node.kind(), "call" | "method" | "field" | "construct" | "binary" | "unary" | "index")
             && typ != "void"
             && !typ.starts_with('&')
@@ -1309,6 +1329,7 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
             Expr::Name(token) => {
                 if self.lookup_local(&token.text).is_some() {
                     let (typ, _, name) = self.variable(token)?;
+                    self.note_use(&name, token);
                     if self.is_owned(&typ) {
                         return fail(token, "owned values cannot be copied; use move to transfer ownership");
                     }
@@ -1340,6 +1361,8 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                 if !self.is_owned(&typ) {
                     return fail(token, format!("type {} does not own resources and does not need move", typ));
                 }
+                self.note_use(&name, child_token);
+                self.note_move(&name, token);
                 self.moved.insert(name.clone());
                 Ok((typ, name))
             }
@@ -2043,6 +2066,9 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
         }
 
         let Place { typ, code, mutable, root, lvalue } = self.receiver(receiver)?;
+        if self.bc.is_some() {
+            self.receiver_types.insert(node as *const Expr, typ.clone());
+        }
 
         if name == "hash" && (is_numeric(&typ) || typ == "bool" || typ == "str" || self.is_enum(&typ)) {
             arity(0)?;
@@ -2072,6 +2098,7 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                     return fail(token, "set requires a mutable Box");
                 }
                 let (_, value) = self.expect(&arguments[0], &inner)?;
+                self.note_change(receiver, arguments, token);
                 return Ok(("void".into(), format!("(*{} = {})", code, value)));
             }
             return fail(token, format!("type {} has no method {}", typ, repr(name)));
@@ -2145,6 +2172,14 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
             for (argument, wanted) in arguments.iter().zip(expected.iter()) {
                 compiled.push(self.expect(argument, wanted)?.1);
             }
+            if matches!(name, "add" | "set" | "pop" | "clear") {
+                let stored: &[Expr] = match name {
+                    "add" => &arguments[..],
+                    "set" => &arguments[1..],
+                    _ => &[],
+                };
+                self.note_change(receiver, stored, token);
+            }
             if name == "len" {
                 return Ok(("i64".into(), format!("({}{}length)", code, if borrowed { "->" } else { "." })));
             }
@@ -2215,7 +2250,11 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                 }
             }
             let self_pointer = if borrowed { code.clone() } else { format!("&({})", code) };
-            return self.call_args(token, &info, arguments, vec![self_pointer]);
+            let called = self.call_args(token, &info, arguments, vec![self_pointer])?;
+            if is_mut {
+                self.note_change(receiver, arguments, token);
+            }
+            return Ok(called);
         }
         if typ == "str" {
             return self.string_method(token, &code, arguments);

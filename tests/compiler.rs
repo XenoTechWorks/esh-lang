@@ -848,3 +848,101 @@ export func draw(framebuffer: Ptr<u32>) {
     .unwrap();
     compile_freestanding_c(&code);
 }
+
+/// Views (`str` from an owned value, and anything holding one) must not
+/// outlive or alias their owner: the borrow checker's rejections.
+const BORROW_ERRORS: &[(&str, &str)] = &[
+    // Returning a view of a local.
+    ("import std.text.String\nfunc f() -> str {\n let s = String.from(\"x\")\n return s.as_str()\n}\nfunc main() {}", "cannot return a borrow of 's'"),
+    // Owned parameters are dropped by the callee too.
+    ("import std.text.String\nfunc f(s: String) -> str {\n return s.as_str()\n}\nfunc main() {}", "cannot return a borrow of 's'"),
+    // Changing the owner while a view is used later (the view could dangle after a reallocation).
+    ("import std.text.String\nfunc main() {\n let mut s = String.from(\"x\")\n let v = s.as_str()\n s.push(\"y\")\n print(v)\n}", "cannot change 's' while it is borrowed: 'v' borrows it (borrowed at line 4) and is still used at line 6"),
+    // Moving the owner while a struct holds a view of it.
+    ("import std.text.String\nstruct H { name: str }\nfunc main() {\n let s = String.from(\"x\")\n let h = H(name: s.as_str())\n let t = move s\n print(h.name)\n}", "cannot move 's' while it is borrowed"),
+    // A list outlives the String its element points into.
+    ("import std.text.String\nfunc main() {\n let mut names = List<str>()\n if true {\n  let s = String.from(\"x\")\n  names.add(s.as_str())\n }\n print(names.get(0))\n}", "'s' does not live long enough"),
+    // Elision: a function returning a view borrows from its arguments.
+    ("import std.text.String\nfunc pick(a: &String) -> str { return a.as_str() }\nfunc main() {\n let mut v = \"x\"\n if true {\n  let s = String.from(\"y\")\n  v = pick(&s)\n }\n print(v)\n}", "'s' does not live long enough"),
+    // An argument cannot borrow the value its call changes.
+    ("import std.text.String\nfunc main() {\n let mut s = String.from(\"x\")\n s.push(s.as_str())\n}", "an argument of this call borrows it"),
+    // Across loop iterations: v is printed at the top of the next iteration.
+    ("import std.text.String\nfunc main() {\n let mut s = String.from(\"x\")\n let mut v = \"start\"\n for i in 0..3 {\n  print(v)\n  v = s.as_str()\n  s.push(\"y\")\n }\n}", "cannot change 's' while it is borrowed"),
+    // Storing a view of a method's local in self.
+    ("import std.text.String\nstruct Keep {\n name: str\n mut func set() {\n  let s = String.from(\"x\")\n  self.name = s.as_str()\n }\n}\nfunc main() {\n let mut k = Keep(name: \"a\")\n k.set()\n}", "cannot store a borrow of 's' in self"),
+    // A struct that points into its own buffer would dangle when the buffer grows.
+    ("import std.text.String\nstruct Doc {\n buf: String\n view: str\n mut func grow() {\n  self.view = self.buf.as_str()\n  self.buf.push(\"more\")\n }\n}\nfunc main() {\n let mut d = Doc(buf: String.from(\"a\"), view: \"b\")\n d.grow()\n}", "cannot change 'self.buf' while it is borrowed"),
+    // drop() may read the views a value holds, so they must outlive it.
+    ("import std.text.String\nstruct Loud {\n name: str\n mut func drop() { print(self.name) }\n}\nfunc main() {\n let mut l = Loud(name: \"a\")\n let s = String.from(\"b\")\n l.name = s.as_str()\n}", "'s' does not live long enough"),
+];
+
+#[test]
+fn borrow_errors() {
+    let mut failures = Vec::new();
+    for (source, message) in BORROW_ERRORS {
+        match compile_source(source, false, &[]) {
+            Ok(_) => failures.push(format!("accepted:\n{}", source)),
+            Err(error) if !error.to_string().contains(message) => {
+                failures.push(format!("{}\n  expected {:?}, got {:?}", source, message, error.to_string()))
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(failures.is_empty(), "{} borrow case(s) failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Valid borrowing patterns: these must compile and run correctly.
+#[test]
+fn borrows_that_are_fine() {
+    expect_output(
+        r#"import std.text.String
+struct Named { name: str }
+struct Pair {
+    left: String
+    right: String
+    mut func touch() {
+        # Disjoint fields: reading one while changing the other is fine.
+        let view = self.left.as_str()
+        self.right.push("!")
+        print(view)
+    }
+}
+func longest(a: &String, b: &String) -> str {
+    if a.len() >= b.len() { return a.as_str() }
+    return b.as_str()
+}
+func first_word(text: str) -> str { return text }
+func main() {
+    let mut s = String.from("hello")
+    # Not used after the change: the borrow has ended.
+    let early = s.as_str()
+    print(early)
+    s.push(" world")
+    # A fresh view after the change is fine.
+    let mut v = "none"
+    s.push("!")
+    v = s.as_str()
+    print(v)
+    let other = String.from("hi")
+    print(longest(&s, &other))
+    let n = Named(name: first_word(s.as_str()))
+    print(n.name)
+    # Views created and used inside each loop iteration.
+    for i in 0..2 {
+        let line = s.as_str()
+        print(line.len())
+        s.push("?")
+    }
+    let mut p = Pair(left: String.from("L"), right: String.from("R"))
+    p.touch()
+    print(p.right.as_str())
+    # Static strings never borrow.
+    let mut names = List<str>()
+    names.add("static")
+    s.push(".")
+    print(names.get(0))
+}
+"#,
+        "hello\nhello world!\nhello world!\nhello world!\n12\n13\nL\nR!\nstatic\n",
+    );
+}

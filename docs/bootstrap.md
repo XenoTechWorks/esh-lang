@@ -284,6 +284,34 @@ memory wrapped in a type gets automatic cleanup, still with no GC.
 copying or moving it. Borrows are read-only, can only be passed as arguments,
 and cannot be stored or returned, so they can never outlive the value.
 
+**Views and lifetimes.** A `str` taken from an owned value (`text.as_str()`)
+points into that value's memory, and so does anything holding such a `str`: a
+struct field, a `List<str>`, a `Box`. The compiler checks views the way Rust
+checks references, with non-lexical lifetimes:
+
+- a view must not be used after its owner is dropped, so it cannot outlive the
+  block the owner lives in, be returned from the function that owns it, or be
+  stored in `self` from a local;
+- the owner cannot be moved or changed (a `mut` method, a list setter, an
+  assignment to it or its fields) while a view of it is still used later,
+  because growing a `String` can move its bytes;
+- a call cannot change a value that one of its own arguments borrows
+  (`s.push(s.as_str())`).
+
+A view only lives until its last use, and across loop iterations when it is
+used in the next one. Different fields are tracked separately, so reading
+`self.a` while changing `self.b` is fine. A function that returns a view is
+assumed to borrow from its arguments and its receiver (Rust's lifetime
+elision); string literals borrow nothing. Raw pointers (`Ptr`) are not
+tracked: `unsafe` code is trusted to keep its promises.
+
+```esh
+let mut s = String.from("hi")
+let v = s.as_str()
+s.push("!")       # error: cannot change 's' while it is borrowed: 'v' borrows it
+print(v)          # ...and is still used here
+```
+
 **Manual (`unsafe`).** `Ptr<T>` is a raw pointer that ESH never frees for you:
 
 ```esh
@@ -412,8 +440,8 @@ the first error, and `isize`/`usize` literal ranges assume a 64-bit target.
 
 Generic interfaces and generic methods, closures, owned dynamic objects
 (`Box<Interface>`), an `Option`/`Result` type (generic enums with payloads),
-`mut` interface methods, `defer`, `unsafe func`, slices, collections of owning values, a full borrow checker with
-lifetimes, allocation effects (`!alloc`), threads/atomics, formatter, LSP, and a package manager.
+`mut` interface methods, `defer`, `unsafe func`, slices, collections of owning values, explicit lifetime
+annotations, allocation effects (`!alloc`), threads/atomics, formatter, LSP, and a package manager.
 
 ## Path to writing the compiler in ESH
 

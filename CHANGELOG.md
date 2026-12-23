@@ -17,6 +17,10 @@
 - `install.sh` adds `esh` to PATH for Bash, Zsh, Fish and POSIX shells
 
 **Language**
+- Borrow checking for views, like Rust's lifetimes: a `str` taken from an
+  owned value (and any struct, list or Box holding one) cannot outlive its owner
+  or be used after the owner is moved or changed; checked per field, with
+  non-lexical lifetimes
 - `return name` moves an owned local out of a function, including inside
   control flow
 - `str.as_ptr()` and, inside `unsafe`, `Ptr<u8>.as_str()`

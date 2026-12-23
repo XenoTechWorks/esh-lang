@@ -4,6 +4,7 @@
 //! at scope exit, and manual memory is available inside `unsafe` blocks.
 
 pub mod ast;
+pub mod borrowck;
 pub mod cli;
 pub mod codegen;
 pub mod compiler;
@@ -14,6 +15,7 @@ pub mod parser;
 pub mod runtime;
 pub mod sha1;
 pub mod toml;
+pub mod views;
 
 use std::path::{Path, PathBuf};
 
