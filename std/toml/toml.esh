@@ -1,0 +1,625 @@
+package std.toml
+
+import std.json.*
+import std.text.*
+
+# TOML 1.0 configuration files, read into a std.json JsonDoc tree:
+#
+#     title = "demo"
+#     [server]
+#     host = "example.com"
+#     ports = [8080, 8081]
+#     [[users]]
+#     name = "ada"
+#
+#     let doc = parse_toml(text) ?? JsonDoc.new()
+#     print(doc.string_at(doc.find("server.host")))
+#     print(doc.int_at(doc.find("server.ports[1]")) ?? 0)
+#     print(doc.to_json().as_str())          # the same data as JSON
+#
+# Supported: comments, bare, quoted and dotted keys, all string forms
+# (basic, literal, multi-line), integers (decimal, hex, octal, binary,
+# underscores), floats (including inf and nan), booleans, arrays, inline
+# tables, [tables] and [[arrays of tables]]. Dates and times are kept as
+# strings exactly as written. Redefining a key or table is an error.
+
+func parse_toml(text: str) -> Result<JsonDoc, String> {
+    let mut parser = TomlParser.new(text)
+    parser.run()
+    if parser.failed() { return Err(parser.message()) }
+    return Ok(parser.take())
+}
+
+struct TomlParser {
+    priv source: String
+    priv at: i64
+    priv line: i64
+    priv doc: JsonDoc
+    priv current: i64
+    priv error: String
+    # Tables defined by a [header] (or by a key-value inside one): defining
+    # them again is an error.
+    priv defined: List<i64>
+    # Inline tables and arrays written as values: closed to later additions.
+    priv sealed: List<i64>
+
+    static func new(source: str) -> TomlParser {
+        return TomlParser(source: String.from(source), at: 0, line: 1, doc: JsonDoc.new(), current: 0, error: String.new(),
+                          defined: List<i64>(), sealed: List<i64>())
+    }
+
+    func failed() -> bool { return self.error.len() > 0 }
+    func message() -> String { return self.error.copy() }
+
+    func take() -> JsonDoc { return self.doc.copy() }
+
+    priv mut func fail(message: str) {
+        if self.error.len() > 0 { return }
+        self.error = String.from(message)
+        self.error.push(" on line ")
+        self.error.push_i64(self.line)
+    }
+
+    priv func peek() -> i64 {
+        if self.at >= self.source.len() { return -1 }
+        return self.source.byte_at(self.at)
+    }
+
+    priv func peek_at(offset: i64) -> i64 {
+        if self.at + offset >= self.source.len() { return -1 }
+        return self.source.byte_at(self.at + offset)
+    }
+
+    priv func looking_at(text: str) -> bool {
+        return self.at + text.len() <= self.source.len() && self.source.as_str().slice(self.at, self.at + text.len()) == text
+    }
+
+    # Spaces and tabs.
+    priv mut func skip_blank() {
+        while self.peek() == 32 || self.peek() == 9 { self.at = self.at + 1 }
+    }
+
+    # Blank space, newlines and comments (inside arrays).
+    priv mut func skip_all() {
+        while !self.failed() {
+            let byte = self.peek()
+            if byte == 32 || byte == 9 || byte == 13 {
+                self.at = self.at + 1
+            } else if byte == 10 {
+                self.at = self.at + 1
+                self.line = self.line + 1
+            } else if byte == 35 {
+                self.skip_comment()
+            } else {
+                return
+            }
+        }
+    }
+
+    priv mut func skip_comment() {
+        while self.peek() >= 0 && self.peek() != 10 {
+            let byte = self.peek()
+            if (byte < 32 && byte != 9) || byte == 127 {
+                self.fail("control character in a comment")
+                return
+            }
+            self.at = self.at + 1
+        }
+    }
+
+    # After a value or header: blank, an optional comment, then a newline.
+    priv mut func end_line() {
+        self.skip_blank()
+        if self.peek() == 35 { self.skip_comment() }
+        if self.peek() == 13 && self.peek_at(1) == 10 { self.at = self.at + 1 }
+        if self.peek() == 10 {
+            self.at = self.at + 1
+            self.line = self.line + 1
+            return
+        }
+        if self.peek() >= 0 { self.fail("expected the end of the line") }
+    }
+
+    mut func run() {
+        while !self.failed() {
+            self.skip_all()
+            if self.peek() < 0 { return }
+            if self.looking_at("[[") {
+                self.at = self.at + 2
+                self.array_table()
+            } else if self.peek() == 91 {
+                self.at = self.at + 1
+                self.table()
+            } else {
+                self.key_value(self.current)
+                if self.failed() { return }
+                self.end_line()
+            }
+        }
+    }
+
+    # One key (bare or quoted).
+    priv mut func key_part() -> String {
+        self.skip_blank()
+        let byte = self.peek()
+        if byte == 34 {
+            if self.looking_at("\"\"\"") {
+                self.fail("a key cannot be a multi-line string")
+                return String.new()
+            }
+            self.at = self.at + 1
+            return self.basic_string()
+        }
+        if byte == 39 {
+            if self.looking_at("'''") {
+                self.fail("a key cannot be a multi-line string")
+                return String.new()
+            }
+            self.at = self.at + 1
+            return self.literal_string()
+        }
+        let start = self.at
+        while is_bare_key_byte(self.peek()) { self.at = self.at + 1 }
+        if self.at == start {
+            self.fail("expected a key")
+            return String.new()
+        }
+        return String.from(self.source.as_str().slice(start, self.at))
+    }
+
+    # A dotted key as its parts.
+    priv mut func dotted_key() -> List<String> {
+        let mut parts = List<String>()
+        while !self.failed() {
+            parts.add(self.key_part())
+            self.skip_blank()
+            if self.peek() != 46 { break }
+            self.at = self.at + 1
+        }
+        return parts
+    }
+
+    # The table for a dotted path below `from`, creating tables as needed.
+    # For an array of tables, the path goes through its last element.
+    priv mut func walk(from: i64, parts: &List<String>, count: i64, explicit: bool) -> i64 {
+        let mut id = from
+        for i in 0..count {
+            let name = parts[i].as_str()
+            let mut next = self.doc.get(id, name)
+            if next < 0 {
+                next = self.doc.add_object(id, name)
+            } else if self.doc.is_array(next) {
+                if self.sealed.contains(next) {
+                    self.fail("cannot add to an array written as a value")
+                    return -1
+                }
+                next = self.doc.at(next, self.doc.len(next) - 1)
+            } else if !self.doc.is_object(next) {
+                self.fail("key is already a value, not a table")
+                return -1
+            } else if self.sealed.contains(next) {
+                self.fail("cannot add to an inline table")
+                return -1
+            } else if explicit && i == count - 1 && self.defined.contains(next) {
+                self.fail("table defined twice")
+                return -1
+            }
+            id = next
+        }
+        return id
+    }
+
+    priv mut func table() {
+        let parts = self.dotted_key()
+        if self.failed() { return }
+        self.skip_blank()
+        if self.peek() != 93 {
+            self.fail("expected ] after the table name")
+            return
+        }
+        self.at = self.at + 1
+        let id = self.walk(0, &parts, parts.len(), true)
+        if self.failed() { return }
+        if self.defined.contains(id) {
+            self.fail("table defined twice")
+            return
+        }
+        self.defined.add(id)
+        self.current = id
+        self.end_line()
+    }
+
+    priv mut func array_table() {
+        let parts = self.dotted_key()
+        if self.failed() { return }
+        self.skip_blank()
+        if !self.looking_at("]]") {
+            self.fail("expected ]] after the table name")
+            return
+        }
+        self.at = self.at + 2
+        let parent = self.walk(0, &parts, parts.len() - 1, false)
+        if self.failed() { return }
+        let name = parts[parts.len() - 1].as_str()
+        let mut array = self.doc.get(parent, name)
+        if array < 0 {
+            array = self.doc.add_array(parent, name)
+        } else if !self.doc.is_array(array) || self.sealed.contains(array) {
+            self.fail("key is already defined and is not an array of tables")
+            return
+        }
+        let table = self.doc.push_object(array)
+        self.defined.add(table)
+        self.current = table
+        self.end_line()
+    }
+
+    # key = value into `table`.
+    priv mut func key_value(table: i64) {
+        let parts = self.dotted_key()
+        if self.failed() { return }
+        self.skip_blank()
+        if self.peek() != 61 {
+            self.fail("expected = after the key")
+            return
+        }
+        self.at = self.at + 1
+        self.skip_blank()
+        let parent = self.walk(table, &parts, parts.len() - 1, false)
+        if self.failed() { return }
+        let name = parts[parts.len() - 1].as_str()
+        if self.doc.get(parent, name) >= 0 {
+            self.fail("key defined twice")
+            return
+        }
+        self.value(parent, name)
+    }
+
+    # A value stored under `name` in an object, or pushed onto an array.
+    priv mut func value(parent: i64, name: str) {
+        let byte = self.peek()
+        if byte == 34 {
+            let mut text = String.new()
+            if self.looking_at("\"\"\"") {
+                self.at = self.at + 3
+                text = self.multiline_basic()
+            } else {
+                self.at = self.at + 1
+                text = self.basic_string()
+            }
+            self.doc.set_string(parent, name, text.as_str())
+            return
+        }
+        if byte == 39 {
+            let mut text = String.new()
+            if self.looking_at("'''") {
+                self.at = self.at + 3
+                text = self.multiline_literal()
+            } else {
+                self.at = self.at + 1
+                text = self.literal_string()
+            }
+            self.doc.set_string(parent, name, text.as_str())
+            return
+        }
+        if byte == 91 {
+            self.at = self.at + 1
+            let array = self.doc.add_array(parent, name)
+            self.sealed.add(array)
+            while !self.failed() {
+                self.skip_all()
+                if self.peek() == 93 {
+                    self.at = self.at + 1
+                    return
+                }
+                self.value(array, "")
+                self.skip_all()
+                if self.peek() == 44 {
+                    self.at = self.at + 1
+                } else if self.peek() != 93 {
+                    self.fail("expected , or ] in an array")
+                }
+            }
+            return
+        }
+        if byte == 123 {
+            self.at = self.at + 1
+            let table = self.doc.add_object(parent, name)
+            self.skip_blank()
+            if self.peek() == 125 {
+                self.at = self.at + 1
+                self.sealed.add(table)
+                return
+            }
+            while !self.failed() {
+                self.key_value(table)
+                self.skip_blank()
+                if self.peek() == 125 {
+                    self.at = self.at + 1
+                    self.sealed.add(table)
+                    return
+                }
+                if self.peek() != 44 {
+                    self.fail("expected , or } in an inline table")
+                    return
+                }
+                self.at = self.at + 1
+            }
+            return
+        }
+        if self.looking_at("true") && !is_bare_key_byte(self.peek_at(4)) {
+            self.at = self.at + 4
+            self.doc.set_bool(parent, name, true)
+            return
+        }
+        if self.looking_at("false") && !is_bare_key_byte(self.peek_at(5)) {
+            self.at = self.at + 5
+            self.doc.set_bool(parent, name, false)
+            return
+        }
+        self.scalar(parent, name)
+    }
+
+    # Numbers, dates and times.
+    priv mut func scalar(parent: i64, name: str) {
+        let start = self.at
+        while true {
+            let byte = self.peek()
+            if byte < 0 || byte == 44 || byte == 93 || byte == 125 || byte == 35 || byte == 10 || byte == 13 { break }
+            # A space is only part of a value between a date and a time.
+            if byte == 32 || byte == 9 {
+                if self.at - start == 10 && is_digit(self.peek_at(1)) && self.source.byte_at(start + 4) == 45 {
+                    self.at = self.at + 1
+                    continue
+                }
+                break
+            }
+            self.at = self.at + 1
+        }
+        let raw_text = String.from(self.source.as_str().slice(start, self.at))
+        let raw = raw_text.as_str()
+        if raw.len() == 0 {
+            self.fail("expected a value")
+            return
+        }
+        if is_date_like(raw) {
+            self.doc.set_string(parent, name, raw)
+            return
+        }
+        if raw == "inf" || raw == "+inf" {
+            self.doc.set_float(parent, name, 1.0 / zero())
+            return
+        }
+        if raw == "-inf" {
+            self.doc.set_float(parent, name, -1.0 / zero())
+            return
+        }
+        if raw == "nan" || raw == "+nan" || raw == "-nan" {
+            self.doc.set_float(parent, name, zero() / zero())
+            return
+        }
+        let clean = without_underscores(raw)
+        if !underscores_ok(raw) {
+            self.fail("misplaced _ in a number")
+            return
+        }
+        let body = clean.as_str()
+        if body.starts_with("0x") || body.starts_with("0o") || body.starts_with("0b") {
+            let mut radix: u64 = 16
+            if body.starts_with("0o") { radix = 8 }
+            if body.starts_with("0b") { radix = 2 }
+            let digits = body.slice(2, body.len())
+            if digits.len() == 0 {
+                self.fail("a number needs digits")
+                return
+            }
+            for byte in digits {
+                if digit_value(byte) < 0 || digit_value(byte).to_u64() >= radix {
+                    self.fail("bad digit in a number")
+                    return
+                }
+            }
+            self.doc.set_int(parent, name, parse_u64_radix_or(digits, radix, 0).to_i64())
+            return
+        }
+        let unsigned = without_prefix(without_prefix(body, "+"), "-")
+        if unsigned.len() > 1 && unsigned.starts_with("0") && is_digit(unsigned.byte_at(1)) {
+            self.fail("leading zeros are not allowed")
+            return
+        }
+        let plain = without_prefix(body, "+")
+        if is_integer(plain) {
+            self.doc.set_int(parent, name, parse_i64_or(plain, 0))
+            return
+        }
+        if is_number(plain) && is_digit(unsigned.byte_at(0)) && !plain.ends_with(".") && find(plain, ".e") < 0 && find(plain, ".E") < 0 {
+            self.doc.set_float(parent, name, parse_f64_or(plain, 0.0))
+            return
+        }
+        self.fail("not a valid value")
+    }
+
+    # After the opening quote; ends after the closing quote.
+    priv mut func basic_string() -> String {
+        let mut out = String.new()
+        while !self.failed() {
+            let byte = self.peek()
+            if byte < 0 || byte == 10 {
+                self.fail("unterminated string")
+                return out
+            }
+            self.at = self.at + 1
+            if byte == 34 { return out }
+            if byte == 92 {
+                let code = self.escape()
+                if code < 0 { return out }
+                out.push_char(code)
+                continue
+            }
+            if (byte < 32 && byte != 9) || byte == 127 {
+                self.fail("control character in a string")
+                return out
+            }
+            out.push_byte(byte)
+        }
+        return out
+    }
+
+    # After a backslash: the code point it stands for, or -1 after an error.
+    priv mut func escape() -> i64 {
+        let byte = self.peek()
+        self.at = self.at + 1
+        if byte == 98 { return 8 }
+        if byte == 116 { return 9 }
+        if byte == 110 { return 10 }
+        if byte == 102 { return 12 }
+        if byte == 114 { return 13 }
+        if byte == 101 { return 27 }
+        if byte == 34 { return 34 }
+        if byte == 92 { return 92 }
+        if byte == 117 || byte == 85 {
+            let mut digits = 4
+            if byte == 85 { digits = 8 }
+            if self.at + digits > self.source.len() {
+                self.fail("short unicode escape")
+                return -1
+            }
+            let mut code = 0
+            for i in 0..digits {
+                let value = digit_value(self.source.byte_at(self.at + i))
+                if value < 0 || value > 15 {
+                    self.fail("bad unicode escape")
+                    return -1
+                }
+                code = code * 16 + value
+            }
+            self.at = self.at + digits
+            if code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF) {
+                self.fail("escape is not a unicode scalar value")
+                return -1
+            }
+            return code
+        }
+        self.fail("unknown escape")
+        return -1
+    }
+
+    priv mut func literal_string() -> String {
+        let start = self.at
+        while true {
+            let byte = self.peek()
+            if byte < 0 || byte == 10 {
+                self.fail("unterminated string")
+                return String.new()
+            }
+            self.at = self.at + 1
+            if byte == 39 { return String.from(self.source.as_str().slice(start, self.at - 1)) }
+        }
+        return String.new()
+    }
+
+    # After the opening """; a newline right after it is dropped, and a
+    # backslash at the end of a line removes the line break and the
+    # whitespace that follows.
+    priv mut func multiline_basic() -> String {
+        let mut out = String.new()
+        self.skip_first_newline()
+        while !self.failed() {
+            if self.peek() < 0 {
+                self.fail("unterminated multi-line string")
+                return out
+            }
+            if self.looking_at("\"\"\"") {
+                # Up to two more quotes may belong to the content.
+                let mut extra = 0
+                while extra < 2 && self.peek_at(3 + extra) == 34 { extra = extra + 1 }
+                for i in 0..extra { out.push("\"") }
+                self.at = self.at + 3 + extra
+                return out
+            }
+            let byte = self.peek()
+            self.at = self.at + 1
+            if byte == 10 { self.line = self.line + 1 }
+            if byte == 92 {
+                # Line-ending backslash?
+                let mut ahead = self.at
+                while ahead < self.source.len() && (self.source.byte_at(ahead) == 32 || self.source.byte_at(ahead) == 9 || self.source.byte_at(ahead) == 13) { ahead = ahead + 1 }
+                if ahead < self.source.len() && self.source.byte_at(ahead) == 10 {
+                    self.at = ahead
+                    while self.peek() == 32 || self.peek() == 9 || self.peek() == 10 || self.peek() == 13 {
+                        if self.peek() == 10 { self.line = self.line + 1 }
+                        self.at = self.at + 1
+                    }
+                    continue
+                }
+                let code = self.escape()
+                if code < 0 { return out }
+                out.push_char(code)
+                continue
+            }
+            out.push_byte(byte)
+        }
+        return out
+    }
+
+    priv mut func skip_first_newline() {
+        if self.peek() == 13 && self.peek_at(1) == 10 { self.at = self.at + 1 }
+        if self.peek() == 10 {
+            self.at = self.at + 1
+            self.line = self.line + 1
+        }
+    }
+
+    # After the opening '''; no escapes.
+    priv mut func multiline_literal() -> String {
+        self.skip_first_newline()
+        let start = self.at
+        while !self.failed() {
+            if self.peek() < 0 {
+                self.fail("unterminated multi-line string")
+                return String.new()
+            }
+            if self.looking_at("'''") {
+                let mut extra = 0
+                while extra < 2 && self.peek_at(3 + extra) == 39 { extra = extra + 1 }
+                let end = self.at + extra
+                self.at = end + 3
+                return String.from(self.source.as_str().slice(start, end))
+            }
+            if self.peek() == 10 { self.line = self.line + 1 }
+            self.at = self.at + 1
+        }
+        return String.new()
+    }
+}
+
+func is_bare_key_byte(byte: i64) -> bool {
+    return is_alnum(byte) || byte == 95 || byte == 45
+}
+
+# 1979-05-27, 07:32:00, 1979-05-27T07:32:00Z and similar.
+func is_date_like(raw: str) -> bool {
+    if raw.len() >= 10 && is_digit(raw.byte_at(0)) && raw.byte_at(4) == 45 && raw.byte_at(7) == 45 { return true }
+    return raw.len() >= 8 && is_digit(raw.byte_at(0)) && raw.byte_at(2) == 58 && raw.byte_at(5) == 58
+}
+
+func without_underscores(raw: str) -> String {
+    let mut out = String.new()
+    for byte in raw {
+        if byte != 95 { out.push_byte(byte) }
+    }
+    return out
+}
+
+# Each _ must sit between two digits.
+func underscores_ok(raw: str) -> bool {
+    for i in 0..raw.len() {
+        if raw.byte_at(i) == 95 {
+            if i == 0 || i == raw.len() - 1 { return false }
+            if !is_hex_digit(raw.byte_at(i - 1)) || !is_hex_digit(raw.byte_at(i + 1)) { return false }
+        }
+    }
+    return true
+}
+
+func zero() -> f64 { return 0.0 }

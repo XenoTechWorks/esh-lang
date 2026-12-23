@@ -1,0 +1,105 @@
+import std.hash.*
+import std.json.*
+import std.toml.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func show_toml(source: str) {
+    match parse_toml(source) {
+        Ok(doc) => { say(doc.to_json()) }
+        Err(message) => {
+            let mut line = String.from("error: ")
+            line.push(message.as_str())
+            say(move line)
+        }
+    }
+}
+
+func main() {
+    # digests (FIPS and RFC test vectors)
+    say(sha1("abc"))
+    say(sha1(""))
+    say(sha512("abc"))
+    say(md5(""))
+    say(md5("The quick brown fox jumps over the lazy dog"))
+    say(hmac_sha256_hex("key", "The quick brown fox jumps over the lazy dog"))
+    say(hmac_sha1_hex("key", "The quick brown fox jumps over the lazy dog"))
+    say(hmac_sha512_hex("Jefe", "what do ya want for nothing?"))
+    let mut long = Sha512.new()
+    for i in 0..1000 { long.update("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") }
+    say(long.finish_hex())
+    let password = bytes_of("password")
+    let salt = bytes_of("salt")
+    let derived = pbkdf2_sha256(&password, &salt, 2, 20)
+    say(hex_of(&derived))
+    let a = bytes_of("same")
+    let b = bytes_of("same")
+    let c = bytes_of("diff")
+    print(constant_time_equals(&a, &b))
+    print(constant_time_equals(&a, &c))
+
+    # JsonDoc: parse, query, edit, write
+    let source = "{\"name\": \"esh\", \"version\": 2, \"ratio\": 0.5, \"tags\": [\"fast\", \"safe\", {\"deep\": [1, 2, null]}], \"ok\": true, \"none\": null, \"esc\": \"a\\\"b\\u00e9\"}"
+    let doc = JsonDoc.parse(source) ?? JsonDoc.new()
+    print(doc.string_at(doc.find("name")))
+    print(doc.int_at(doc.find("version")) ?? -1)
+    print(doc.float_at(doc.find("ratio")) ?? -1.0)
+    print(doc.string_at(doc.find("tags[1]")))
+    print(doc.int_at(doc.find("tags[2].deep[1]")) ?? -1)
+    print(doc.is_null(doc.find("tags[2].deep[2]")))
+    print(doc.find("tags[9]"))
+    print(doc.find("missing.key"))
+    print(doc.bool_at(doc.find("ok")) ?? false)
+    print(doc.string_at(doc.find("esc")))
+    print(doc.len(doc.find("tags")))
+    let keys = doc.children(doc.root())
+    let mut key_line = String.new()
+    for id in keys {
+        key_line.push(doc.key_of(id))
+        key_line.push(" ")
+    }
+    say(move key_line)
+    say(doc.to_json())
+    let mut edited = doc.copy()
+    let root = edited.root()
+    edited.set_int(root, "version", 3)
+    edited.remove(root, "none")
+    let tags = edited.find("tags")
+    edited.remove_at(tags, 0)
+    edited.push_string(tags, "new")
+    let extra = edited.add_object(root, "extra")
+    edited.set_bool(extra, "nested", false)
+    let list = edited.add_array(extra, "list")
+    edited.push_float(list, 1.5)
+    edited.push_int(list, -7)
+    let inner = edited.push_object(list)
+    edited.set_null(inner, "n")
+    say(edited.to_json())
+    say(edited.to_json_pretty(2))
+    say(doc.to_json())
+    for bad in ["{\"a\": }", "[1, 2", "{\"a\" 1}", ""] {
+        match JsonDoc.parse(bad) {
+            Ok(d) => { say(d.to_json()) }
+            Err(message) => { say(move message) }
+        }
+    }
+    let scalar = JsonDoc.parse("\"just text\"") ?? JsonDoc.new()
+    say(scalar.to_json())
+
+    # TOML (examples from the TOML 1.0 specification)
+    let config = "# This is a TOML document\n\ntitle = \"TOML Example\"\n\n[owner]\nname = \"Tom Preston-Werner\"\ndob = 1979-05-27T07:32:00-08:00\n\n[database]\nenabled = true\nports = [ 8000, 8001, 8002 ]\ndata = [ [\"delta\", \"phi\"], [3.14] ]\ntemp_targets = { cpu = 79.5, case = 72.0 }\n\n[servers]\n\n[servers.alpha]\nip = \"10.0.0.1\"\nrole = \"frontend\"\n\n[servers.beta]\nip = \"10.0.0.2\"\nrole = \"backend\"\n"
+    show_toml(config)
+    let parsed = parse_toml(config) ?? JsonDoc.new()
+    print(parsed.string_at(parsed.find("servers.beta.role")))
+    print(parsed.float_at(parsed.find("database.temp_targets.cpu")) ?? 0.0)
+    print(parsed.int_at(parsed.find("database.ports[2]")) ?? 0)
+    show_toml("[[fruits]]\nname = \"apple\"\n\n[fruits.physical]  # subtable\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]  # nested array of tables\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n")
+    show_toml("int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_000\nhex = 0xDEAD_beef\noct = 0o755\nbin = 0b11010110\nflt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n")
+    show_toml("str = \"I'm a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"\nwinpath = 'C:\\Users\\nodejs\\templates'\nregex = '<\\i\\c*\\s*>'\nstr1 = \"\"\"\nRoses are red\nViolets are blue\"\"\"\nstr2 = \"\"\"\nThe quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog.\"\"\"\nstr3 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr4 = \"\"\"Here are fifteen quotation marks: \"\"\\\"\"\"\\\"\"\"\\\"\"\"\\\"\"\"\\\".\"\"\"\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n'''\nquot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr5 = ''''That,' she said, 'is still pointless.''''\n")
+    show_toml("name = \"Orange\"\nphysical.color = \"orange\"\nphysical.shape = \"round\"\nsite.\"google.com\" = true\n\"quoted key\" = 1\n'literal key' = 2\nbare-key_1 = 3\npoint = { x = 1, y = 2, nested.deep = [] }\nempty = {}\nmixed = [ 1, \"two\", [3], { four = 4 }, ]\nmulti = [\n  1, # one\n  2,\n]\nld = 1979-05-27\nlt = 07:32:00\nldt = 1979-05-27 07:32:00.999\n")
+    show_toml("sf1 = inf\nsf2 = +inf\nsf3 = -inf\n")
+    for bad in ["a = 1\na = 2", "[t]\n[t]", "a = { b = 1 }\na.c = 2", "key = ", "= 1", "a = 01", "a = 1_", "a = 1__0", "a = \"unterminated", "a = 1 b = 2", "a = [1 2]", "a = \"\\q\"", "[x]\ny = 1\n[x.y]\n", "a = .5", "a = 5.", "a = tru", "arr = [1]\n[[arr]]\n", "s = \"\"\"never closed"] {
+        show_toml(bad)
+    }
+}

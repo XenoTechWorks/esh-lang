@@ -1,0 +1,413 @@
+package std.json
+
+import std.text.*
+
+# A JSON document as a tree you can query and edit. Nodes live in one arena
+# and are named by i64 ids, so there are no references to keep alive and
+# the whole tree is freed at once.
+#
+#     let doc = JsonDoc.parse("{\"user\": {\"name\": \"Ada\", \"langs\": [\"esh\", \"zig\"]}}") ?? JsonDoc.new()
+#     let name = doc.find("user.name")                 # a node id, or -1
+#     print(doc.string_at(name))                       # Ada
+#     print(doc.string_at(doc.find("user.langs[1]")))  # zig
+#
+#     let mut out = JsonDoc.new()
+#     let root = out.root()                            # starts as an object
+#     out.set_string(root, "status", "ok")
+#     let items = out.add_array(root, "items")
+#     out.push_int(items, 3)
+#     print(out.to_json().as_str())                    # {"status":"ok","items":[3]}
+#
+# Object members keep their order. Setting an existing key replaces its
+# value in place. Ids of nodes that were replaced or removed must not be
+# used again.
+
+enum JsonKind { Null, Bool, Int, Float, Text, Array, Object }
+
+struct JsonDoc {
+    priv kinds: List<JsonKind>
+    priv numbers: List<f64>
+    priv integers: List<i64>
+    priv texts: List<String>
+    # Key under the parent object ("" in arrays).
+    priv keys: List<String>
+    priv first_child: List<i64>
+    priv last_child: List<i64>
+    priv next_sibling: List<i64>
+    priv child_count: List<i64>
+
+    # A document whose root is an empty object.
+    static func new() -> JsonDoc {
+        let mut doc = JsonDoc(kinds: List<JsonKind>(), numbers: List<f64>(), integers: List<i64>(),
+                              texts: List<String>(), keys: List<String>(), first_child: List<i64>(),
+                              last_child: List<i64>(), next_sibling: List<i64>(), child_count: List<i64>())
+        doc.node(JsonKind.Object, "")
+        return doc
+    }
+
+    # Parses one JSON value. Err holds the message and byte offset.
+    static func parse(text: str) -> Result<JsonDoc, String> {
+        let mut doc = JsonDoc.new()
+        let mut reader = JsonReader.new(text)
+        # Open containers; the root slot (0) is reused for the first value.
+        let mut stack = List<i64>()
+        let mut pending_key = String.new()
+        let mut first = true
+        while true {
+            let token = reader.next()
+            if token == JsonToken.End { break }
+            if token == JsonToken.Error {
+                let mut message = String.from(reader.error())
+                message.push(" at byte ")
+                message.push_i64(reader.error_at())
+                return Err(move message)
+            }
+            if token == JsonToken.Key {
+                pending_key = reader.text()
+                continue
+            }
+            if token == JsonToken.ObjectEnd || token == JsonToken.ArrayEnd {
+                let ignored = stack.pop()
+                continue
+            }
+            let mut kind = JsonKind.Null
+            if token == JsonToken.ObjectStart { kind = JsonKind.Object }
+            if token == JsonToken.ArrayStart { kind = JsonKind.Array }
+            if token == JsonToken.True || token == JsonToken.False { kind = JsonKind.Bool }
+            if token == JsonToken.String { kind = JsonKind.Text }
+            if token == JsonToken.Number {
+                kind = JsonKind.Float
+                if reader.int().is_some() { kind = JsonKind.Int }
+            }
+            let mut id = 0
+            if first {
+                doc.kinds.set(0, kind)
+                first = false
+            } else {
+                let parent = stack.last() ?? 0
+                id = doc.node(kind, pending_key.as_str())
+                doc.attach(parent, id)
+            }
+            if token == JsonToken.True { doc.integers.set(id, 1) }
+            if token == JsonToken.String { doc.texts[id] = reader.text() }
+            if token == JsonToken.Number {
+                doc.numbers.set(id, reader.number())
+                doc.integers.set(id, reader.int() ?? 0)
+            }
+            if kind == JsonKind.Object || kind == JsonKind.Array { stack.add(id) }
+            pending_key = String.new()
+        }
+        return Ok(move doc)
+    }
+
+    func root() -> i64 { return 0 }
+
+    func copy() -> JsonDoc {
+        let mut texts = List<String>()
+        let mut keys = List<String>()
+        for i in 0..self.texts.len() {
+            texts.add(self.texts[i].copy())
+            keys.add(self.keys[i].copy())
+        }
+        return JsonDoc(kinds: self.kinds.copy(), numbers: self.numbers.copy(), integers: self.integers.copy(),
+                       texts: move texts, keys: move keys, first_child: self.first_child.copy(),
+                       last_child: self.last_child.copy(), next_sibling: self.next_sibling.copy(),
+                       child_count: self.child_count.copy())
+    }
+
+    # How many nodes exist (including replaced ones).
+    func node_count() -> i64 { return self.kinds.len() }
+
+    priv mut func node(kind: JsonKind, key: str) -> i64 {
+        self.kinds.add(kind)
+        self.numbers.add(0.0)
+        self.integers.add(0)
+        self.texts.add(String.new())
+        self.keys.add(String.from(key))
+        self.first_child.add(-1)
+        self.last_child.add(-1)
+        self.next_sibling.add(-1)
+        self.child_count.add(0)
+        return self.kinds.len() - 1
+    }
+
+    priv mut func attach(parent: i64, child: i64) {
+        let last = self.last_child.get(parent)
+        if last < 0 { self.first_child.set(parent, child) } else { self.next_sibling.set(last, child) }
+        self.last_child.set(parent, child)
+        self.child_count.set(parent, self.child_count.get(parent) + 1)
+    }
+
+    # ----- reading ------------------------------------------------------------
+
+    func kind(id: i64) -> JsonKind { return self.kinds.get(id) }
+    func is_null(id: i64) -> bool { return id < 0 || self.kinds.get(id) == JsonKind.Null }
+    func is_object(id: i64) -> bool { return id >= 0 && self.kinds.get(id) == JsonKind.Object }
+    func is_array(id: i64) -> bool { return id >= 0 && self.kinds.get(id) == JsonKind.Array }
+    func is_string(id: i64) -> bool { return id >= 0 && self.kinds.get(id) == JsonKind.Text }
+    func is_number(id: i64) -> bool {
+        return id >= 0 && (self.kinds.get(id) == JsonKind.Int || self.kinds.get(id) == JsonKind.Float)
+    }
+
+    # Members of an object or items of an array.
+    func len(id: i64) -> i64 {
+        if id < 0 { return 0 }
+        return self.child_count.get(id)
+    }
+
+    # A member's value by key, or -1.
+    func get(id: i64, key: str) -> i64 {
+        if !self.is_object(id) { return -1 }
+        let mut child = self.first_child.get(id)
+        while child >= 0 {
+            if self.keys[child].equals_str(key) { return child }
+            child = self.next_sibling.get(child)
+        }
+        return -1
+    }
+
+    # The index-th item of an array (or member of an object), or -1.
+    func at(id: i64, index: i64) -> i64 {
+        if id < 0 || index < 0 { return -1 }
+        let mut child = self.first_child.get(id)
+        let mut i = 0
+        while child >= 0 {
+            if i == index { return child }
+            child = self.next_sibling.get(child)
+            i = i + 1
+        }
+        return -1
+    }
+
+    # Children in order (items of an array, member values of an object).
+    func children(id: i64) -> List<i64> {
+        let mut out = List<i64>()
+        if id < 0 { return out }
+        let mut child = self.first_child.get(id)
+        while child >= 0 {
+            out.add(child)
+            child = self.next_sibling.get(child)
+        }
+        return out
+    }
+
+    # The key a member has in its object.
+    func key_of(id: i64) -> str { return self.keys[id].as_str() }
+
+    # Follows a path like "servers[0].host" or "a.b.c" from the root; -1 if
+    # any step is missing. Keys containing "." or "[" need get().
+    func find(path: str) -> i64 { return self.find_from(0, path) }
+
+    func find_from(start: i64, path: str) -> i64 {
+        let mut id = start
+        let mut i = 0
+        while i < path.len() && id >= 0 {
+            let byte = path.byte_at(i)
+            if byte == 46 {
+                i = i + 1
+                continue
+            }
+            if byte == 91 {
+                let close = find_from(path, "]", i)
+                if close < 0 { return -1 }
+                let index_text = path.slice(i + 1, close)
+                if !is_integer(index_text) { return -1 }
+                id = self.at(id, parse_i64_or(index_text, -1))
+                i = close + 1
+                continue
+            }
+            let mut end = i
+            while end < path.len() && path.byte_at(end) != 46 && path.byte_at(end) != 91 { end = end + 1 }
+            id = self.get(id, path.slice(i, end))
+            i = end
+        }
+        return id
+    }
+
+    # "" unless the node is a string.
+    func string_at(id: i64) -> str {
+        if !self.is_string(id) { return "" }
+        return self.texts[id].as_str()
+    }
+
+    func string_or(id: i64, fallback: str) -> str {
+        if !self.is_string(id) { return fallback }
+        return self.texts[id].as_str()
+    }
+
+    # Whole numbers as i64; a float only when it is a whole number.
+    func int_at(id: i64) -> Option<i64> {
+        if id < 0 { return None }
+        let kind = self.kinds.get(id)
+        if kind == JsonKind.Int { return Some(self.integers.get(id)) }
+        if kind == JsonKind.Float {
+            let value = self.numbers.get(id)
+            if value == value.to_i64().to_f64() { return Some(value.to_i64()) }
+        }
+        return None
+    }
+
+    func float_at(id: i64) -> Option<f64> {
+        if id < 0 { return None }
+        let kind = self.kinds.get(id)
+        if kind == JsonKind.Int { return Some(self.integers.get(id).to_f64()) }
+        if kind == JsonKind.Float { return Some(self.numbers.get(id)) }
+        return None
+    }
+
+    func bool_at(id: i64) -> Option<bool> {
+        if id < 0 || self.kinds.get(id) != JsonKind.Bool { return None }
+        return Some(self.integers.get(id) == 1)
+    }
+
+    # ----- editing -----------------------------------------------------------
+
+    # A new member of an object, replacing one with the same key; or a new
+    # item at the end of an array when `parent` is an array (key ignored).
+    priv mut func member(parent: i64, key: str, kind: JsonKind) -> i64 {
+        if !self.is_object(parent) && !self.is_array(parent) { panic("JsonDoc: parent is not an object or array") }
+        if self.is_object(parent) {
+            let existing = self.get(parent, key)
+            if existing >= 0 {
+                # Reset in place so the member keeps its position.
+                self.kinds.set(existing, kind)
+                self.first_child.set(existing, -1)
+                self.last_child.set(existing, -1)
+                self.child_count.set(existing, 0)
+                self.integers.set(existing, 0)
+                self.numbers.set(existing, 0.0)
+                self.texts[existing] = String.new()
+                return existing
+            }
+        }
+        let mut name = key
+        if self.is_array(parent) { name = "" }
+        let id = self.node(kind, name)
+        self.attach(parent, id)
+        return id
+    }
+
+    mut func set_string(parent: i64, key: str, value: str) -> i64 {
+        let id = self.member(parent, key, JsonKind.Text)
+        self.texts[id] = String.from(value)
+        return id
+    }
+
+    mut func set_int(parent: i64, key: str, value: i64) -> i64 {
+        let id = self.member(parent, key, JsonKind.Int)
+        self.integers.set(id, value)
+        self.numbers.set(id, value.to_f64())
+        return id
+    }
+
+    mut func set_float(parent: i64, key: str, value: f64) -> i64 {
+        let id = self.member(parent, key, JsonKind.Float)
+        self.numbers.set(id, value)
+        return id
+    }
+
+    mut func set_bool(parent: i64, key: str, value: bool) -> i64 {
+        let id = self.member(parent, key, JsonKind.Bool)
+        if value { self.integers.set(id, 1) }
+        return id
+    }
+
+    mut func set_null(parent: i64, key: str) -> i64 { return self.member(parent, key, JsonKind.Null) }
+
+    mut func add_object(parent: i64, key: str) -> i64 { return self.member(parent, key, JsonKind.Object) }
+
+    mut func add_array(parent: i64, key: str) -> i64 { return self.member(parent, key, JsonKind.Array) }
+
+    # Array items.
+    mut func push_string(array: i64, value: str) -> i64 { return self.set_string(array, "", value) }
+    mut func push_int(array: i64, value: i64) -> i64 { return self.set_int(array, "", value) }
+    mut func push_float(array: i64, value: f64) -> i64 { return self.set_float(array, "", value) }
+    mut func push_bool(array: i64, value: bool) -> i64 { return self.set_bool(array, "", value) }
+    mut func push_object(array: i64) -> i64 { return self.add_object(array, "") }
+    mut func push_array(array: i64) -> i64 { return self.add_array(array, "") }
+
+    # Detaches a member by key; false if absent.
+    mut func remove(parent: i64, key: str) -> bool {
+        let target = self.get(parent, key)
+        if target < 0 { return false }
+        return self.detach(parent, target)
+    }
+
+    # Detaches the index-th item of an array; false if out of range.
+    mut func remove_at(parent: i64, index: i64) -> bool {
+        let target = self.at(parent, index)
+        if target < 0 { return false }
+        return self.detach(parent, target)
+    }
+
+    priv mut func detach(parent: i64, target: i64) -> bool {
+        let mut previous = -1
+        let mut child = self.first_child.get(parent)
+        while child >= 0 && child != target {
+            previous = child
+            child = self.next_sibling.get(child)
+        }
+        if child < 0 { return false }
+        let after = self.next_sibling.get(target)
+        if previous < 0 { self.first_child.set(parent, after) } else { self.next_sibling.set(previous, after) }
+        if self.last_child.get(parent) == target { self.last_child.set(parent, previous) }
+        self.child_count.set(parent, self.child_count.get(parent) - 1)
+        return true
+    }
+
+    # ----- writing ------------------------------------------------------------
+
+    func to_json() -> String { return self.emit(0, 0, 0) }
+
+    # Indented with `spaces` per level.
+    func to_json_pretty(spaces: i64) -> String { return self.emit(0, spaces, 0) }
+
+    # The node at `id` as JSON text.
+    func node_json(id: i64) -> String { return self.emit(id, 0, 0) }
+
+    priv func emit(id: i64, spaces: i64, depth: i64) -> String {
+        let kind = self.kinds.get(id)
+        if kind == JsonKind.Null { return String.from("null") }
+        if kind == JsonKind.Bool {
+            if self.integers.get(id) == 1 { return String.from("true") }
+            return String.from("false")
+        }
+        if kind == JsonKind.Int {
+            let mut out = String.new()
+            out.push_i64(self.integers.get(id))
+            return out
+        }
+        if kind == JsonKind.Float {
+            let mut writer = JsonWriter.new()
+            writer.float(self.numbers.get(id))
+            return writer.text()
+        }
+        if kind == JsonKind.Text { return quote(self.texts[id].as_str()) }
+        let object = kind == JsonKind.Object
+        let mut out = String.new()
+        if object { out.push("{") } else { out.push("[") }
+        let mut child = self.first_child.get(id)
+        let mut first = true
+        while child >= 0 {
+            if !first { out.push(",") }
+            first = false
+            if spaces > 0 {
+                out.push("\n")
+                out.push_repeated(32, spaces * (depth + 1))
+            }
+            if object {
+                out.push(quote(self.keys[child].as_str()).as_str())
+                out.push(":")
+                if spaces > 0 { out.push(" ") }
+            }
+            out.push(self.emit(child, spaces, depth + 1).as_str())
+            child = self.next_sibling.get(child)
+        }
+        if spaces > 0 && !first {
+            out.push("\n")
+            out.push_repeated(32, spaces * depth)
+        }
+        if object { out.push("}") } else { out.push("]") }
+        return out
+    }
+}

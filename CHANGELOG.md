@@ -85,7 +85,10 @@
   `std.semver`, `std.uuid`, `std.ini`, `std.compress` (DEFLATE, gzip, zlib),
   `std.url`, `std.diff`, `std.matrix`, `std.template`, `std.table`, and
   `std.color`; `LruCache` in `std.collections`; `read_bytes` and
-  `write_bytes` in `std.fs`
+  `write_bytes` in `std.fs`; SHA-1, SHA-512, MD5, HMAC and PBKDF2 in
+  `std.hash`; `JsonDoc` (a JSON tree) in `std.json`; `std.toml`
+- Fixed: `parse_f64_or` (and so JSON, CSV and TOML numbers) is now
+  correctly rounded; before, values like 3.14 could come back one bit off
 - `std.collections`: `HashMap` gains `get` (an Option), `remove`, `take`,
   `add` (for counting), `keys`, `values`, `clear`, `with_capacity`; new
   `HashSet`, `Heap` (priority queue), `Deque`, and `BitSet`

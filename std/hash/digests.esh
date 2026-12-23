@@ -1,0 +1,489 @@
+package std.hash
+
+import std.text.*
+
+# More digests: SHA-1, SHA-512, MD5, and HMAC (RFC 2104) over SHA-256,
+# SHA-512 and SHA-1. SHA-1 and MD5 are broken for security; use them only
+# to match existing formats (git object ids, legacy checksums).
+#
+#     print(sha512("abc").as_str())
+#     print(hmac_sha256_hex("key", "The quick brown fox jumps over the lazy dog").as_str())
+#
+# Each hasher takes update() calls, then finish() for raw bytes or
+# finish_hex() for lowercase hex.
+
+# ----- SHA-1 (FIPS 180-4) -------------------------------------------------------
+
+struct Sha1 {
+    priv h: [u32; 5]
+    priv block: [u32; 64]
+    priv filled: i64
+    priv total: u64
+
+    static func new() -> Sha1 {
+        let h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
+        return Sha1(h: h, block: [0; 64], filled: 0, total: 0)
+    }
+
+    mut func update(text: str) {
+        for byte in text { self.add_byte(byte) }
+    }
+
+    mut func update_bytes(bytes: &List<i64>) {
+        for byte in bytes { self.add_byte(byte) }
+    }
+
+    mut func finish() -> List<i64> {
+        let bits = self.total.wrapping_mul(8)
+        self.add_byte(128)
+        while self.filled != 56 { self.add_byte(0) }
+        for i in 0..8 { self.add_byte(((bits >> (56 - i * 8).to_u64()) & 255).to_i64()) }
+        let mut digest = List<i64>()
+        for i in 0..5 {
+            let word = be32(self.h[i])
+            digest.extend(&word)
+        }
+        return digest
+    }
+
+    mut func finish_hex() -> String {
+        let digest = self.finish()
+        return hex_of(&digest)
+    }
+
+    priv mut func add_byte(byte: i64) {
+        self.block[self.filled] = byte.to_u32()
+        self.filled = self.filled + 1
+        self.total = self.total + 1
+        if self.filled == 64 {
+            self.compress()
+            self.filled = 0
+        }
+    }
+
+    priv mut func compress() {
+        let mut w: [u32; 80] = [0; 80]
+        for i in 0..16 {
+            w[i] = (self.block[i * 4] << 24) | (self.block[i * 4 + 1] << 16) | (self.block[i * 4 + 2] << 8) | self.block[i * 4 + 3]
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1)
+        }
+        let mut a = self.h[0]
+        let mut b = self.h[1]
+        let mut c = self.h[2]
+        let mut d = self.h[3]
+        let mut e = self.h[4]
+        for i in 0..80 {
+            let mut f: u32 = 0
+            let mut k: u32 = 0
+            if i < 20 {
+                f = (b & c) | (~b & d)
+                k = 0x5A827999
+            } else if i < 40 {
+                f = b ^ c ^ d
+                k = 0x6ED9EBA1
+            } else if i < 60 {
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8F1BBCDC
+            } else {
+                f = b ^ c ^ d
+                k = 0xCA62C1D6
+            }
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i])
+            e = d
+            d = c
+            c = b.rotate_left(30)
+            b = a
+            a = t
+        }
+        self.h[0] = self.h[0].wrapping_add(a)
+        self.h[1] = self.h[1].wrapping_add(b)
+        self.h[2] = self.h[2].wrapping_add(c)
+        self.h[3] = self.h[3].wrapping_add(d)
+        self.h[4] = self.h[4].wrapping_add(e)
+    }
+}
+
+func sha1(text: str) -> String {
+    let mut hasher = Sha1.new()
+    hasher.update(text)
+    return hasher.finish_hex()
+}
+
+# ----- SHA-512 (FIPS 180-4) -----------------------------------------------------
+
+struct Sha512 {
+    priv h: [u64; 8]
+    priv block: [u64; 128]
+    priv filled: i64
+    priv total: u64
+
+    static func new() -> Sha512 {
+        let h: [u64; 8] = [0x6A09E667F3BCC908, 0xBB67AE8584CAA73B, 0x3C6EF372FE94F82B, 0xA54FF53A5F1D36F1,
+                           0x510E527FADE682D1, 0x9B05688C2B3E6C1F, 0x1F83D9ABFB41BD6B, 0x5BE0CD19137E2179]
+        return Sha512(h: h, block: [0; 128], filled: 0, total: 0)
+    }
+
+    mut func update(text: str) {
+        for byte in text { self.add_byte(byte) }
+    }
+
+    mut func update_bytes(bytes: &List<i64>) {
+        for byte in bytes { self.add_byte(byte) }
+    }
+
+    mut func finish() -> List<i64> {
+        let bits = self.total.wrapping_mul(8)
+        self.add_byte(128)
+        while self.filled != 112 { self.add_byte(0) }
+        # The length is 128 bits; the high 64 are zero for any real input.
+        for i in 0..8 { self.add_byte(0) }
+        for i in 0..8 { self.add_byte(((bits >> (56 - i * 8).to_u64()) & 255).to_i64()) }
+        let mut digest = List<i64>()
+        for i in 0..8 {
+            let word = self.h[i]
+            for k in 0..8 { digest.add(((word >> (56 - k * 8).to_u64()) & 255).to_i64()) }
+        }
+        return digest
+    }
+
+    mut func finish_hex() -> String {
+        let digest = self.finish()
+        return hex_of(&digest)
+    }
+
+    priv mut func add_byte(byte: i64) {
+        self.block[self.filled] = byte.to_u64()
+        self.filled = self.filled + 1
+        self.total = self.total + 1
+        if self.filled == 128 {
+            self.compress()
+            self.filled = 0
+        }
+    }
+
+    priv mut func compress() {
+        let k: [u64; 80] = [
+            0x428A2F98D728AE22, 0x7137449123EF65CD, 0xB5C0FBCFEC4D3B2F, 0xE9B5DBA58189DBBC, 0x3956C25BF348B538,
+            0x59F111F1B605D019, 0x923F82A4AF194F9B, 0xAB1C5ED5DA6D8118, 0xD807AA98A3030242, 0x12835B0145706FBE,
+            0x243185BE4EE4B28C, 0x550C7DC3D5FFB4E2, 0x72BE5D74F27B896F, 0x80DEB1FE3B1696B1, 0x9BDC06A725C71235,
+            0xC19BF174CF692694, 0xE49B69C19EF14AD2, 0xEFBE4786384F25E3, 0x0FC19DC68B8CD5B5, 0x240CA1CC77AC9C65,
+            0x2DE92C6F592B0275, 0x4A7484AA6EA6E483, 0x5CB0A9DCBD41FBD4, 0x76F988DA831153B5, 0x983E5152EE66DFAB,
+            0xA831C66D2DB43210, 0xB00327C898FB213F, 0xBF597FC7BEEF0EE4, 0xC6E00BF33DA88FC2, 0xD5A79147930AA725,
+            0x06CA6351E003826F, 0x142929670A0E6E70, 0x27B70A8546D22FFC, 0x2E1B21385C26C926, 0x4D2C6DFC5AC42AED,
+            0x53380D139D95B3DF, 0x650A73548BAF63DE, 0x766A0ABB3C77B2A8, 0x81C2C92E47EDAEE6, 0x92722C851482353B,
+            0xA2BFE8A14CF10364, 0xA81A664BBC423001, 0xC24B8B70D0F89791, 0xC76C51A30654BE30, 0xD192E819D6EF5218,
+            0xD69906245565A910, 0xF40E35855771202A, 0x106AA07032BBD1B8, 0x19A4C116B8D2D0C8, 0x1E376C085141AB53,
+            0x2748774CDF8EEB99, 0x34B0BCB5E19B48A8, 0x391C0CB3C5C95A63, 0x4ED8AA4AE3418ACB, 0x5B9CCA4F7763E373,
+            0x682E6FF3D6B2B8A3, 0x748F82EE5DEFB2FC, 0x78A5636F43172F60, 0x84C87814A1F0AB72, 0x8CC702081A6439EC,
+            0x90BEFFFA23631E28, 0xA4506CEBDE82BDE9, 0xBEF9A3F7B2C67915, 0xC67178F2E372532B, 0xCA273ECEEA26619C,
+            0xD186B8C721C0C207, 0xEADA7DD6CDE0EB1E, 0xF57D4F7FEE6ED178, 0x06F067AA72176FBA, 0x0A637DC5A2C898A6,
+            0x113F9804BEF90DAE, 0x1B710B35131C471B, 0x28DB77F523047D84, 0x32CAAB7B40C72493, 0x3C9EBE0A15C9BEBC,
+            0x431D67C49C100D4C, 0x4CC5D4BECB3E42B6, 0x597F299CFC657E2A, 0x5FCB6FAB3AD6FAEC, 0x6C44198C4A475817
+        ]
+        let mut w: [u64; 80] = [0; 80]
+        for i in 0..16 {
+            let mut word: u64 = 0
+            for b in 0..8 { word = (word << 8) | self.block[i * 8 + b] }
+            w[i] = word
+        }
+        for i in 16..80 {
+            let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7)
+            let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6)
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
+        }
+        let mut a = self.h[0]
+        let mut b = self.h[1]
+        let mut c = self.h[2]
+        let mut d = self.h[3]
+        let mut e = self.h[4]
+        let mut f = self.h[5]
+        let mut g = self.h[6]
+        let mut h = self.h[7]
+        for i in 0..80 {
+            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41)
+            let choose = (e & f) ^ (~e & g)
+            let t1 = h.wrapping_add(s1).wrapping_add(choose).wrapping_add(k[i]).wrapping_add(w[i])
+            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39)
+            let majority = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0.wrapping_add(majority)
+            h = g
+            g = f
+            f = e
+            e = d.wrapping_add(t1)
+            d = c
+            c = b
+            b = a
+            a = t1.wrapping_add(t2)
+        }
+        self.h[0] = self.h[0].wrapping_add(a)
+        self.h[1] = self.h[1].wrapping_add(b)
+        self.h[2] = self.h[2].wrapping_add(c)
+        self.h[3] = self.h[3].wrapping_add(d)
+        self.h[4] = self.h[4].wrapping_add(e)
+        self.h[5] = self.h[5].wrapping_add(f)
+        self.h[6] = self.h[6].wrapping_add(g)
+        self.h[7] = self.h[7].wrapping_add(h)
+    }
+}
+
+func sha512(text: str) -> String {
+    let mut hasher = Sha512.new()
+    hasher.update(text)
+    return hasher.finish_hex()
+}
+
+# ----- MD5 (RFC 1321) -----------------------------------------------------------
+
+struct Md5 {
+    priv h: [u32; 4]
+    priv block: [u32; 64]
+    priv filled: i64
+    priv total: u64
+
+    static func new() -> Md5 {
+        let h: [u32; 4] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476]
+        return Md5(h: h, block: [0; 64], filled: 0, total: 0)
+    }
+
+    mut func update(text: str) {
+        for byte in text { self.add_byte(byte) }
+    }
+
+    mut func update_bytes(bytes: &List<i64>) {
+        for byte in bytes { self.add_byte(byte) }
+    }
+
+    mut func finish() -> List<i64> {
+        let bits = self.total.wrapping_mul(8)
+        self.add_byte(128)
+        while self.filled != 56 { self.add_byte(0) }
+        for i in 0..8 { self.add_byte(((bits >> (i * 8).to_u64()) & 255).to_i64()) }
+        let mut digest = List<i64>()
+        for i in 0..4 {
+            let word = self.h[i]
+            for k in 0..4 { digest.add(((word >> (k * 8).to_u32()) & 255).to_i64()) }
+        }
+        return digest
+    }
+
+    mut func finish_hex() -> String {
+        let digest = self.finish()
+        return hex_of(&digest)
+    }
+
+    priv mut func add_byte(byte: i64) {
+        self.block[self.filled] = byte.to_u32()
+        self.filled = self.filled + 1
+        self.total = self.total + 1
+        if self.filled == 64 {
+            self.compress()
+            self.filled = 0
+        }
+    }
+
+    priv mut func compress() {
+        let shifts: [i64; 64] = [
+            7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+            5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+            4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+            6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+        ]
+        let k: [u32; 64] = [
+            0xD76AA478, 0xE8C7B756, 0x242070DB, 0xC1BDCEEE, 0xF57C0FAF, 0x4787C62A, 0xA8304613, 0xFD469501,
+            0x698098D8, 0x8B44F7AF, 0xFFFF5BB1, 0x895CD7BE, 0x6B901122, 0xFD987193, 0xA679438E, 0x49B40821,
+            0xF61E2562, 0xC040B340, 0x265E5A51, 0xE9B6C7AA, 0xD62F105D, 0x02441453, 0xD8A1E681, 0xE7D3FBC8,
+            0x21E1CDE6, 0xC33707D6, 0xF4D50D87, 0x455A14ED, 0xA9E3E905, 0xFCEFA3F8, 0x676F02D9, 0x8D2A4C8A,
+            0xFFFA3942, 0x8771F681, 0x6D9D6122, 0xFDE5380C, 0xA4BEEA44, 0x4BDECFA9, 0xF6BB4B60, 0xBEBFBC70,
+            0x289B7EC6, 0xEAA127FA, 0xD4EF3085, 0x04881D05, 0xD9D4D039, 0xE6DB99E5, 0x1FA27CF8, 0xC4AC5665,
+            0xF4292244, 0x432AFF97, 0xAB9423A7, 0xFC93A039, 0x655B59C3, 0x8F0CCC92, 0xFFEFF47D, 0x85845DD1,
+            0x6FA87E4F, 0xFE2CE6E0, 0xA3014314, 0x4E0811A1, 0xF7537E82, 0xBD3AF235, 0x2AD7D2BB, 0xEB86D391
+        ]
+        let mut m: [u32; 16] = [0; 16]
+        for i in 0..16 {
+            m[i] = self.block[i * 4] | (self.block[i * 4 + 1] << 8) | (self.block[i * 4 + 2] << 16) | (self.block[i * 4 + 3] << 24)
+        }
+        let mut a = self.h[0]
+        let mut b = self.h[1]
+        let mut c = self.h[2]
+        let mut d = self.h[3]
+        for i in 0..64 {
+            let mut f: u32 = 0
+            let mut g = 0
+            if i < 16 {
+                f = (b & c) | (~b & d)
+                g = i
+            } else if i < 32 {
+                f = (d & b) | (~d & c)
+                g = (5 * i + 1) % 16
+            } else if i < 48 {
+                f = b ^ c ^ d
+                g = (3 * i + 5) % 16
+            } else {
+                f = c ^ (b | ~d)
+                g = (7 * i) % 16
+            }
+            let sum = a.wrapping_add(f).wrapping_add(k[i]).wrapping_add(m[g])
+            a = d
+            d = c
+            c = b
+            b = b.wrapping_add(sum.rotate_left(shifts[i]))
+        }
+        self.h[0] = self.h[0].wrapping_add(a)
+        self.h[1] = self.h[1].wrapping_add(b)
+        self.h[2] = self.h[2].wrapping_add(c)
+        self.h[3] = self.h[3].wrapping_add(d)
+    }
+}
+
+func md5(text: str) -> String {
+    let mut hasher = Md5.new()
+    hasher.update(text)
+    return hasher.finish_hex()
+}
+
+# ----- HMAC (RFC 2104) ----------------------------------------------------------
+
+# HMAC-SHA256 of message bytes under key bytes.
+func hmac_sha256_bytes(key: &List<i64>, message: &List<i64>) -> List<i64> {
+    let mut block_key = key.copy()
+    if block_key.len() > 64 {
+        let mut hasher = Sha256.new()
+        hasher.update_bytes(key)
+        block_key = hasher.finish()
+    }
+    let inner_pad = padded_key(&block_key, 64, 54)
+    let outer_pad = padded_key(&block_key, 64, 92)
+    let mut inner = Sha256.new()
+    inner.update_bytes(&inner_pad)
+    inner.update_bytes(message)
+    let inner_digest = inner.finish()
+    let mut outer = Sha256.new()
+    outer.update_bytes(&outer_pad)
+    outer.update_bytes(&inner_digest)
+    return outer.finish()
+}
+
+func hmac_sha512_bytes(key: &List<i64>, message: &List<i64>) -> List<i64> {
+    let mut block_key = key.copy()
+    if block_key.len() > 128 {
+        let mut hasher = Sha512.new()
+        hasher.update_bytes(key)
+        block_key = hasher.finish()
+    }
+    let inner_pad = padded_key(&block_key, 128, 54)
+    let outer_pad = padded_key(&block_key, 128, 92)
+    let mut inner = Sha512.new()
+    inner.update_bytes(&inner_pad)
+    inner.update_bytes(message)
+    let inner_digest = inner.finish()
+    let mut outer = Sha512.new()
+    outer.update_bytes(&outer_pad)
+    outer.update_bytes(&inner_digest)
+    return outer.finish()
+}
+
+func hmac_sha1_bytes(key: &List<i64>, message: &List<i64>) -> List<i64> {
+    let mut block_key = key.copy()
+    if block_key.len() > 64 {
+        let mut hasher = Sha1.new()
+        hasher.update_bytes(key)
+        block_key = hasher.finish()
+    }
+    let inner_pad = padded_key(&block_key, 64, 54)
+    let outer_pad = padded_key(&block_key, 64, 92)
+    let mut inner = Sha1.new()
+    inner.update_bytes(&inner_pad)
+    inner.update_bytes(message)
+    let inner_digest = inner.finish()
+    let mut outer = Sha1.new()
+    outer.update_bytes(&outer_pad)
+    outer.update_bytes(&inner_digest)
+    return outer.finish()
+}
+
+func hmac_sha256_hex(key: str, message: str) -> String {
+    let key_bytes = bytes_of(key)
+    let message_bytes = bytes_of(message)
+    let mac = hmac_sha256_bytes(&key_bytes, &message_bytes)
+    return hex_of(&mac)
+}
+
+func hmac_sha512_hex(key: str, message: str) -> String {
+    let key_bytes = bytes_of(key)
+    let message_bytes = bytes_of(message)
+    let mac = hmac_sha512_bytes(&key_bytes, &message_bytes)
+    return hex_of(&mac)
+}
+
+func hmac_sha1_hex(key: str, message: str) -> String {
+    let key_bytes = bytes_of(key)
+    let message_bytes = bytes_of(message)
+    let mac = hmac_sha1_bytes(&key_bytes, &message_bytes)
+    return hex_of(&mac)
+}
+
+# PBKDF2-HMAC-SHA256 (RFC 8018): a key of `length` bytes stretched from a
+# password, for storing passwords or deriving encryption keys.
+func pbkdf2_sha256(password: &List<i64>, salt: &List<i64>, iterations: i64, length: i64) -> List<i64> {
+    if iterations < 1 || length < 1 { panic("pbkdf2 needs iterations >= 1 and length >= 1") }
+    let mut out = List<i64>()
+    let mut block_index = 1
+    while out.len() < length {
+        let mut first = salt.copy()
+        let counter = be32(block_index.to_u32())
+        first.extend(&counter)
+        let mut u = hmac_sha256_bytes(password, &first)
+        let mut t = u.copy()
+        for round in 1..iterations {
+            u = hmac_sha256_bytes(password, &u)
+            for i in 0..t.len() { t.set(i, t.get(i) ^ u.get(i)) }
+        }
+        for i in 0..t.len() {
+            if out.len() < length { out.add(t.get(i)) }
+        }
+        block_index = block_index + 1
+    }
+    return out
+}
+
+# Compares two MACs in time that does not depend on where they differ.
+func constant_time_equals(a: &List<i64>, b: &List<i64>) -> bool {
+    if a.len() != b.len() { return false }
+    let mut difference = 0
+    for i in 0..a.len() { difference = difference | (a.get(i) ^ b.get(i)) }
+    return difference == 0
+}
+
+# ----- helpers ------------------------------------------------------------------
+
+func padded_key(key: &List<i64>, size: i64, pad: i64) -> List<i64> {
+    let mut out = List<i64>()
+    for i in 0..size {
+        if i < key.len() { out.add(key.get(i) ^ pad) } else { out.add(pad) }
+    }
+    return out
+}
+
+func bytes_of(text: str) -> List<i64> {
+    let mut out = List<i64>()
+    for byte in text { out.add(byte) }
+    return out
+}
+
+func hex_of(bytes: &List<i64>) -> String {
+    let mut out = String.with_capacity(bytes.len() * 2)
+    for byte in bytes { out.push_hex(byte.to_u64(), 2) }
+    return out
+}
+
+# The four bytes of a 32-bit word, most significant first.
+func be32(value: u32) -> List<i64> {
+    let mut out = List<i64>()
+    out.add(((value >> 24) & 255).to_i64())
+    out.add(((value >> 16) & 255).to_i64())
+    out.add(((value >> 8) & 255).to_i64())
+    out.add((value & 255).to_i64())
+    return out
+}

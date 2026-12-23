@@ -1,0 +1,87 @@
+a9993e364706816aba3e25717850c26c9cd0d89d
+da39a3ee5e6b4b0d3255bfef95601890afd80709
+ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+d41d8cd98f00b204e9800998ecf8427e
+9e107d9d372bb6826bd81d3542a419d6
+f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9
+164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737
+c7664ff18bbefa5868d1eba38637087ad70e6380013f52f4ce3dd4a98bebd49353ce40be1dfddad2259bacdc7bd10e98d44a6a68d5d1091bcd55b47efb5cd50e
+ae4d0c95af6b46d32d0adff928f06dd02a303f8e
+true
+false
+esh
+2
+0.5
+safe
+2
+true
+-1
+-1
+true
+a"bé
+3
+name version ratio tags ok none esc 
+{"name":"esh","version":2,"ratio":0.5,"tags":["fast","safe",{"deep":[1,2,null]}],"ok":true,"none":null,"esc":"a\"bé"}
+{"name":"esh","version":3,"ratio":0.5,"tags":["safe",{"deep":[1,2,null]},"new"],"ok":true,"esc":"a\"bé","extra":{"nested":false,"list":[1.5,-7,{"n":null}]}}
+{
+  "name": "esh",
+  "version": 3,
+  "ratio": 0.5,
+  "tags": [
+    "safe",
+    {
+      "deep": [
+        1,
+        2,
+        null
+      ]
+    },
+    "new"
+  ],
+  "ok": true,
+  "esc": "a\"bé",
+  "extra": {
+    "nested": false,
+    "list": [
+      1.5,
+      -7,
+      {
+        "n": null
+      }
+    ]
+  }
+}
+{"name":"esh","version":2,"ratio":0.5,"tags":["fast","safe",{"deep":[1,2,null]}],"ok":true,"none":null,"esc":"a\"bé"}
+expected a value before the closing bracket at byte 6
+unexpected end of input at byte 5
+expected ':' after a key at byte 5
+unexpected end of input at byte 0
+"just text"
+{"title":"TOML Example","owner":{"name":"Tom Preston-Werner","dob":"1979-05-27T07:32:00-08:00"},"database":{"enabled":true,"ports":[8000,8001,8002],"data":[["delta","phi"],[3.14]],"temp_targets":{"cpu":79.5,"case":72}},"servers":{"alpha":{"ip":"10.0.0.1","role":"frontend"},"beta":{"ip":"10.0.0.2","role":"backend"}}}
+backend
+79.5
+8002
+{"fruits":[{"name":"apple","physical":{"color":"red","shape":"round"},"varieties":[{"name":"red delicious"},{"name":"granny smith"}]},{"name":"banana","varieties":[{"name":"plantain"}]}]}
+{"int1":99,"int2":42,"int3":0,"int4":-17,"int5":1000,"hex":3735928559,"oct":493,"bin":214,"flt1":1,"flt2":3.1415,"flt3":-0.01,"flt4":5e+22,"flt5":1e+06,"flt6":-0.02,"flt7":6.626e-34,"flt8":224617.445991228}
+{"str":"I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF.","winpath":"C:\\Users\\nodejs\\templates","regex":"<\\i\\c*\\s*>","str1":"Roses are red\nViolets are blue","str2":"The quick brown fox jumps over the lazy dog.","str3":"Here are two quotation marks: \"\". Simple enough.","str4":"Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\".","lines":"The first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n","quot15":"Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"","apos15":"Here are fifteen apostrophes: '''''''''''''''","str5":"'That,' she said, 'is still pointless.'"}
+{"name":"Orange","physical":{"color":"orange","shape":"round"},"site":{"google.com":true},"quoted key":1,"literal key":2,"bare-key_1":3,"point":{"x":1,"y":2,"nested":{"deep":[]}},"empty":{},"mixed":[1,"two",[3],{"four":4}],"multi":[1,2],"ld":"1979-05-27","lt":"07:32:00","ldt":"1979-05-27 07:32:00.999"}
+{"sf1":null,"sf2":null,"sf3":null}
+error: key defined twice on line 2
+error: table defined twice on line 2
+error: cannot add to an inline table on line 2
+error: expected a value on line 1
+error: expected a key on line 1
+error: leading zeros are not allowed on line 1
+error: misplaced _ in a number on line 1
+error: misplaced _ in a number on line 1
+error: unterminated string on line 1
+error: expected the end of the line on line 1
+error: expected , or ] in an array on line 1
+error: unknown escape on line 1
+error: key is already a value, not a table on line 3
+error: not a valid value on line 1
+error: not a valid value on line 1
+error: not a valid value on line 1
+error: key is already defined and is not an array of tables on line 2
+error: unterminated multi-line string on line 1

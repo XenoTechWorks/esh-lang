@@ -8,6 +8,7 @@ import std.text.*
 #   crc32         the checksum of zip, gzip and PNG
 #   adler32       the checksum of zlib
 #   sha256        cryptographic digest (hex text or raw bytes)
+#   sha512, sha1, md5, hmac_*, pbkdf2_sha256   in digests.esh
 #
 #     print(sha256("abc").as_str())    # ba7816bf...
 

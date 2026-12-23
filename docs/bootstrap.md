@@ -83,9 +83,9 @@ The standard library is ordinary ESH source in `std/`:
 | `std.path` | `join`, `parent`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `component`, `normalize` | all |
 | `std.time` | `now_ms`, `now_seconds`, `monotonic_ns`, `elapsed_ns`, `sleep_ms`, `now_utc`, `today`; `Date`, `DateTime` (UTC calendar, ISO 8601), `parse_date`, `format_duration`; the `clock` service with `SystemClock` and `FixedClock` | hosted |
 | `std.random` | `Random`: seeded or fresh; `int`, `below`, `next_f64`, `float`, `chance`, `coin`, `gaussian`, `normal`, `exponential`, `permutation`, `shuffled`, `sample`, `weighted`, `split` | hosted |
-| `std.hash` | `fnv1a_64`, `mix64`, `combine`, `crc32` and `Crc32`, `adler32`, `sha256` and incremental `Sha256` | all |
+| `std.hash` | `fnv1a_64`, `mix64`, `combine`, `crc32` and `Crc32`, `adler32`, `sha256` and incremental `Sha256`, `sha512`, `sha1`, `md5` (with incremental forms), `hmac_sha256`/`512`/`1`, `pbkdf2_sha256`, `constant_time_equals` | all |
 | `std.encoding` | `hex_encode`/`hex_decode`, `base64_encode`/`base64_decode` (standard and URL-safe), `url_encode`, `form_encode`, `url_decode` | all |
-| `std.json` | `JsonWriter` (compact or pretty), `JsonReader` (streaming pull parser, strict RFC 8259), `quote`, `unescape`, `is_valid` | hosted |
+| `std.json` | `JsonWriter` (compact or pretty), `JsonReader` (streaming pull parser, strict RFC 8259), `quote`, `unescape`, `is_valid`, `JsonDoc` (a tree: `parse`, `find("a.b[2]")`, typed getters, editing, `to_json`) | hosted |
 | `std.csv` | `parse`, `parse_with` (any separator), `parse_line`, `format_field`, `format_row`, `CsvWriter` | all |
 | `std.regex` | `Regex.compile` (linear-time; classes, `\d \w \s \b`, groups, alternation, greedy and lazy repetition), `is_match`, `matches_all`, `find`, `find_all`, `count`, `replace_all`, `split`, `escape` | all |
 | `std.bigint` | `BigInt`: `parse`, `add`, `sub`, `mul`, `div`, `rem`, `pow`, `gcd`, `factorial`, `compare`, `to_i64`, `to_string` | all |
@@ -97,6 +97,7 @@ The standard library is ordinary ESH source in `std/`:
 | `std.uuid` | `Uuid`: `random` (version 4), `from_random`, `parse`, `to_string`, `version` | hosted for `random` |
 | `std.ini` | `Ini`: `parse`, `get`, `get_i64`, `get_f64`, `get_bool`, `set`, `remove`, `section_names`, `to_text` | all |
 | `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
+| `std.toml` | `parse_toml`: TOML 1.0 into a `JsonDoc` (tables, arrays of tables, inline tables, all string and number forms) | all |
 | `std.url` | `Url`: `parse`, parts, `query_value`, `segments`, `resolve` (RFC 3986), `to_string`; `QueryBuilder` | all |
 | `std.diff` | `diff_lists` (Myers), `unified_diff` (applies with `patch`), `distance`, `similarity` | all |
 | `std.matrix` | `Matrix`: arithmetic, `transpose`, `pow`, `determinant`, `inverse`, `solve`, `least_squares`, `rank`; `polyfit` | hosted |
