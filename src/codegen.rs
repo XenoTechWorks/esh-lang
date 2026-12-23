@@ -459,6 +459,10 @@ impl Compiler {
                 let place = self.try_place(value)?.expect("local");
                 (place.typ, place.code)
             }
+            Expr::Field(..) | Expr::Index(..) => match self.try_place(value)? {
+                Some(place) => (place.typ, place.code),
+                None => self.expression(value)?,
+            },
             _ => self.expression(value)?,
         };
         if crate::sums::is_sum(&value_type) {

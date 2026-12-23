@@ -1,0 +1,82 @@
+import std.text.String
+struct Counter { calls: i64 }
+struct Cache {
+    name: Option<String>
+    mut func name_or_default() -> String {
+        if let Some(found) = self.name.take() { return found }
+        return String.from("default")
+    }
+}
+func parse(text: str) -> Result<i64, String> {
+    if text.len() == 0 { return Err(String.from("empty")) }
+    let mut value = 0
+    for i in 0..text.len() {
+        let c = text.byte_at(i)
+        if c < 48 || c > 57 {
+            let mut message = String.from("bad digit in ")
+            message.push(text)
+            return Err(move message)
+        }
+        value = value * 10 + c - 48
+    }
+    return Ok(value)
+}
+func next(counter: &Counter, values: &List<i64>, at: i64) -> Option<i64> {
+    print("next called")
+    if at < values.len() { return Some(values.get(at)) }
+    return None
+}
+func greeting(name: str) -> Option<String> {
+    if name.len() == 0 { return None }
+    return Some(String.from(name))
+}
+func main() {
+    let counter = Counter(calls: 0)
+    let mut values = List<i64>()
+    values.add(7)
+    print(next(&counter, &values, 0).unwrap())
+    print(next(&counter, &values, 5) ?? -1)
+    match next(&counter, &values, 0) {
+        Some(v) => { print(v) }
+        None => { print("none") }
+    }
+    print(parse("42") ?? 0)
+    print(parse("4x") ?? 0)
+    print(parse("") ?? 0)
+    let total = parse("10").unwrap_or(0) + (parse("zz") ?? 5)
+    print(total)
+    if let Ok(n) = parse("123") { print(n) } else { print("failed") }
+    if let Err(message) = parse("9q") { print(message.as_str()) }
+    let word = greeting("") ?? String.from("stranger")
+    print(word.as_str())
+    let mut cache = Cache(name: greeting("cached"))
+    let a = cache.name_or_default()
+    let b = cache.name_or_default()
+    print(a.as_str())
+    print(b.as_str())
+    let mut slot: Option<i64> = None
+    let old = slot.replace(5)
+    print(old.is_none())
+    print(slot == Some(5))
+    print(slot != None)
+    print(slot.take().unwrap())
+    print(slot == None)
+    let r: Result<i64, str> = Err("nope")
+    print(r.ok().is_none())
+    print(r.err().unwrap())
+    let found = "hello".find("l").ok_or("missing")
+    print(found.unwrap())
+    let mut queue = List<i64>()
+    queue.add(1)
+    queue.add(2)
+    queue.add(3)
+    let mut sum = 0
+    let mut at = 0
+    while let Some(v) = next(&counter, &queue, at) {
+        sum = sum + v
+        at = at + 1
+    }
+    print(sum)
+    let owned_err = parse("x1").ok()
+    print(owned_err.is_none())
+}

@@ -120,16 +120,134 @@ impl Compiler {
         }
     }
 
-    pub fn sum_method(&mut self, token: &Token, receiver: &Expr, typ: &str, code: &str, arguments: &[Expr]) -> CResult<Typed> {
+    /// Evaluate `code` once into a temporary (unless it is a plain name) and
+    /// return the name to read it through.
+    pub fn sum_once(&mut self, typ: &str, code: &str) -> String {
+        if code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return code.to_string();
+        }
+        self.counter += 1;
+        let name = format!("esh_t{}", self.counter);
+        let ctype = self.c_type(typ);
+        self.prelude.push(format!("{} {} = {};", ctype, name, code));
+        name
+    }
+
+    /// A C function that drops a value of `typ` through a pointer, for use in
+    /// expressions. None if the type owns nothing.
+    pub fn drop_helper(&mut self, typ: &str) -> Option<String> {
+        if !self.is_owned(typ) {
+            return None;
+        }
+        let name = format!("esh_dropv_{}", self.type_suffix(typ));
+        if !self.drop_functions.contains(&name) {
+            self.drop_functions.insert(name.clone(), None);
+            let body = self.drop_code(typ, "(*value)").unwrap_or_default();
+            let signature = format!("static void {}({} *value)", name, self.c_type(typ));
+            self.drop_functions.insert(name.clone(), Some((format!("{};", signature), format!("{} {{ {} }}", signature, body))));
+        }
+        Some(name)
+    }
+
+    /// `value ?? default` and `value.unwrap_or(default)`: the payload, or the
+    /// default, which is only evaluated when needed. A discarded Err is freed.
+    pub fn sum_or(&mut self, token: &Token, receiver: &Expr, typ: &str, code: &str, default: &Expr) -> CResult<Typed> {
+        let option = is_option(typ);
+        let parts = sum_parts(typ);
+        let part = parts[0].clone();
+        if self.is_owned(&part) && matches!(default, Expr::Move(..) | Expr::Name(..)) {
+            return fail(default.token(), "a default that is a variable would be lost when the value is present; use match or if let");
+        }
+        self.consume_sum(receiver, token, typ)?;
+        let value = self.sum_once(typ, code);
+        let saved = std::mem::take(&mut self.prelude);
+        let (_, default_code) = self.expect(default, &part)?;
+        let default_steps = std::mem::replace(&mut self.prelude, saved);
+        let error_drop = if option {
+            String::new()
+        } else {
+            self.drop_helper(&parts[1]).map(|f| format!("{}(&{}.error);\n", f, value)).unwrap_or_default()
+        };
+        self.counter += 1;
+        let result = format!("esh_t{}", self.counter);
+        let flag = if option { "some" } else { "ok" };
+        let ctype = self.c_type(&part);
+        self.prelude.push(format!(
+            "{ct} {r};\nif ({v}.{f}) {{\n{r} = {v}.value;\n}} else {{\n{d}{steps}\n{r} = {dc};\n}}",
+            ct = ctype,
+            r = result,
+            v = value,
+            f = flag,
+            d = error_drop,
+            steps = default_steps.join("\n"),
+            dc = default_code
+        ));
+        Ok((part, result))
+    }
+
+    /// A small helper function registered once per type, emitted after the types.
+    fn sum_helper(&mut self, name: &str, signature: impl FnOnce(&mut Self) -> (String, String)) -> String {
+        if !self.drop_functions.contains(name) {
+            self.drop_functions.insert(name.to_string(), None);
+            let (signature, body) = signature(self);
+            self.drop_functions.insert(name.to_string(), Some((format!("{};", signature), format!("{} {{\n{}\n}}", signature, body))));
+        }
+        name.to_string()
+    }
+
+    /// `==` on Options and Results whose parts can be compared.
+    pub fn sum_eq(&mut self, token: &Token, typ: &str, left: &str, right: &str) -> CResult<String> {
+        let name = format!("esh_eq_{}", self.type_suffix(typ));
+        let parts = sum_parts(typ);
+        let mut tests = Vec::new();
+        for (part, field) in parts.iter().zip(["value", "error"]) {
+            match self.eq_code(token, part, &format!("a.{}", field), &format!("b.{}", field))? {
+                Some(test) => tests.push(test),
+                None => return fail(token, format!("type {} cannot be compared: {} has no ==", typ, part)),
+            }
+        }
+        let ctype = self.c_type(typ);
+        let body = if is_option(typ) {
+            format!("return a.some == b.some && (!a.some || {});", tests[0])
+        } else {
+            format!("return a.ok == b.ok && (a.ok ? {} : {});", tests[0], tests[1])
+        };
+        let helper = self.sum_helper(&name, |_| (format!("static bool {}({ct} a, {ct} b)", name, ct = ctype), body));
+        Ok(format!("{}({}, {})", helper, left, right))
+    }
+
+    /// C code comparing two values of `typ`, if they can be compared.
+    pub fn eq_code(&mut self, token: &Token, typ: &str, a: &str, b: &str) -> CResult<Option<String>> {
+        if typ == "str" {
+            return Ok(Some(format!("esh_str_eq({}, {})", a, b)));
+        }
+        if is_sum(typ) {
+            return self.sum_eq(token, typ, a, b).map(Some);
+        }
+        if is_numeric(typ) || typ == "bool" || self.is_enum(typ) || is_ptr(typ) {
+            return Ok(Some(format!("({} == {})", a, b)));
+        }
+        Ok(None)
+    }
+
+    pub fn sum_method(
+        &mut self,
+        token: &Token,
+        receiver: &Expr,
+        typ: &str,
+        code: &str,
+        arguments: &[Expr],
+        in_place: bool,
+    ) -> CResult<Typed> {
         let name = token.text.as_str();
         let option = is_option(typ);
         let parts = sum_parts(typ);
         let flag = if option { "some" } else { "ok" };
         let count = match name {
-            "is_some" | "is_none" if option => 0,
-            "is_ok" | "is_err" if !option => 0,
+            "is_some" | "is_none" | "take" if option => 0,
+            "replace" | "ok_or" if option => 1,
+            "is_ok" | "is_err" | "unwrap_err" | "ok" | "err" if !option => 0,
             "unwrap" => 0,
-            "unwrap_err" if !option => 0,
             "expect" | "unwrap_or" => 1,
             _ => return fail(token, format!("type {} has no method {}", typ, repr(name))),
         };
@@ -137,31 +255,92 @@ impl Compiler {
             let plural = if count == 1 { "" } else { "s" };
             return fail(token, format!("{} expects {} argument{}, found {}", name, count, plural, arguments.len()));
         }
+        let ctype = self.c_type(typ);
         match name {
             "is_some" | "is_ok" => return Ok(("bool".into(), format!("({}.{})", code, flag))),
             "is_none" | "is_err" => return Ok(("bool".into(), format!("(!{}.{})", code, flag))),
+            "unwrap_or" => return self.sum_or(token, receiver, typ, code, &arguments[0]),
+            "take" | "replace" => {
+                // Take the value out of a variable or field, leaving None (or
+                // the new value) behind.
+                if !in_place {
+                    return fail(token, format!("{} needs a mutable variable or field (let mut)", name));
+                }
+                let stored: &[Expr] = if name == "replace" { arguments } else { &[] };
+                let helper = format!("esh_{}_{}", name, self.type_suffix(typ));
+                let new_value = if name == "replace" {
+                    let (_, value) = self.expect(&arguments[0], &parts[0])?;
+                    format!(", {}", value)
+                } else {
+                    String::new()
+                };
+                let payload = self.c_type(&parts[0]);
+                let helper = self.sum_helper(&helper, |_| {
+                    if name == "take" {
+                        (
+                            format!("static {ct} {}({ct} *slot)", helper, ct = ctype),
+                            format!("{} old = *slot;\nslot->some = false;\nreturn old;", ctype),
+                        )
+                    } else {
+                        (
+                            format!("static {ct} {}({ct} *slot, {} value)", helper, payload, ct = ctype),
+                            format!("{ct} old = *slot;\n*slot = ({ct}){{ .some = true, .value = value }};\nreturn old;", ct = ctype),
+                        )
+                    }
+                });
+                self.note_change(receiver, stored, token);
+                return Ok((typ.to_string(), format!("{}(&({}){})", helper, code, new_value)));
+            }
             _ => {}
         }
-        if name == "unwrap_or" && self.is_owned(typ) {
-            return fail(token, "unwrap_or needs a copyable payload (the default would be lost); use match instead");
+        self.consume_sum(receiver, token, typ)?;
+        let value = self.sum_once(typ, code);
+        match name {
+            "ok" | "err" => {
+                let (keep, keep_type, lose_type) =
+                    if name == "ok" { ("value", &parts[0], &parts[1]) } else { ("error", &parts[1], &parts[0]) };
+                let result = format!("Option<{}>", keep_type);
+                self.check_type(token, &result, false)?;
+                let rc = self.c_type(&result);
+                let lose = if name == "ok" { "error" } else { "value" };
+                let drop = self.drop_helper(lose_type).map(|f| format!("{}(&{}.{}), ", f, value, lose)).unwrap_or_default();
+                let has = if name == "ok" { format!("{}.ok", value) } else { format!("!{}.ok", value) };
+                return Ok((
+                    result,
+                    format!("({} ? ({rc}){{ .some = true, .value = {v}.{k} }} : ({}({rc}){{ .some = false }}))", has, drop, rc = rc, v = value, k = keep),
+                ));
+            }
+            "ok_or" => {
+                let (error_type, error_code) = self.expression(&arguments[0])?;
+                if error_type == "void" || error_type.starts_with('&') {
+                    return fail(arguments[0].token(), format!("a Result cannot hold {}", error_type));
+                }
+                let result = format!("Result<{},{}>", parts[0], error_type);
+                self.check_type(token, &result, false)?;
+                let rc = self.c_type(&result);
+                return Ok((
+                    result,
+                    format!(
+                        "({v}.some ? ({rc}){{ .ok = true, .value = {v}.value }} : ({rc}){{ .ok = false, .error = {e} }})",
+                        v = value,
+                        rc = rc,
+                        e = error_code
+                    ),
+                ));
+            }
+            _ => {}
         }
         let empty = if option { "None" } else { "an Err value" };
         let (wanted, field, part, message) = match name {
             "unwrap_err" => (false, "error", parts[1].clone(), "called unwrap_err on an Ok value".to_string()),
             _ => (true, "value", parts[0].clone(), format!("called {} on {}", name, empty)),
         };
-        let test = if wanted { format!("{}.{}", code, flag) } else { format!("!{}.{}", code, flag) };
+        let test = if wanted { format!("{}.{}", value, flag) } else { format!("!{}.{}", value, flag) };
         let failure = match name {
             "expect" => format!("esh_fail_str({})", self.expect(&arguments[0], "str")?.1),
-            "unwrap_or" => {
-                let (_, default) = self.expect(&arguments[0], &part)?;
-                self.consume_sum(receiver, token, typ)?;
-                return Ok((part, format!("({} ? {}.{} : {})", test, code, field, default)));
-            }
             _ => format!("esh_fail({})", c_string(&message)),
         };
-        self.consume_sum(receiver, token, typ)?;
-        Ok((part, format!("({} ? {c}.{f} : ({}, {c}.{f}))", test, failure, c = code, f = field)))
+        Ok((part, format!("({} ? {c}.{f} : ({}, {c}.{f}))", test, failure, c = value, f = field)))
     }
 
     /// `match` on an Option or Result.
@@ -171,10 +350,12 @@ impl Compiler {
         let (first, second) = if option { ("Some", "None") } else { ("Ok", "Err") };
         if self.is_owned(typ) {
             if matches!(value, Expr::Field(..) | Expr::Index(..)) {
-                return fail(token, "match on an owned Option or Result moves it; match on a local variable or a call result");
+                return fail(token, "match on an owned Option or Result moves it out of the field; match on field.take() instead");
             }
             self.consume_sum(value, token, typ)?;
         }
+        let once = self.sum_once(typ, code);
+        let code = once.as_str();
         let origins = self.origin_of(value);
         let condition_steps = std::mem::take(&mut self.prelude);
         let before = self.move_state();
@@ -256,11 +437,13 @@ impl Compiler {
                     format!("? on {} needs the function to return a Result with error type {}, but it returns {}", typ, parts[1], result),
                 );
             }
-            format!("(({}){{ .ok = false, .error = {}.error }})", self.c_type(&result), code)
+            format!("(({}){{ .ok = false, .error = \u{0}.error }})", self.c_type(&result))
         };
         self.consume_sum(inner, token, &typ)?;
         self.note_return(inner);
         let flag = if is_option(&typ) { "some" } else { "ok" };
+        let code = self.sum_once(&typ, &code);
+        let early = early.replace("\u{0}", &code);
         let drops = self.drop_scopes(0);
         self.prelude.push(format!("if (!{}.{}) {{\n{}\nreturn {};\n}}", code, flag, drops.join("\n"), early));
         Ok((parts[0].clone(), format!("{}.value", code)))

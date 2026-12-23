@@ -390,6 +390,24 @@ match find(&values, 20) {
 everything in scope first. A payload can be owned (`Option<String>`); then the
 Option is owned too, and `unwrap`, `expect`, `match`, and `?` move it.
 
+`value ?? default` gives the payload, or the default, which is only evaluated
+when needed (`unwrap_or` does the same). `if let` and `while let` match one
+case:
+
+```esh
+let port = parse_port(text) ?? 8080
+if let Some(at) = text.find(":") { print(at) } else { print("no port") }
+while let Some(job) = queue.next() { run(job) }
+```
+
+More methods: `take()` moves an Option out of a variable or field and leaves
+`None` (use it to match on an owned field: `match self.cache.take() { ... }`);
+`replace(value)` stores `Some(value)` and returns the old Option; `ok()` and
+`err()` turn a Result into an Option; `option.ok_or(error)` turns an Option into
+a Result. Options and Results compare with `==` when their parts do
+(`slot == None`, `result == Ok(3)`). Each Option or Result expression is
+evaluated exactly once, and a discarded owned `Err` is freed.
+
 **Manual (`unsafe`).** `Ptr<T>` is a raw pointer that ESH never frees for you:
 
 ```esh

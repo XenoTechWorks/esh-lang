@@ -1030,10 +1030,16 @@ const SUM_ERRORS: &[(&str, &str)] = &[
     ("func main() { print(5?) }", "? needs an Option or Result"),
     ("func f() -> Option<List<i64>> { return Some(List<i64>()) }\nfunc main() { let x = f()\nlet a = x.unwrap()\nprint(x.is_some()) }", "already moved"),
     ("func f() -> Option<List<i64>> { return Some(List<i64>()) }\nfunc main() { let x = f()\nmatch x { Some(v) => {}\nNone => {} }\nprint(x.is_some()) }", "already moved"),
-    ("func f() -> Option<List<i64>> { return None }\nfunc main() { let x = f()\nlet a = x.unwrap_or(List<i64>()) }", "unwrap_or needs a copyable payload"),
+    ("func f() -> Option<List<i64>> { return None }\nfunc main() { let x = f()\nlet d = List<i64>()\nlet a = x.unwrap_or(move d) }", "a default that is a variable would be lost"),
     ("struct H { o: Option<List<i64>> }\nfunc main() { let h = H(o: None)\nlet v = h.o.unwrap() }", "cannot be done to a field"),
     ("func main() { let Some = 1 }", "reserved name"),
     ("func main() { let x: Option<&List<i64>> = None }", "unsupported Option payload"),
+    ("func main() { let o: Option<i64> = Some(1)\nprint(o.take().unwrap()) }", "take needs a mutable variable"),
+    ("func main() { let o: Option<i64> = None\nif let None = o { print(1) } }", "expected Some(name), Ok(name), or Err(name) after let"),
+    ("func main() { print(5 ?? 1) }", "?? needs an Option or Result"),
+    ("import std.text.String\nfunc main() { let a: Option<String> = None\nlet s = String.from(\"x\")\nlet w = a ?? move s }", "a default that is a variable would be lost"),
+    ("import std.text.String\nfunc main() { let a: Option<String> = None\nlet w = a ?? String.from(\"x\")\nprint(a.is_some()) }", "already moved"),
+    ("import std.text.String\nstruct W { o: Option<String> }\nfunc main() { let mut w = W(o: None)\nmatch w.o { Some(s) => {}\nNone => {} } }", "match on field.take()"),
 ];
 
 #[test]

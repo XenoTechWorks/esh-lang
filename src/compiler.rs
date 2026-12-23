@@ -1595,6 +1595,19 @@ impl Compiler {
             _ => unreachable!(),
         };
         let op = token.kind.as_str();
+        if op == "??" {
+            let (lt, lc) = match left {
+                Expr::Name(name) if self.lookup_local(&name.text).is_some() => {
+                    let place = self.try_place(left)?.expect("local");
+                    (place.typ, place.code)
+                }
+                _ => self.expression(left)?,
+            };
+            if !crate::sums::is_sum(&lt) {
+                return fail(token, format!("?? needs an Option or Result on its left, found {}", lt));
+            }
+            return self.sum_or(token, left, &lt, &lc, right);
+        }
         if op == "&&" || op == "||" {
             let (lt, lc) = self.expression(left)?;
             self.require(token, &lt, "bool")?;
@@ -1624,7 +1637,7 @@ impl Compiler {
             let (t, c) = self.expression(left)?;
             lt = t;
             lc = c;
-            let (t, c) = if is_numeric(&lt) { self.expect(right, &lt)? } else { self.expression(right)? };
+            let (t, c) = if is_numeric(&lt) || crate::sums::is_sum(&lt) { self.expect(right, &lt)? } else { self.expression(right)? };
             rt = t;
             rc = c;
         }
@@ -1632,6 +1645,11 @@ impl Compiler {
         if op == "==" || op == "!=" {
             if lt == "void" {
                 return fail(token, "cannot compare void values");
+            }
+            if crate::sums::is_sum(&lt) {
+                let not = if op == "!=" { "!" } else { "" };
+                let test = self.sum_eq(token, &lt, &lc, &rc)?;
+                return Ok(("bool".into(), format!("({}{})", not, test)));
             }
             if lt == "str" {
                 let not = if op == "!=" { "!" } else { "" };
@@ -2190,7 +2208,8 @@ impl Compiler {
             return Ok(("u64".into(), format!("esh_hash_u64((uint64_t)({}))", code)));
         }
         if crate::sums::is_sum(&typ) {
-            return self.sum_method(token, receiver, &typ, &code, arguments);
+            let in_place = root.is_some() && mutable && matches!(lvalue, LValue::Yes);
+            return self.sum_method(token, receiver, &typ, &code, arguments, in_place);
         }
         if is_numeric(&typ) {
             return self.numeric_method(token, &typ, &code, arguments);

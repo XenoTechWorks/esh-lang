@@ -32,6 +32,10 @@
 - `Option<T>` and `Result<T, E>`: `Some`, `None`, `Ok`, `Err`; `match` arms that
   bind the payload; `unwrap`, `expect`, `unwrap_or`, `is_some` and friends; and
   `?` for early return. Owned payloads are freed and moved correctly
+- `??` (a default, evaluated only when needed), `if let` and `while let`,
+  `take()`, `replace()`, `ok()`, `err()`, `ok_or()`, and `==` on Options and
+  Results; `unwrap_or` accepts owned defaults
+- Fixed: `f().unwrap()`, `match f()` and `f()?` evaluated `f()` twice
 - `move` works inside `if`, `match`, and loops: values moved on some paths are
   tracked as "may have been moved" and freed through drop flags; a loop may
   only move an outside value on a path that leaves the loop

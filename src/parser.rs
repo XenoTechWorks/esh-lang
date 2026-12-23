@@ -7,20 +7,21 @@ use crate::error::{fail, CResult, CompileError};
 use crate::lexer::{decode_string, parse_int, scalars_to_string, Token};
 
 pub const GENERIC_BUILTINS: &[&str] = &["alloc", "null", "from_address", "size_of", "align_of"];
-const UNARY: i32 = 11;
+const UNARY: i32 = 12;
 
 fn precedence(kind: &str) -> i32 {
     match kind {
-        "||" => 1,
-        "&&" => 2,
-        "==" | "!=" => 3,
-        "<" | ">" | "<=" | ">=" => 4,
-        "|" => 5,
-        "^" => 6,
-        "&" => 7,
-        "<<" | ">>" => 8,
-        "+" | "-" => 9,
-        "*" | "/" | "%" => 10,
+        "??" => 1,
+        "||" => 2,
+        "&&" => 3,
+        "==" | "!=" => 4,
+        "<" | ">" | "<=" | ">=" => 5,
+        "|" => 6,
+        "^" => 7,
+        "&" => 8,
+        "<<" | ">>" => 9,
+        "+" | "-" => 10,
+        "*" | "/" | "%" => 11,
         _ => -1,
     }
 }
@@ -396,6 +397,32 @@ impl Parser {
         Ok(StructDecl { name, fields, methods, implements, packed, type_params })
     }
 
+    /// `let Some(x) = value` after `if` or `while`: (pattern, binding, value).
+    fn let_pattern(&mut self) -> CResult<(Token, Token, Expr)> {
+        self.expect("let")?;
+        let pattern = self.expect("name")?;
+        if !matches!(pattern.text.as_str(), "Some" | "Ok" | "Err") {
+            return fail(&pattern, "expected Some(name), Ok(name), or Err(name) after let");
+        }
+        self.expect("(")?;
+        let binding = self.expect("name")?;
+        self.expect(")")?;
+        self.expect("=")?;
+        let value = self.expression(0)?;
+        Ok((pattern, binding, value))
+    }
+
+    /// The other case of an `if let` / `while let` pattern. Its payload (if
+    /// any) is bound to a name no program can write, and dropped.
+    fn other_case(pattern: &Token) -> (Token, Option<Token>) {
+        let make = |text: &str| Token::new("name", text, pattern.line, pattern.column, pattern.source.clone());
+        match pattern.text.as_str() {
+            "Some" => (make("None"), None),
+            "Ok" => (make("Err"), Some(make("#unused"))),
+            _ => (make("Ok"), Some(make("#unused"))),
+        }
+    }
+
     fn block(&mut self) -> CResult<Vec<Stmt>> {
         self.newlines();
         self.expect("{")?;
@@ -436,6 +463,18 @@ impl Parser {
             return Ok(Stmt::Unsafe { token, body: self.block()? });
         }
         if self.accept("while").is_some() {
+            if self.current().kind == "let" {
+                // `while let Some(x) = value { body }` is a loop around a match.
+                let (pattern, binding, value) = self.let_pattern()?;
+                let body = self.block()?;
+                let other = Self::other_case(&pattern);
+                let arms = vec![
+                    MatchArm { enum_name: None, variant: pattern, binding: Some(binding), body },
+                    MatchArm { enum_name: None, variant: other.0, binding: other.1, body: vec![Stmt::Break(token.clone())] },
+                ];
+                let condition = Expr::Bool(Token::new("true", "true", token.line, token.column, token.source.clone()));
+                return Ok(Stmt::While { token: token.clone(), condition, body: vec![Stmt::Match { token, value, arms }] });
+            }
             let condition = self.expression(0)?;
             return Ok(Stmt::While { token, condition, body: self.block()? });
         }
@@ -453,12 +492,25 @@ impl Parser {
             return Ok(if token.kind == "break" { Stmt::Break(token) } else { Stmt::Continue(token) });
         }
         if self.accept("if").is_some() {
-            let condition = self.expression(0)?;
+            let pattern = if self.current().kind == "let" { Some(self.let_pattern()?) } else { None };
+            let condition = match &pattern {
+                Some(_) => Expr::Bool(Token::new("true", "true", token.line, token.column, token.source.clone())),
+                None => self.expression(0)?,
+            };
             let yes = self.block()?;
             self.newlines();
             let mut no = Vec::new();
             if self.accept("else").is_some() {
                 no = if self.current().kind == "if" { vec![self.statement()?] } else { self.block()? };
+            }
+            if let Some((pattern, binding, value)) = pattern {
+                // `if let Some(x) = value { yes } else { no }` is a match.
+                let other = Self::other_case(&pattern);
+                let arms = vec![
+                    MatchArm { enum_name: None, variant: pattern, binding: Some(binding), body: yes },
+                    MatchArm { enum_name: None, variant: other.0, binding: other.1, body: no },
+                ];
+                return Ok(Stmt::Match { token, value, arms });
             }
             return Ok(Stmt::If { token, condition, yes, no });
         }
