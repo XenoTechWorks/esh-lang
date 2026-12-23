@@ -1,0 +1,67 @@
+0.3
+59.97
+4.947525
+4.95
+0.3333333333
+0.6666
+-8
+-6
+-7
+-7
+2.500
+1.5
+1000
+0.00025
+1000.25
+true
+true
+123456789012345678901234567890123.000
+2.5937424601
+1,234,567.89
+-1,234.50
+true
+true
+42
+0.10000000000000001
+33.34 33.33 33.33 
+-0.02 -0.02 -0.01 
+YYYnnYYYYYn
+500
+-1
+YYnnYYn
+899
+250 500 1000 2000 3000 3000 
+true
+true
+true
+false
+true
+false
+false
+true
+true
+{"name":"demo","version":1.2,"count":42,"enabled":true,"nothing":null,"empty":null,"hex":31,"octal":15,"version_str":"1.10","date":"2024-01-15"}
+{"server":{"host":"example.com","port":8080,"tags":["web","api"],"url":"http://x.y:80/path"},"list":["a","b"]}
+[{"name":"one","value":1},{"name":"two","nested":["x",["y","z"]]},null,["p","q"]]
+{"literal":"line one\n  indented\nline three\n","folded":"this is folded text\nnew paragraph\n  more indented\nback\n","strip":"no newline","keep":"keep\n\n\n","last":"end"}
+{"flow":[1,"two","three",{"a":1,"b":["x","y"]}],"map":{"k":"v","q k":"esc\n\té","empty":null,"n":null},"multi":["a","b","c"]}
+{"base":{"color":"red","size":10},"derived":{"color":"red","size":20},"alias":{"color":"red","size":10},"str":"123"}
+{"plain":"this is a long plain\nscalar","single":"it's here","double":"a b\nc","quoted: key":1}
+{"key":"value"}
+[1,2,3]
+"just a string"
+null
+{"services":{"web":{"image":"nginx:1.25","ports":["80:80"],"environment":{"DEBUG":"false"}}}}
+-inf
+inf
+1.2345678901234568e+20
+line 2: duplicate key
+line 3: unexpected indentation in a mapping
+line 2: only one document is supported
+line 1: unknown alias
+line 2: unterminated flow collection
+line 2: tabs are not allowed in indentation
+line 1: complex (?) keys are not supported
+line 2: an alias cannot refer to the node that contains it
+line 1: a plain value cannot contain ": " (quote it)
+line 3: unexpected indentation in a mapping

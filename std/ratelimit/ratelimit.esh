@@ -1,0 +1,212 @@
+package std.ratelimit
+
+import std.random.*
+
+# Rate limiting, retry backoff and circuit breaking. Every call takes the
+# current time in milliseconds (for example `monotonic_ns() / 1000000`
+# from std.time), so behaviour is deterministic and easy to test.
+#
+#     let mut bucket = TokenBucket.new(10.0, 20)     # 10 per second, bursts of 20
+#     if bucket.try_take(now, 1) { handle() } else { reject() }
+#
+#     let mut retry = Backoff.new(100, 10000, 7)     # 100 ms doubling to 10 s, seed 7
+#     let wait = retry.next_delay()                   # random in [0, 100], then [0, 200], ...
+#
+#     let mut breaker = CircuitBreaker.new(5, 30000)  # open after 5 failures for 30 s
+#     if breaker.allow(now) { ... breaker.record_success() / record_failure(now) }
+
+# Tokens refill continuously at `rate` per second up to `capacity`.
+struct TokenBucket {
+    priv rate: f64
+    priv capacity: i64
+    priv tokens: f64
+    priv last_ms: i64
+    priv started: bool
+
+    static func new(rate_per_second: f64, capacity: i64) -> TokenBucket {
+        if rate_per_second <= 0.0 || capacity < 1 { panic("a token bucket needs a positive rate and capacity") }
+        return TokenBucket(rate: rate_per_second, capacity: capacity, tokens: capacity.to_f64(), last_ms: 0, started: false)
+    }
+
+    priv mut func refill(now_ms: i64) {
+        if !self.started {
+            self.started = true
+            self.last_ms = now_ms
+            return
+        }
+        if now_ms > self.last_ms {
+            let earned = (now_ms - self.last_ms).to_f64() * self.rate / 1000.0
+            self.tokens = (self.tokens + earned).min(self.capacity.to_f64())
+            self.last_ms = now_ms
+        }
+    }
+
+    # Takes `count` tokens if they are all available.
+    mut func try_take(now_ms: i64, count: i64) -> bool {
+        self.refill(now_ms)
+        if self.tokens + 1.0e-9 >= count.to_f64() {
+            self.tokens = self.tokens - count.to_f64()
+            return true
+        }
+        return false
+    }
+
+    # Whole tokens available now.
+    mut func available(now_ms: i64) -> i64 {
+        self.refill(now_ms)
+        return (self.tokens + 1.0e-9).to_i64()
+    }
+
+    # Milliseconds until `count` tokens will be available (0 if now).
+    mut func wait_ms(now_ms: i64, count: i64) -> i64 {
+        self.refill(now_ms)
+        let missing = count.to_f64() - self.tokens
+        if missing <= 1.0e-9 { return 0 }
+        if count > self.capacity { return -1 }
+        let exact = missing * 1000.0 / self.rate
+        let whole = exact.to_i64()
+        if whole.to_f64() < exact - 1.0e-9 { return whole + 1 }
+        return whole
+    }
+}
+
+# At most `limit` events in any window of `window_ms` (an exact sliding log).
+struct SlidingWindow {
+    priv limit: i64
+    priv window_ms: i64
+    # Event times, oldest first; a ring buffer of `limit` entries.
+    priv times: List<i64>
+    priv head: i64
+    priv count: i64
+
+    static func new(limit: i64, window_ms: i64) -> SlidingWindow {
+        if limit < 1 || window_ms < 1 { panic("a sliding window needs a positive limit and window") }
+        let mut times = List<i64>()
+        for k in 0..limit { times.add(0) }
+        return SlidingWindow(limit: limit, window_ms: window_ms, times: move times, head: 0, count: 0)
+    }
+
+    priv mut func expire(now_ms: i64) {
+        while self.count > 0 && self.times.get(self.head) <= now_ms - self.window_ms {
+            self.head = (self.head + 1) % self.limit
+            self.count = self.count - 1
+        }
+    }
+
+    # Records an event if the limit allows it.
+    mut func try_record(now_ms: i64) -> bool {
+        self.expire(now_ms)
+        if self.count >= self.limit { return false }
+        self.times.set((self.head + self.count) % self.limit, now_ms)
+        self.count = self.count + 1
+        return true
+    }
+
+    # Events still inside the window.
+    mut func used(now_ms: i64) -> i64 {
+        self.expire(now_ms)
+        return self.count
+    }
+
+    # Milliseconds until another event is allowed (0 if now).
+    mut func wait_ms(now_ms: i64) -> i64 {
+        self.expire(now_ms)
+        if self.count < self.limit { return 0 }
+        return self.times.get(self.head) + self.window_ms - now_ms
+    }
+}
+
+# Exponential backoff with "full jitter": attempt n waits a random time in
+# [0, min(max, base·2^n)].
+struct Backoff {
+    priv base_ms: i64
+    priv max_ms: i64
+    priv attempt: i64
+    priv rng: Random
+    priv jitter: bool
+
+    static func new(base_ms: i64, max_ms: i64, seed: i64) -> Backoff {
+        if base_ms < 1 || max_ms < base_ms { panic("backoff needs 1 <= base <= max") }
+        return Backoff(base_ms: base_ms, max_ms: max_ms, attempt: 0, rng: Random.seeded(seed.to_u64()), jitter: true)
+    }
+
+    # Without randomness: base, 2·base, 4·base, ... capped at max.
+    static func exact(base_ms: i64, max_ms: i64) -> Backoff {
+        let mut backoff = Backoff.new(base_ms, max_ms, 0)
+        backoff.jitter = false
+        return backoff
+    }
+
+    func attempts() -> i64 { return self.attempt }
+
+    # The cap for the current attempt.
+    func ceiling() -> i64 {
+        let mut ceiling = self.base_ms
+        for k in 0..self.attempt.min(62) {
+            ceiling = ceiling * 2
+            if ceiling >= self.max_ms { return self.max_ms }
+        }
+        return ceiling.min(self.max_ms)
+    }
+
+    # The delay before the next retry; counts an attempt.
+    mut func next_delay() -> i64 {
+        let ceiling = self.ceiling()
+        self.attempt = self.attempt + 1
+        if !self.jitter { return ceiling }
+        return self.rng.int(0, ceiling)
+    }
+
+    mut func reset() { self.attempt = 0 }
+}
+
+enum BreakerState { Closed, Open, HalfOpen }
+
+# Stops calling a failing dependency: after `threshold` failures in a row
+# it opens for `cooldown_ms`, then lets one trial call through (half-open);
+# that call's success closes it again, a failure reopens it.
+struct CircuitBreaker {
+    priv threshold: i64
+    priv cooldown_ms: i64
+    priv failures: i64
+    priv state: BreakerState
+    priv opened_at: i64
+    priv trial_out: bool
+
+    static func new(threshold: i64, cooldown_ms: i64) -> CircuitBreaker {
+        if threshold < 1 || cooldown_ms < 0 { panic("a circuit breaker needs threshold >= 1") }
+        return CircuitBreaker(threshold: threshold, cooldown_ms: cooldown_ms, failures: 0, state: BreakerState.Closed,
+                              opened_at: 0, trial_out: false)
+    }
+
+    func state() -> BreakerState { return self.state }
+
+    # Whether a call may go ahead now.
+    mut func allow(now_ms: i64) -> bool {
+        if self.state == BreakerState.Closed { return true }
+        if self.state == BreakerState.Open {
+            if now_ms - self.opened_at < self.cooldown_ms { return false }
+            self.state = BreakerState.HalfOpen
+            self.trial_out = false
+        }
+        # Half-open: a single trial call at a time.
+        if self.trial_out { return false }
+        self.trial_out = true
+        return true
+    }
+
+    mut func record_success() {
+        self.failures = 0
+        self.state = BreakerState.Closed
+        self.trial_out = false
+    }
+
+    mut func record_failure(now_ms: i64) {
+        self.failures = self.failures + 1
+        if self.state == BreakerState.HalfOpen || self.failures >= self.threshold {
+            self.state = BreakerState.Open
+            self.opened_at = now_ms
+            self.trial_out = false
+        }
+    }
+}

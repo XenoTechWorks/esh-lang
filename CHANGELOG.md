@@ -91,6 +91,11 @@
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
   base32, base32hex, base58 and Z85 in `std.encoding`
+- New packages `std.yaml` (YAML configuration into `JsonDoc`), `std.decimal`
+  (exact decimal arithmetic with rounding modes) and `std.ratelimit` (token
+  bucket, sliding window, backoff, circuit breaker)
+- `JsonDoc.make_null`, `make_string`, `make_int`, `make_float`, `make_bool`,
+  `make_object` and `make_array` change a node (the root too) in place
 - New packages `std.search` (BM25 full-text index with highlighting) and
   `std.geo` (great-circle distances, bearings, geohashes)
 - `std.collections`: `Trie` and `IntervalSet`

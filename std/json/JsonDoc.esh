@@ -262,6 +262,43 @@ struct JsonDoc {
 
     # ----- editing -----------------------------------------------------------
 
+    # Turns an existing node (the root included) into another value in place;
+    # its children are dropped and its key and position are kept.
+    mut func make_null(id: i64) { self.reset(id, JsonKind.Null) }
+    mut func make_object(id: i64) { self.reset(id, JsonKind.Object) }
+    mut func make_array(id: i64) { self.reset(id, JsonKind.Array) }
+
+    mut func make_string(id: i64, value: str) {
+        self.reset(id, JsonKind.Text)
+        self.texts[id] = String.from(value)
+    }
+
+    mut func make_int(id: i64, value: i64) {
+        self.reset(id, JsonKind.Int)
+        self.integers.set(id, value)
+        self.numbers.set(id, value.to_f64())
+    }
+
+    mut func make_float(id: i64, value: f64) {
+        self.reset(id, JsonKind.Float)
+        self.numbers.set(id, value)
+    }
+
+    mut func make_bool(id: i64, value: bool) {
+        self.reset(id, JsonKind.Bool)
+        if value { self.integers.set(id, 1) }
+    }
+
+    priv mut func reset(id: i64, kind: JsonKind) {
+        self.kinds.set(id, kind)
+        self.first_child.set(id, -1)
+        self.last_child.set(id, -1)
+        self.child_count.set(id, 0)
+        self.integers.set(id, 0)
+        self.numbers.set(id, 0.0)
+        self.texts[id] = String.new()
+    }
+
     # A new member of an object, replacing one with the same key; or a new
     # item at the end of an array when `parent` is an array (key ignored).
     priv mut func member(parent: i64, key: str, kind: JsonKind) -> i64 {
@@ -270,13 +307,7 @@ struct JsonDoc {
             let existing = self.get(parent, key)
             if existing >= 0 {
                 # Reset in place so the member keeps its position.
-                self.kinds.set(existing, kind)
-                self.first_child.set(existing, -1)
-                self.last_child.set(existing, -1)
-                self.child_count.set(existing, 0)
-                self.integers.set(existing, 0)
-                self.numbers.set(existing, 0.0)
-                self.texts[existing] = String.new()
+                self.reset(existing, kind)
                 return existing
             }
         }

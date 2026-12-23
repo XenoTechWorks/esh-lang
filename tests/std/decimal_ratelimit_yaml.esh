@@ -1,0 +1,123 @@
+import std.decimal.*
+import std.ratelimit.*
+import std.yaml.*
+import std.json.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func d(text: str) -> Decimal { return Decimal.parse(text) ?? Decimal.zero() }
+
+func yaml(text: str) {
+    match parse_yaml(text) {
+        Ok(doc) => { say(doc.to_json()) }
+        Err(problem) => { say(move problem) }
+    }
+}
+
+func main() {
+    # decimal
+    say(d("0.1").add(&d("0.2")).to_text())
+    let total = d("19.99").mul(&Decimal.from_i64(3))
+    say(total.to_text())
+    say(total.mul(&d("0.0825")).to_text())
+    say(total.mul(&d("0.0825")).round(2, Rounding.HalfEven).to_text())
+    say(d("1").div(&d("3"), 10, Rounding.HalfUp).to_text())
+    say(d("2").div(&d("3"), 4, Rounding.Down).to_text())
+    say(d("-7.5").rescale(0, Rounding.HalfEven).to_text())
+    say(d("-6.5").rescale(0, Rounding.HalfEven).to_text())
+    say(d("-6.5").rescale(0, Rounding.HalfUp).to_text())
+    say(d("-6.5").rescale(0, Rounding.Floor).to_text())
+    say(d("2.5").rescale(3, Rounding.Down).to_text())
+    say(d("1.500").normalized().to_text())
+    say(d("1e3").to_text())
+    say(d("2.5E-4").to_text())
+    say(d("1_000.25").to_text())
+    print(Decimal.parse("abc").is_none())
+    print(Decimal.parse("1.2.3").is_none())
+    say(d("123456789012345678901234567890.123").mul(&d("1000")).to_text())
+    say(d("1.1").pow(10).to_text())
+    say(d("1234567.891").to_grouped(2))
+    say(d("-1234.5").to_grouped(2))
+    print(d("0.30").equals(&d("0.3")))
+    print(d("-1").less_than(&d("0.001")))
+    print(d("42.000").to_i64() ?? -1)
+    print(d("0.1").to_f64())
+    let mut shares = String.new()
+    let parts = d("100").allocate(3, 2)
+    for i in 0..parts.len() {
+        shares.push(parts[i].to_text().as_str())
+        shares.push(" ")
+    }
+    say(move shares)
+    let mut negative_shares = String.new()
+    let negative_parts = d("-0.05").allocate(3, 2)
+    for i in 0..negative_parts.len() {
+        negative_shares.push(negative_parts[i].to_text().as_str())
+        negative_shares.push(" ")
+    }
+    say(move negative_shares)
+
+    # rate limiting
+    let mut bucket = TokenBucket.new(2.0, 3)
+    let mut taken = String.new()
+    for ms in [0, 0, 0, 0, 400, 500, 1000, 3000, 3000, 3000, 3000] {
+        if bucket.try_take(ms, 1) { taken.push("Y") } else { taken.push("n") }
+    }
+    say(move taken)
+    print(bucket.wait_ms(3000, 1))
+    print(bucket.wait_ms(3000, 5))
+    let mut window = SlidingWindow.new(2, 1000)
+    let mut log = String.new()
+    for ms in [0, 100, 200, 999, 1000, 1100, 1101] {
+        if window.try_record(ms) { log.push("Y") } else { log.push("n") }
+    }
+    say(move log)
+    print(window.wait_ms(1101))
+    let mut retry = Backoff.exact(250, 3000)
+    let mut delays = String.new()
+    for k in 0..6 {
+        delays.push_i64(retry.next_delay())
+        delays.push(" ")
+    }
+    say(move delays)
+    let mut breaker = CircuitBreaker.new(2, 1000)
+    print(breaker.allow(0))
+    breaker.record_failure(0)
+    print(breaker.allow(10))
+    breaker.record_failure(10)
+    print(breaker.state() == BreakerState.Open)
+    print(breaker.allow(500))
+    print(breaker.allow(1010))
+    print(breaker.allow(1011))
+    breaker.record_failure(1020)
+    print(breaker.allow(1500))
+    print(breaker.allow(2020))
+    breaker.record_success()
+    print(breaker.state() == BreakerState.Closed)
+
+    # yaml
+    yaml("name: demo\nversion: 1.2\ncount: 42\nenabled: true\nnothing: ~\nempty:\nhex: 0x1F\noctal: 0o17\nversion_str: \"1.10\"\ndate: 2024-01-15\n")
+    yaml("server:\n  host: example.com   # comment\n  port: 8080\n  tags:\n    - web\n    - api\n  url: http://x.y:80/path\nlist:\n- a\n- b\n")
+    yaml("- name: one\n  value: 1\n- name: two\n  nested:\n    - x\n    - - y\n      - z\n-\n- - p\n  - q\n")
+    yaml("literal: |\n  line one\n    indented\n  line three\n\nfolded: >\n  this is\n  folded text\n\n  new paragraph\n    more indented\n  back\nstrip: |-\n  no newline\nkeep: |+\n  keep\n\n\nlast: end\n")
+    yaml("flow: [1, two, \"three\", {a: 1, b: [x, y]}, ]\nmap: {k: v, 'q k': \"esc\\n\\t\\u00e9\", empty: , n: null}\nmulti: [a,\n  b,   # c\n  c]\n")
+    yaml("base: &base\n  color: red\n  size: 10\nderived:\n  <<: *base\n  size: 20\nalias: *base\nstr: !!str 123\n")
+    yaml("plain: this is a\n  long plain\n\n  scalar\nsingle: 'it''s here'\ndouble: \"a\n  b\n\n  c\"\n\"quoted: key\": 1\n")
+    yaml("--- \n# doc\nkey: value\n...\n")
+    yaml("[1, 2, 3]")
+    yaml("just a string")
+    yaml("")
+    yaml("services:\r\n  web:\r\n    image: nginx:1.25\r\n    ports:\r\n      - \"80:80\"\r\n    environment:\r\n      DEBUG: \"false\"\r\n")
+    match parse_yaml("limits:\n  low: -.inf\n  high: .inf\n  big: 123456789012345678901\n") {
+        Ok(doc) => {
+            print(doc.float_at(doc.find("limits.low")) ?? 0.0)
+            print(doc.float_at(doc.find("limits.high")) ?? 0.0)
+            print(doc.float_at(doc.find("limits.big")) ?? 0.0)
+        }
+        Err(problem) => { say(move problem) }
+    }
+    for bad in ["a: 1\na: 2\n", "a:\n  b: 1\n c: 2\n", "a: 1\n---\nb: 2\n", "a: *missing\n", "a: [1, 2\n", "a:\n\t- x\n", "? complex\n: key\n", "a: &x\n  b: *x\n", "a: b: c\n", "seq:\n  - a\n  b: 1\n"] {
+        yaml(bad)
+    }
+}

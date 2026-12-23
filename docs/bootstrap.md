@@ -98,6 +98,9 @@ The standard library is ordinary ESH source in `std/`:
 | `std.ini` | `Ini`: `parse`, `get`, `get_i64`, `get_f64`, `get_bool`, `set`, `remove`, `section_names`, `to_text` | all |
 | `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
 | `std.toml` | `parse_toml`: TOML 1.0 into a `JsonDoc` (tables, arrays of tables, inline tables, all string and number forms) | all |
+| `std.yaml` | `parse_yaml`: YAML 1.2 configuration into a `JsonDoc` (block and flow collections, every scalar style, block scalars with chomping, anchors, aliases, merge keys); one document | all |
+| `std.decimal` | `Decimal`: exact decimals of any size (`parse`, `add`, `sub`, `mul`, `div` and `rescale` with seven `Rounding` modes, `allocate`, `to_grouped`) | all |
+| `std.ratelimit` | `TokenBucket`, `SlidingWindow`, `Backoff` (exponential with full jitter), `CircuitBreaker`; all take the time as an argument | all |
 | `std.glob` | `glob_match` (`*`, `**`, `?`, classes; `/` separates), `fnmatch` (POSIX, matches glibc), `filter_paths`, `literal_prefix` | all |
 | `std.http` | HTTP/1.1 `parse_request`, `parse_response`, `Request`, `Response`, `Headers` (case-insensitive), `message_length` for socket readers, chunked encoding | all |
 | `std.xml` | `XmlDoc`: well-formedness-checked parsing, `find("a/b")`, `elements`, `descendants`, `attribute`, `text`, editing, writing | all |

@@ -1,0 +1,286 @@
+package std.decimal
+
+import std.bigint.*
+import std.text.*
+
+# Exact decimal numbers of any size, for money and anything else where
+# 0.1 + 0.2 must be 0.3.
+#
+#     let price = Decimal.parse("19.99") ?? Decimal.zero()
+#     let total = price.mul(&Decimal.from_i64(3))              # 59.97
+#     let tax = total.mul(&Decimal.parse("0.0825") ?? Decimal.zero())
+#     print(tax.round(2, Rounding.HalfEven).to_text().as_str())  # 4.95
+#     let share = total.div(&Decimal.from_i64(7), 4, Rounding.HalfUp)   # 8.5671
+#
+# A value is coefficient × 10^-scale. Addition, subtraction and
+# multiplication are exact; division and rounding take a scale and a
+# rounding mode.
+
+enum Rounding {
+    # Toward zero.
+    Down
+    # Away from zero.
+    Up
+    # Toward negative infinity.
+    Floor
+    # Toward positive infinity.
+    Ceiling
+    # Ties away from zero (school rounding).
+    HalfUp
+    # Ties toward zero.
+    HalfDown
+    # Ties to the even neighbour (banker's rounding).
+    HalfEven
+}
+
+struct Decimal {
+    priv coefficient: BigInt
+    priv scale: i64
+
+    static func zero() -> Decimal { return Decimal(coefficient: BigInt.zero(), scale: 0) }
+    static func from_i64(value: i64) -> Decimal { return Decimal(coefficient: BigInt.from_i64(value), scale: 0) }
+
+    # coefficient × 10^-scale: of(1999, 2) is 19.99.
+    static func of(coefficient: i64, scale: i64) -> Decimal {
+        if scale < 0 { return Decimal(coefficient: BigInt.from_i64(coefficient).mul(&ten_power(-scale)), scale: 0) }
+        return Decimal(coefficient: BigInt.from_i64(coefficient), scale: scale)
+    }
+
+    # "12", "-0.50", "+3.14159", "1e3", "2.5E-4", "1_000.25".
+    static func parse(text: str) -> Option<Decimal> {
+        let trimmed = trim(text)
+        let source = trimmed.as_str()
+        let mut digits = String.new()
+        let mut scale = 0
+        let mut i = 0
+        let mut negative = false
+        if source.starts_with("-") || source.starts_with("+") {
+            negative = source.starts_with("-")
+            i = 1
+        }
+        let mut seen_digit = false
+        let mut seen_point = false
+        while i < source.len() {
+            let byte = source.byte_at(i)
+            if is_digit(byte) {
+                digits.push_byte(byte)
+                seen_digit = true
+                if seen_point { scale = scale + 1 }
+            } else if byte == 46 && !seen_point {
+                seen_point = true
+            } else if byte == 95 && seen_digit && i + 1 < source.len() && is_digit(source.byte_at(i + 1)) {
+                # Digit separators.
+            } else {
+                break
+            }
+            i = i + 1
+        }
+        if !seen_digit { return None }
+        if i < source.len() {
+            let byte = source.byte_at(i)
+            if byte != 101 && byte != 69 { return None }
+            let exponent_text = source.slice(i + 1, source.len())
+            if exponent_text.len() == 0 || exponent_text.len() > 9 { return None }
+            let mut start = 0
+            if exponent_text.starts_with("-") || exponent_text.starts_with("+") { start = 1 }
+            if start >= exponent_text.len() { return None }
+            for k in start..exponent_text.len() {
+                if !is_digit(exponent_text.byte_at(k)) { return None }
+            }
+            scale = scale - parse_i64_or(exponent_text, 0)
+        }
+        if negative {
+            let mut signed = String.from("-")
+            signed.push(digits.as_str())
+            digits = move signed
+        }
+        let coefficient = BigInt.parse(digits.as_str())?
+        if scale < 0 {
+            return Some(Decimal(coefficient: coefficient.mul(&ten_power(-scale)), scale: 0))
+        }
+        return Some(Decimal(coefficient: move coefficient, scale: scale))
+    }
+
+    func copy() -> Decimal { return Decimal(coefficient: self.coefficient.copy(), scale: self.scale) }
+
+    # Digits after the decimal point as stored ("1.50" has scale 2).
+    func scale() -> i64 { return self.scale }
+    func is_zero() -> bool { return self.coefficient.is_zero() }
+    func is_negative() -> bool { return self.coefficient.is_negative() }
+    func signum() -> i64 { return self.coefficient.signum() }
+
+    # The same value with exactly `scale` decimals (more decimals pad with
+    # zeros; fewer round with `mode`).
+    func rescale(scale: i64, mode: Rounding) -> Decimal {
+        if scale >= self.scale {
+            return Decimal(coefficient: self.coefficient.mul(&ten_power(scale - self.scale)), scale: scale)
+        }
+        let divisor = ten_power(self.scale - scale)
+        return Decimal(coefficient: divide_rounded(&self.coefficient, &divisor, mode), scale: scale)
+    }
+
+    # Rounded to `places` decimals (never adds trailing zeros).
+    func round(places: i64, mode: Rounding) -> Decimal {
+        if places >= self.scale { return self.copy() }
+        return self.rescale(places, mode)
+    }
+
+    # Without trailing zeros after the point: 1.500 → 1.5, 2.00 → 2.
+    func normalized() -> Decimal {
+        let mut value = self.copy()
+        let ten = BigInt.from_i64(10)
+        while value.scale > 0 && !value.coefficient.is_zero() {
+            let last = value.coefficient.rem(&ten)
+            if !last.is_zero() { break }
+            value = Decimal(coefficient: value.coefficient.div(&ten), scale: value.scale - 1)
+        }
+        if value.coefficient.is_zero() { return Decimal.zero() }
+        return value
+    }
+
+    func add(other: &Decimal) -> Decimal {
+        let scale = self.scale.max(other.scale)
+        let a = self.coefficient.mul(&ten_power(scale - self.scale))
+        let b = other.coefficient.mul(&ten_power(scale - other.scale))
+        return Decimal(coefficient: a.add(&b), scale: scale)
+    }
+
+    func sub(other: &Decimal) -> Decimal { return self.add(&other.negate()) }
+
+    func mul(other: &Decimal) -> Decimal {
+        return Decimal(coefficient: self.coefficient.mul(&other.coefficient), scale: self.scale + other.scale)
+    }
+
+    # The quotient with `scale` decimals, rounded with `mode`. Traps on zero.
+    func div(other: &Decimal, scale: i64, mode: Rounding) -> Decimal {
+        if other.is_zero() { panic("division by zero") }
+        # a/10^s ÷ b/10^t = (a·10^(scale+t-s) / b) / 10^scale
+        let shift = scale + other.scale - self.scale
+        let mut top = self.coefficient.copy()
+        let mut bottom = other.coefficient.copy()
+        if shift >= 0 { top = top.mul(&ten_power(shift)) } else { bottom = bottom.mul(&ten_power(-shift)) }
+        return Decimal(coefficient: divide_rounded(&top, &bottom, mode), scale: scale)
+    }
+
+    # Integer power (exponent >= 0), exact.
+    func pow(exponent: i64) -> Decimal {
+        if exponent < 0 { panic("pow needs a non-negative exponent") }
+        return Decimal(coefficient: self.coefficient.pow(exponent), scale: self.scale * exponent)
+    }
+
+    func negate() -> Decimal { return Decimal(coefficient: self.coefficient.negate(), scale: self.scale) }
+    func abs() -> Decimal { return Decimal(coefficient: self.coefficient.abs(), scale: self.scale) }
+
+    func compare(other: &Decimal) -> i64 { return self.sub(other).signum() }
+    func equals(other: &Decimal) -> bool { return self.compare(other) == 0 }
+    func less_than(other: &Decimal) -> bool { return self.compare(other) < 0 }
+
+    # Splits into `parts` amounts with `scale` decimals that add up exactly
+    # to this value rounded to `scale` (the first ones get the extra cents).
+    func allocate(parts: i64, scale: i64) -> List<Decimal> {
+        if parts < 1 { panic("allocate needs at least one part") }
+        let total = self.rescale(scale, Rounding.HalfEven)
+        let count = BigInt.from_i64(parts)
+        let each = total.coefficient.div(&count)
+        let left = total.coefficient.sub(&each.mul(&count))
+        let extra = left.to_i64() ?? 0
+        let mut step = 1
+        if extra < 0 { step = -1 }
+        let mut out = List<Decimal>()
+        for k in 0..parts {
+            let mut amount = each.copy()
+            if k < extra.abs() { amount = amount.add_i64(step) }
+            out.add(Decimal(coefficient: move amount, scale: scale))
+        }
+        return out
+    }
+
+    # The value as an i64 if it is a whole number that fits.
+    func to_i64() -> Option<i64> {
+        let value = self.normalized()
+        if value.scale != 0 { return None }
+        return value.coefficient.to_i64()
+    }
+
+    # Nearest f64 (through the decimal text, so correctly rounded).
+    func to_f64() -> f64 {
+        let text = self.to_text()
+        return parse_f64_or(text.as_str(), 0.0)
+    }
+
+    # Plain notation with every stored decimal: "-12.50", "0.001".
+    func to_text() -> String {
+        let mut digits = self.coefficient.abs().to_string()
+        let mut out = String.new()
+        if self.coefficient.is_negative() { out.push("-") }
+        if self.scale == 0 {
+            out.push(digits.as_str())
+            return out
+        }
+        while digits.len() <= self.scale {
+            let mut padded = String.from("0")
+            padded.push(digits.as_str())
+            digits = move padded
+        }
+        let point = digits.len() - self.scale
+        out.push(digits.as_str().slice(0, point))
+        out.push(".")
+        out.push(digits.as_str().slice(point, digits.len()))
+        return out
+    }
+
+    # Grouped thousands and a fixed number of decimals: "1,234,567.89".
+    func to_grouped(places: i64) -> String {
+        let fixed = self.rescale(places, Rounding.HalfEven)
+        let text = fixed.to_text()
+        let mut whole = text.as_str()
+        let mut fraction = ""
+        let point = find(whole, ".")
+        if point >= 0 {
+            fraction = text.as_str().slice(point, text.len())
+            whole = text.as_str().slice(0, point)
+        }
+        let mut out = String.new()
+        if whole.starts_with("-") {
+            out.push("-")
+            whole = whole.slice(1, whole.len())
+        }
+        for i in 0..whole.len() {
+            if i > 0 && (whole.len() - i) % 3 == 0 { out.push(",") }
+            out.push_byte(whole.byte_at(i))
+        }
+        out.push(fraction)
+        return out
+    }
+}
+
+func ten_power(exponent: i64) -> BigInt { return BigInt.from_i64(10).pow(exponent) }
+
+# top / bottom rounded to an integer with the given mode.
+func divide_rounded(top: &BigInt, bottom: &BigInt, mode: Rounding) -> BigInt {
+    let quotient = top.div(bottom)
+    let remainder = top.rem(bottom)
+    if remainder.is_zero() { return quotient }
+    # The exact result's sign (remainder is nonzero, so it is not zero).
+    let negative = top.signum() * bottom.signum() < 0
+    let mut away = false
+    if mode == Rounding.Up { away = true }
+    if mode == Rounding.Floor { away = negative }
+    if mode == Rounding.Ceiling { away = !negative }
+    if mode == Rounding.HalfUp || mode == Rounding.HalfDown || mode == Rounding.HalfEven {
+        # Compare twice the remainder with the divisor.
+        let twice = remainder.abs().mul_i64(2)
+        let half = twice.compare(&bottom.abs())
+        if half > 0 { away = true }
+        if half == 0 {
+            if mode == Rounding.HalfUp { away = true }
+            if mode == Rounding.HalfEven {
+                let two = BigInt.from_i64(2)
+                away = !quotient.rem(&two).is_zero()
+            }
+        }
+    }
+    if !away { return quotient }
+    if negative { return quotient.add_i64(-1) }
+    return quotient.add_i64(1)
+}
