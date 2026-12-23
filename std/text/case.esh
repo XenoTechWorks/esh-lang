@@ -1,0 +1,134 @@
+package std.text
+
+# Identifier case conversion and URL slugs.
+#
+#     snake_case("parseHTTPResponse2Fast")   # parse_http_response2_fast
+#     camel_case("user-id")                  # userId
+#     pascal_case("xml http request")        # XmlHttpRequest
+#     kebab_case("HelloWorld")               # hello-world
+#     constant_case("maxRetryCount")         # MAX_RETRY_COUNT
+#     slugify("Crème Brûlée: Ünïcode & Co!") # creme-brulee-unicode-co
+#
+# Words split at anything that is not a letter or digit, at lower-to-upper
+# changes ("fooBar"), and before the last capital of an acronym followed by
+# lower case ("HTTPServer" → HTTP, Server). Bytes outside ASCII count as
+# letters and are kept as they are.
+
+# Two ASCII characters per code point from U+00C0 to U+017F ("_" drops it).
+const LATIN_ASCII: str = "A A A A A A AEC E E E E I I I I D N O O O O O _ O U U U U Y THssa a a a a a aec e e e e i i i i d n o o o o o _ o u u u u y thy A a A a A a C c C c C c C c D d D d E e E e E e E e E e G g G g G g G g H h H h I i I i I i I i I i IJijJ j K k k L l L l L l L l L l N n N n N n n N n O o O o O o OEoeR r R r R r S s S s S s S s T t T t T t U u U u U u U u U u U u W w Y y Y Z z Z z Z z s "
+
+# The words of an identifier or phrase.
+func case_words(text: str) -> List<String> {
+    let mut out = List<String>()
+    let mut word = String.new()
+    let mut i = 0
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        let word_byte = is_alnum(byte) || byte >= 128
+        if !word_byte {
+            if word.len() > 0 {
+                out.add(move word)
+                word = String.new()
+            }
+            i = i + 1
+            continue
+        }
+        if word.len() > 0 && is_upper(byte) {
+            let previous = text.byte_at(i - 1)
+            let mut next = 0
+            if i + 1 < text.len() { next = text.byte_at(i + 1) }
+            # fooBar, foo2Bar; and HTTPServer splits before the S.
+            let split_here = is_lower(previous) || is_digit(previous) || (is_upper(previous) && is_lower(next))
+            if split_here {
+                out.add(move word)
+                word = String.new()
+            }
+        }
+        word.push_byte(byte)
+        i = i + 1
+    }
+    if word.len() > 0 { out.add(move word) }
+    return out
+}
+
+func snake_case(text: str) -> String { return joined_case(text, "_", 0) }
+func kebab_case(text: str) -> String { return joined_case(text, "-", 0) }
+func constant_case(text: str) -> String { return joined_case(text, "_", 1) }
+func camel_case(text: str) -> String { return joined_case(text, "", 3) }
+func pascal_case(text: str) -> String { return joined_case(text, "", 2) }
+# "Hello World" style: capitalized words separated by spaces.
+func title_case(text: str) -> String { return joined_case(text, " ", 2) }
+# "Hello world" style.
+func sentence_case(text: str) -> String { return joined_case(text, " ", 4) }
+
+# style: 0 lower, 1 upper, 2 capitalized, 3 capitalized except the first,
+# 4 first word capitalized, the rest lower.
+func joined_case(text: str, separator: str, style: i64) -> String {
+    let words = case_words(text)
+    let mut out = String.new()
+    for k in 0..words.len() {
+        if k > 0 { out.push(separator) }
+        let word = words[k].as_str()
+        let capital = style == 2 || (style == 3 && k > 0) || (style == 4 && k == 0)
+        for i in 0..word.len() {
+            let byte = word.byte_at(i)
+            if style == 1 || (capital && i == 0) { out.push_byte(to_upper(byte)) } else { out.push_byte(to_lower(byte)) }
+        }
+    }
+    return out
+}
+
+# Lower-case ASCII words joined by "-", for URLs and file names. Accented
+# Latin letters become their plain forms; other characters are dropped.
+func slugify(text: str) -> String {
+    let plain = ascii_fold(text)
+    let mut out = String.new()
+    let mut pending = false
+    for byte in plain.as_str() {
+        if is_alnum(byte) {
+            if pending && out.len() > 0 { out.push("-") }
+            pending = false
+            out.push_byte(to_lower(byte))
+        } else {
+            pending = true
+        }
+    }
+    return out
+}
+
+# Latin letters with accents replaced by ASCII (é → e, ß → ss, Æ → AE);
+# other non-ASCII text is kept.
+func ascii_fold(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    let mut i = 0
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        if byte < 128 {
+            out.push_byte(byte)
+            i = i + 1
+            continue
+        }
+        let cp = decode_char(text, i)
+        if cp < 0 {
+            out.push_byte(byte)
+            i = i + 1
+            continue
+        }
+        let size = utf8_length_of(cp)
+        if cp >= 0xC0 && cp <= 0x17F {
+            let at = (cp - 0xC0) * 2
+            let first = LATIN_ASCII.byte_at(at)
+            let second = LATIN_ASCII.byte_at(at + 1)
+            if first != 95 {
+                out.push_byte(first)
+                if second != 32 { out.push_byte(second) }
+            }
+        } else if cp >= 0x300 && cp <= 0x36F {
+            # Combining accents (decomposed text): dropped.
+        } else {
+            out.push(text.slice(i, i + size))
+        }
+        i = i + size
+    }
+    return out
+}

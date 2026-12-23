@@ -1,0 +1,275 @@
+package std.dotenv
+
+import std.env.*
+import std.text.*
+
+# .env files: KEY=value lines, as used by Docker Compose and most dotenv
+# libraries.
+#
+#     let config = parse_dotenv(text) ?? DotEnv.empty()
+#     let port = config.get("PORT") ?? "8080"
+#
+# Rules:
+# - blank lines and lines starting with # are ignored; "export " is allowed
+#   before a key; keys are letters, digits, _ and . (not starting with a digit)
+# - unquoted values are trimmed and end at " #"
+# - 'single quotes' are literal
+# - "double quotes" may span lines and understand \n \t \r \" \\ \$
+# - $NAME, ${NAME}, ${NAME:-default} and ${NAME-default} expand in unquoted
+#   and double-quoted values, from keys defined earlier in the file and then
+#   (with `parse_dotenv_with_environment`) the process environment
+# - a later line with the same key replaces the earlier value
+
+struct DotEnv {
+    priv names: List<String>
+    priv values: List<String>
+
+    static func empty() -> DotEnv { return DotEnv(names: List<String>(), values: List<String>()) }
+
+    func len() -> i64 { return self.names.len() }
+
+    func get(name: str) -> Option<str> {
+        for i in 0..self.names.len() {
+            if self.names[i].equals_str(name) { return Some(self.values[i].as_str()) }
+        }
+        return None
+    }
+
+    func get_or(name: str, fallback: str) -> str { return self.get(name) ?? fallback }
+
+    func contains(name: str) -> bool { return self.get(name).is_some() }
+
+    # Keys in the order they first appear.
+    func keys() -> List<str> {
+        let mut out = List<str>()
+        for i in 0..self.names.len() { out.add(self.names[i].as_str()) }
+        return out
+    }
+
+    mut func set(name: str, value: str) {
+        for i in 0..self.names.len() {
+            if self.names[i].equals_str(name) {
+                self.values[i] = String.from(value)
+                return
+            }
+        }
+        self.names.add(String.from(name))
+        self.values.add(String.from(value))
+    }
+
+    # The file written back: every value double-quoted with escapes.
+    func to_text() -> String {
+        let mut out = String.new()
+        for i in 0..self.names.len() {
+            out.push(self.names[i].as_str())
+            out.push("=\"")
+            for byte in self.values[i].as_str() {
+                if byte == 34 || byte == 92 || byte == 36 {
+                    out.push_byte(92)
+                    out.push_byte(byte)
+                } else if byte == 10 {
+                    out.push("\\n")
+                } else if byte == 13 {
+                    out.push("\\r")
+                } else if byte == 9 {
+                    out.push("\\t")
+                } else {
+                    out.push_byte(byte)
+                }
+            }
+            out.push("\"\n")
+        }
+        return out
+    }
+}
+
+func parse_dotenv(text: str) -> Result<DotEnv, String> { return parse(text, false) }
+
+# Like parse_dotenv, but ${NAME} may also refer to the process environment.
+func parse_dotenv_with_environment(text: str) -> Result<DotEnv, String> { return parse(text, true) }
+
+func parse(text: str, use_environment: bool) -> Result<DotEnv, String> {
+    let mut result = DotEnv.empty()
+    let mut i = 0
+    let mut line_number = 1
+    while i < text.len() {
+        # One logical line (a double-quoted value may continue).
+        while i < text.len() && (text.byte_at(i) == 32 || text.byte_at(i) == 9) { i = i + 1 }
+        if i >= text.len() { break }
+        let first = text.byte_at(i)
+        if first == 10 || first == 13 || first == 35 {
+            while i < text.len() && text.byte_at(i) != 10 { i = i + 1 }
+            i = i + 1
+            line_number = line_number + 1
+            continue
+        }
+        if text.slice(i, text.len()).starts_with("export ") {
+            i = i + 7
+            while i < text.len() && text.byte_at(i) == 32 { i = i + 1 }
+        }
+        let key_start = i
+        while i < text.len() && is_key_byte(text.byte_at(i)) { i = i + 1 }
+        let key = String.from(text.slice(key_start, i))
+        if key.len() == 0 || is_digit(key.byte_at(0)) {
+            return Err(problem(line_number, "expected KEY=value"))
+        }
+        while i < text.len() && (text.byte_at(i) == 32 || text.byte_at(i) == 9) { i = i + 1 }
+        if i >= text.len() || text.byte_at(i) != 61 {
+            return Err(problem(line_number, "expected = after the key"))
+        }
+        i = i + 1
+        while i < text.len() && (text.byte_at(i) == 32 || text.byte_at(i) == 9) { i = i + 1 }
+        let mut value = String.new()
+        let quote = text.byte_at(i.min(text.len() - 1))
+        if i < text.len() && quote == 39 {
+            let end = find_from(text, "'", i + 1)
+            if end < 0 { return Err(problem(line_number, "unterminated single quote")) }
+            value.push(text.slice(i + 1, end))
+            line_number = line_number + count(text.slice(i, end), "\n")
+            i = end + 1
+        } else if i < text.len() && quote == 34 {
+            i = i + 1
+            let mut closed = false
+            while i < text.len() {
+                let byte = text.byte_at(i)
+                if byte == 34 {
+                    closed = true
+                    i = i + 1
+                    break
+                }
+                if byte == 92 && i + 1 < text.len() {
+                    let next = text.byte_at(i + 1)
+                    if next == 110 { value.push("\n") }
+                    else if next == 116 { value.push("\t") }
+                    else if next == 114 { value.push("\r") }
+                    else if next == 34 || next == 92 { value.push_byte(next) }
+                    else if next == 36 { value.push("\u0001") }
+                    else {
+                        value.push_byte(92)
+                        value.push_byte(next)
+                    }
+                    i = i + 2
+                    continue
+                }
+                if byte == 10 { line_number = line_number + 1 }
+                value.push_byte(byte)
+                i = i + 1
+            }
+            if !closed { return Err(problem(line_number, "unterminated double quote")) }
+            let expanded = expand(value.as_str(), &result, use_environment)
+            match expanded {
+                Ok(done) => { value = move done }
+                Err(message) => { return Err(problem(line_number, message.as_str())) }
+            }
+        } else {
+            let start = i
+            while i < text.len() && text.byte_at(i) != 10 {
+                if text.byte_at(i) == 35 && i > start && (text.byte_at(i - 1) == 32 || text.byte_at(i - 1) == 9) { break }
+                i = i + 1
+            }
+            let raw = trim(text.slice(start, i))
+            let expanded = expand(raw.as_str(), &result, use_environment)
+            match expanded {
+                Ok(done) => { value = move done }
+                Err(message) => { return Err(problem(line_number, message.as_str())) }
+            }
+        }
+        # The rest of the line may hold only a comment.
+        while i < text.len() && (text.byte_at(i) == 32 || text.byte_at(i) == 9 || text.byte_at(i) == 13) { i = i + 1 }
+        if i < text.len() && text.byte_at(i) == 35 {
+            while i < text.len() && text.byte_at(i) != 10 { i = i + 1 }
+        }
+        if i < text.len() && text.byte_at(i) != 10 {
+            return Err(problem(line_number, "unexpected text after the value"))
+        }
+        i = i + 1
+        line_number = line_number + 1
+        result.set(key.as_str(), value.as_str())
+    }
+    return Ok(move result)
+}
+
+func is_key_byte(byte: i64) -> bool { return is_alnum(byte) || byte == 95 || byte == 46 }
+
+func problem(line: i64, message: str) -> String {
+    let mut out = String.from("line ")
+    out.push_i64(line)
+    out.push(": ")
+    out.push(message)
+    return out
+}
+
+# $NAME, ${NAME}, ${NAME:-default}, ${NAME-default}; byte 1 marks an
+# escaped dollar sign.
+func expand(text: str, known: &DotEnv, use_environment: bool) -> Result<String, String> {
+    let mut out = String.new()
+    let mut i = 0
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        if byte == 1 {
+            out.push("$")
+            i = i + 1
+            continue
+        }
+        if byte != 36 || i + 1 >= text.len() {
+            out.push_byte(byte)
+            i = i + 1
+            continue
+        }
+        let next = text.byte_at(i + 1)
+        if next == 123 {
+            let end = find_from(text, "}", i + 2)
+            if end < 0 { return Err(String.from("unterminated ${")) }
+            let inside = text.slice(i + 2, end)
+            let mut name = inside
+            let mut fallback = ""
+            let mut has_fallback = false
+            let mut empty_counts = false
+            let colon = find(inside, ":-")
+            let dash = find(inside, "-")
+            if colon >= 0 {
+                name = inside.slice(0, colon)
+                fallback = inside.slice(colon + 2, inside.len())
+                has_fallback = true
+                empty_counts = true
+            } else if dash >= 0 {
+                name = inside.slice(0, dash)
+                fallback = inside.slice(dash + 1, inside.len())
+                has_fallback = true
+            }
+            if name.len() == 0 { return Err(String.from("empty variable name in ${}")) }
+            let found = lookup(name, known, use_environment)
+            match found {
+                Some(value) => {
+                    if empty_counts && value.len() == 0 { out.push(fallback) } else { out.push(value.as_str()) }
+                }
+                None => { if has_fallback { out.push(fallback) } }
+            }
+            i = end + 1
+            continue
+        }
+        if is_alpha(next) || next == 95 {
+            let mut end = i + 1
+            while end < text.len() && (is_alnum(text.byte_at(end)) || text.byte_at(end) == 95) { end = end + 1 }
+            let found = lookup(text.slice(i + 1, end), known, use_environment)
+            match found {
+                Some(value) => { out.push(value.as_str()) }
+                None => {}
+            }
+            i = end
+            continue
+        }
+        out.push_byte(byte)
+        i = i + 1
+    }
+    return Ok(move out)
+}
+
+func lookup(name: str, known: &DotEnv, use_environment: bool) -> Option<String> {
+    match known.get(name) {
+        Some(value) => { return Some(String.from(value)) }
+        None => {}
+    }
+    if use_environment && has_var(name) { return Some(String.from(var_or(name, ""))) }
+    return None
+}

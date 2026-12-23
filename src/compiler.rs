@@ -232,6 +232,9 @@ pub struct ConstInfo {
     pub node: Rc<Const>,
     pub module: ModRef,
     pub typ: String,
+    /// For constant arrays: the C name of the static table, and its definition.
+    pub cname: String,
+    pub definition: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1488,6 +1491,10 @@ impl Compiler {
                         return self.service_value(token, &info);
                     }
                     if let Some(ValueEntry::Const(info)) = self.values.get(&qualified).cloned() {
+                        if !info.borrow().cname.is_empty() {
+                            let i = info.borrow();
+                            return Ok((i.typ.clone(), i.cname.clone()));
+                        }
                         let (value, typ) = {
                             let info = info.borrow();
                             (info.node.value.clone(), info.typ.clone())

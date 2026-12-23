@@ -72,7 +72,7 @@ The standard library is ordinary ESH source in `std/`:
 | Package | Contents | Builds |
 |---|---|---|
 | `std.math` | `PI`, `TAU`, `E`; `sqrt`, `pow`, `floor`, `ceil`, `round`, `trunc`, trigonometry and hyperbolics, `exp`, `log`, `log2`, `log10`, `hypot`, `cbrt`, `fmod`, `lerp`, `remap`, `smoothstep`, `approx_eq`, `is_nan`; integers: `gcd`, `lcm`, `isqrt`, `ipow`, `mod_pow`, `is_prime`, `factorial`, `binomial`, `div_floor`, `mod_floor`, `div_ceil`; lists: `mean`, `variance`, `std_dev`, `median`, `percentile`; `Complex` with `fft`, `ifft` (any length), `convolve`, `power_spectrum`; `Rational` exact fractions (`approximate`, `to_decimal`, `parse_rational`) | hosted |
-| `std.text` | `String` (owned, growable: push, number formatting, find, replace, trim, split, parse); views without copying: `split`, `split_n`, `words`, `lines`, `before`, `after`, `trim_view`, `without_prefix`; `join`, `wrap`, `format_thousands`, `format_bytes`, `equals_ignore_case`; `str` helpers: `find`, `replace`, `field`, `line`, `parse_i64_or`, `parse_f64_or`, UTF-8 `decode_char`/`char_count`; ASCII classification `is_digit`, `is_space`, ... | all (String needs heap hooks when freestanding) |
+| `std.text` | `String` (owned, growable: push, number formatting, find, replace, trim, split, parse); views without copying: `split`, `split_n`, `words`, `lines`, `before`, `after`, `trim_view`, `without_prefix`; `join`, `wrap`, `format_thousands`, `format_bytes`, `equals_ignore_case`; `str` helpers: `find`, `replace`, `field`, `line`, `parse_i64_or`, `parse_f64_or`, UTF-8 `decode_char`/`char_count`; ASCII classification `is_digit`, `is_space`, ...; case conversion (`snake_case`, `camel_case`, `pascal_case`, `kebab_case`, `constant_case`, `title_case`), `slugify`, `ascii_fold` | all (String needs heap hooks when freestanding) |
 | `std.mem` | `copy`, `fill`, `zero`, `equal` over `Ptr<u8>` | all |
 | `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
 | `std.io` | `write_out`, `write_line`, `write_i64`, `eprint`, `flush`, `read_line`, `prompt`, `confirm`, `prompt_i64`, buffered `Stdin` reader | hosted |
@@ -99,6 +99,8 @@ The standard library is ordinary ESH source in `std/`:
 | `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
 | `std.toml` | `parse_toml`: TOML 1.0 into a `JsonDoc` (tables, arrays of tables, inline tables, all string and number forms) | all |
 | `std.yaml` | `parse_yaml`: YAML 1.2 configuration into a `JsonDoc` (block and flow collections, every scalar style, block scalars with chomping, anchors, aliases, merge keys); one document | all |
+| `std.unicode` | `text_width` and `char_width` (terminal columns: wide CJK and emoji, zero-width marks), `fit_width`, `pad_width`, `center_width`, `uppercase`, `lowercase`, `titlecase`, `is_letter`, `code_points`, `reverse_text` | all |
+| `std.dotenv` | `parse_dotenv`: `.env` files with quoting, multi-line values, `${NAME:-default}` expansion; `DotEnv` get, set, write back | all |
 | `std.decimal` | `Decimal`: exact decimals of any size (`parse`, `add`, `sub`, `mul`, `div` and `rescale` with seven `Rounding` modes, `allocate`, `to_grouped`) | all |
 | `std.ratelimit` | `TokenBucket`, `SlidingWindow`, `Backoff` (exponential with full jitter), `CircuitBreaker`; all take the time as an argument | all |
 | `std.glob` | `glob_match` (`*`, `**`, `?`, classes; `/` separates), `fnmatch` (POSIX, matches glibc), `filter_paths`, `literal_prefix` | all |
@@ -155,7 +157,9 @@ func main() {
 - `let` is immutable; `let mut` permits reassignment. Locals infer their type.
 - `if` / `else if` / `else`, `while`, `for name in start..end` (end exclusive),
   `break`, `continue`, `return`, `match` over enums (must be exhaustive).
-- `const NAME: Type = literal` at top level.
+- `const NAME: Type = literal` at top level. A constant may also be a
+  read-only lookup table of number or bool literals,
+  `const PRIMES: [i64; 4] = [2, 3, 5, 7]`, stored once as static data.
 - `#` and `//` comments. Statements end at a newline or `;`. Arguments and
   array literals may span lines inside `(...)` and `[...]`.
 - `print(value)` prints numbers, bools, and strings. `print(f"x={x + 1}")`

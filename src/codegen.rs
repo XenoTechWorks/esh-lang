@@ -49,8 +49,10 @@ impl Compiler {
                 return "self is read-only here; declare the method with mut func".into();
             }
         }
-        let name = root.map(|r| r.text.as_str()).unwrap_or("value");
-        format!("{} is immutable; declare it with let mut", repr(name))
+        match root {
+            Some(root) => format!("{} is immutable; declare it with let mut", repr(&root.text)),
+            None => "this value cannot be changed (a constant or a temporary); copy it into a let mut variable first".into(),
+        }
     }
 
     pub fn block(
@@ -832,6 +834,8 @@ impl Compiler {
                     node: node.clone(),
                     module: module.clone(),
                     typ: String::new(),
+                    cname: String::new(),
+                    definition: String::new(),
                 }));
                 let qualified = self.declare_value(&node.name, &package, "const", ValueEntry::Const(info.clone()))?;
                 info.borrow_mut().qname = qualified;
@@ -925,6 +929,10 @@ impl Compiler {
             self.module = module;
             let typ = self.resolve_type(&node.name, &node.typ)?;
             info.borrow_mut().typ = typ.clone();
+            if is_array(&typ) {
+                self.const_array(info, &node, &typ)?;
+                continue;
+            }
             if !is_scalar(&typ) || typ == "void" {
                 return fail(&node.name, "constants must be numbers, bool, or str");
             }
@@ -1120,6 +1128,10 @@ impl Compiler {
         parts.extend(enum_definitions);
         parts.extend(type_definitions);
         parts.extend(list_definitions);
+        for info in &consts {
+            let definition = info.borrow().definition.clone();
+            parts.push(definition);
+        }
         parts.extend(interface_definitions);
         parts.extend(externs);
         parts.extend(declarations);
@@ -1221,6 +1233,53 @@ impl Compiler {
         }
         lines.push(format!("static {} {}({}) {{\n{}\n}}", self.c_type(result), cname, declared, body.join("\n")));
         lines
+    }
+
+    /// `const NAME: [T; N] = [...]`: a read-only lookup table of number or
+    /// bool literals, emitted once as static data and shared by every use.
+    fn const_array(&mut self, info: &Rc<RefCell<ConstInfo>>, node: &Rc<Const>, typ: &str) -> CResult<()> {
+        let (element, count) = array_parts(typ);
+        if !(is_numeric(&element) || element == "bool") {
+            return fail(&node.name, "constant arrays must hold numbers or bool");
+        }
+        let items = match &node.value {
+            Expr::ArrayLiteral(_, items) => items,
+            _ => return fail(node.value.token(), "a constant array needs a literal [a, b, ...]"),
+        };
+        if items.is_empty() || items.len() as i128 != count {
+            return fail(
+                node.value.token(),
+                format!("constant array {} needs exactly {} items, found {}", repr(&node.name.text), count, items.len()),
+            );
+        }
+        let mut codes = Vec::with_capacity(items.len());
+        self.prelude = Vec::new();
+        for item in items {
+            let literal = match item {
+                Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) => true,
+                Expr::Unary(token, child) => token.kind == "-" && matches!(child.as_ref(), Expr::Int(_) | Expr::Float(_)),
+                _ => false,
+            };
+            if !literal {
+                return fail(item.token(), "constant array items must be literals");
+            }
+            let code = match item {
+                Expr::Unary(_, child) => format!("(-{})", self.expect(child, &element)?.1),
+                _ => self.expect(item, &element)?.1,
+            };
+            codes.push(code);
+        }
+        if !self.prelude.is_empty() {
+            return fail(node.value.token(), "constant array items must be plain literals");
+        }
+        self.check_type(&node.name, typ, false)?;
+        let cname = format!("esh_k_{}", mangle(&info.borrow().qname));
+        let ctype = self.c_type(typ);
+        let definition = format!("static const {} {} = {{ .data = {{ {} }} }};", ctype, cname, codes.join(", "));
+        let mut i = info.borrow_mut();
+        i.cname = cname;
+        i.definition = definition;
+        Ok(())
     }
 
     pub fn compile_function(&mut self, info: &FRef) -> CResult<(String, String)> {

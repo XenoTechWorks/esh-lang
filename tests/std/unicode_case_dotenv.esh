@@ -1,0 +1,112 @@
+import std.unicode.*
+import std.dotenv.*
+import std.text.*
+
+const PRIMES: [i64; 6] = [2, 3, 5, 7, 11, -13]
+const WEIGHTS: [f64; 3] = [0.5, -1.25, 2.0]
+
+func say(text: String) { print(text.as_str()) }
+
+func total(values: &[i64; 6]) -> i64 {
+    let mut sum = 0
+    for v in values { sum = sum + v }
+    return sum
+}
+
+func main() {
+    # constant arrays
+    print(PRIMES[4])
+    print(PRIMES.len())
+    print(total(&PRIMES))
+    print(WEIGHTS[1] * 2.0)
+    let mut copy = PRIMES
+    copy[0] = 100
+    print(copy[0] + PRIMES[0])
+
+    # unicode
+    print(text_width("hello"))
+    print(text_width("日本語 ok"))
+    print(text_width("e\u0301tude"))
+    print(text_width("👍🏽 ok"))
+    print(char_width(0x0301))
+    print(char_width(0x4E2D))
+    print(char_width(7))
+    say(uppercase("straße ñandú ǆ"))
+    say(lowercase("ÀÉÎÕÜ ΣΑΣ ДОМ"))
+    say(titlecase("hello wORLD o'neil élan"))
+    print(equals_ignore_case_unicode("ÉCOLE", "école"))
+    print(is_letter(0x3042))
+    print(is_letter(0x0663))
+    print(is_upper_char(0x0416))
+    print(is_lower_char(0x0436))
+    say(fit_width("こんにちは世界", 9, "…"))
+    say(fit_width("short", 9, "…"))
+    say(fit_width("abcdefghij", 5, "..."))
+    let mut row = String.from("|")
+    row.push(pad_width("名前", 6).as_str())
+    row.push("|")
+    row.push(pad_width_left("42", 4).as_str())
+    row.push("|")
+    row.push(center_width("中", 6).as_str())
+    row.push("|")
+    say(move row)
+    say(reverse_text("abc e\u0301 日本"))
+    let points = code_points("aé日😀")
+    print(points.len())
+    print(points.get(3))
+    say(from_code_points(&points))
+
+    # case conversion
+    for input in ["parseHTTPResponse2Fast", "user-id", "xml http request", "HelloWorld", "maxRetryCount", "  __already_snake__  ", "ID", "getURLsForIDs"] {
+        let mut line = String.from(input)
+        line.push(" | ")
+        line.push(snake_case(input).as_str())
+        line.push(" | ")
+        line.push(camel_case(input).as_str())
+        line.push(" | ")
+        line.push(pascal_case(input).as_str())
+        line.push(" | ")
+        line.push(kebab_case(input).as_str())
+        line.push(" | ")
+        line.push(constant_case(input).as_str())
+        line.push(" | ")
+        line.push(title_case(input).as_str())
+        line.push(" | ")
+        line.push(sentence_case(input).as_str())
+        say(move line)
+    }
+    say(slugify("Crème Brûlée: Ünïcode & Co!"))
+    say(slugify("  Hello,   World --- 2024 "))
+    say(slugify("Straße Łódź Æsir"))
+    say(ascii_fold("Ångström café 日本"))
+
+    # dotenv
+    let file = "# settings\nexport APP_NAME=demo app   # trailing comment\nPORT = 8080\nHOST=localhost\nURL=http://${HOST}:$PORT/api\nSECRET='raw $PORT \\n kept'\nMESSAGE=\"line one\\nline \\\"two\\\" \\$PORT\"\nMULTI=\"first\nsecond\"\nEMPTY=\nFALLBACK=${MISSING:-default}\nBLANK_OK=${EMPTY-unset}\nBLANK_DEF=${EMPTY:-was empty}\nPORT=9090\nHASH=a#b\n"
+    match parse_dotenv(file) {
+        Ok(env) => {
+            print(env.len())
+            for key in env.keys() {
+                let mut line = String.from(key)
+                line.push(" = [")
+                line.push(env.get(key) ?? "?")
+                line.push("]")
+                say(move line)
+            }
+            print(env.get_or("NOPE", "none"))
+            let written = env.to_text()
+            let again = parse_dotenv(written.as_str()) ?? DotEnv.empty()
+            let mut same = again.len() == env.len()
+            for key in env.keys() {
+                if (again.get(key) ?? "?") != (env.get(key) ?? "!") { same = false }
+            }
+            print(same)
+        }
+        Err(problem) => { say(move problem) }
+    }
+    for bad in ["NO_EQUALS\n", "1ABC=x\n", "A=\"open\n", "A='open\n", "A=\"x\" junk\n", "A=${B\n"] {
+        match parse_dotenv(bad) {
+            Ok(env) => { print("accepted?") }
+            Err(problem) => { say(move problem) }
+        }
+    }
+}

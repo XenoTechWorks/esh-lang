@@ -1,0 +1,63 @@
+11
+6
+15
+-2.5
+102
+5
+9
+5
+7
+0
+2
+-1
+STRAßE ÑANDÚ Ǆ
+àéîõü σασ дом
+Hello World O'neil Élan
+true
+true
+true
+true
+true
+こんにち…
+short
+ab...
+|名前  |  42|  中  |
+本日 é cba
+4
+128512
+aé日😀
+parseHTTPResponse2Fast | parse_http_response2_fast | parseHttpResponse2Fast | ParseHttpResponse2Fast | parse-http-response2-fast | PARSE_HTTP_RESPONSE2_FAST | Parse Http Response2 Fast | Parse http response2 fast
+user-id | user_id | userId | UserId | user-id | USER_ID | User Id | User id
+xml http request | xml_http_request | xmlHttpRequest | XmlHttpRequest | xml-http-request | XML_HTTP_REQUEST | Xml Http Request | Xml http request
+HelloWorld | hello_world | helloWorld | HelloWorld | hello-world | HELLO_WORLD | Hello World | Hello world
+maxRetryCount | max_retry_count | maxRetryCount | MaxRetryCount | max-retry-count | MAX_RETRY_COUNT | Max Retry Count | Max retry count
+  __already_snake__   | already_snake | alreadySnake | AlreadySnake | already-snake | ALREADY_SNAKE | Already Snake | Already snake
+ID | id | id | Id | id | ID | Id | Id
+getURLsForIDs | get_ur_ls_for_i_ds | getUrLsForIDs | GetUrLsForIDs | get-ur-ls-for-i-ds | GET_UR_LS_FOR_I_DS | Get Ur Ls For I Ds | Get ur ls for i ds
+creme-brulee-unicode-co
+hello-world-2024
+strasse-lodz-aesir
+Angstrom cafe 日本
+12
+APP_NAME = [demo app]
+PORT = [9090]
+HOST = [localhost]
+URL = [http://localhost:8080/api]
+SECRET = [raw $PORT \n kept]
+MESSAGE = [line one
+line "two" $PORT]
+MULTI = [first
+second]
+EMPTY = []
+FALLBACK = [default]
+BLANK_OK = []
+BLANK_DEF = [was empty]
+HASH = [a#b]
+none
+true
+line 1: expected = after the key
+line 1: expected KEY=value
+line 2: unterminated double quote
+line 1: unterminated single quote
+line 1: unexpected text after the value
+line 1: unterminated ${

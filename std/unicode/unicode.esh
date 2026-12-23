@@ -1,0 +1,285 @@
+package std.unicode
+
+import std.text.*
+
+# Unicode-aware text: terminal column widths, case mapping, letters.
+#
+#     print(text_width("日本語 ok"))                       # 9 columns
+#     print(uppercase("straße ñandú").as_str())            # STRAßE ÑANDÚ
+#     print(fit_width("こんにちは世界", 9, "…").as_str())   # こんにち…
+#     print(pad_width("名前", 6).as_str())                  # "名前  "
+#
+# Tables come from the C library's Unicode data (see
+# tools/unicode_tables.cpp). Case mapping is one code point to one code
+# point (ß stays ß in upper case); unassigned code points are one column wide.
+
+# Columns a code point takes in a terminal: 0 for combining marks and
+# format characters, 2 for wide East Asian characters and emoji, 1
+# otherwise; -1 for control characters (as C's wcwidth).
+func char_width(cp: i64) -> i64 {
+    if cp == 0 { return 0 }
+    if cp < 32 || (cp >= 0x7F && cp < 0xA0) { return -1 }
+    if cp < 0x300 { return 1 }
+    if in_zero_width(cp) { return 0 }
+    if in_double_width(cp) { return 2 }
+    return 1
+}
+
+# Columns a string takes (controls count 0; invalid bytes count 1).
+func text_width(text: str) -> i64 {
+    let mut total = 0
+    let mut i = 0
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        if byte < 128 {
+            if byte >= 32 && byte != 127 { total = total + 1 }
+            i = i + 1
+            continue
+        }
+        let cp = decode_char(text, i)
+        if cp < 0 {
+            total = total + 1
+            i = i + 1
+            continue
+        }
+        total = total + char_width(cp).max(0)
+        i = i + utf8_length_of(cp)
+    }
+    return total
+}
+
+# The longest prefix that fits in `width` columns; when the text is cut,
+# `ellipsis` is appended inside the width. Combining marks stay with their
+# base character.
+func fit_width(text: str, width: i64, ellipsis: str) -> String {
+    let mut out = String.new()
+    if text_width(text) <= width {
+        out.push(text)
+        return out
+    }
+    let budget = width - text_width(ellipsis)
+    if budget < 0 { return out }
+    let mut used = 0
+    let mut i = 0
+    while i < text.len() {
+        let cp = decode_char(text, i)
+        let mut size = 1
+        let mut columns = 1
+        if cp >= 0 {
+            size = utf8_length_of(cp)
+            columns = char_width(cp).max(0)
+        }
+        if used + columns > budget { break }
+        out.push(text.slice(i, i + size))
+        used = used + columns
+        i = i + size
+    }
+    out.push(ellipsis)
+    return out
+}
+
+# Padded with spaces on the right to `width` columns.
+func pad_width(text: str, width: i64) -> String {
+    let mut out = String.from(text)
+    out.push_repeated(32, width - text_width(text))
+    return out
+}
+
+# Padded with spaces on the left to `width` columns.
+func pad_width_left(text: str, width: i64) -> String {
+    let mut out = String.new()
+    out.push_repeated(32, width - text_width(text))
+    out.push(text)
+    return out
+}
+
+# Centered in `width` columns (extra space on the right).
+func center_width(text: str, width: i64) -> String {
+    let room = (width - text_width(text)).max(0)
+    let mut out = String.new()
+    out.push_repeated(32, room / 2)
+    out.push(text)
+    out.push_repeated(32, room - room / 2)
+    return out
+}
+
+func is_letter(cp: i64) -> bool {
+    if cp < 128 { return is_alpha(cp) }
+    return in_letters(cp)
+}
+
+func is_upper_char(cp: i64) -> bool { return lower_char(cp) != cp }
+func is_lower_char(cp: i64) -> bool { return upper_char(cp) != cp }
+
+func upper_char(cp: i64) -> i64 {
+    if cp < 128 {
+        if cp >= 97 && cp <= 122 { return cp - 32 }
+        return cp
+    }
+    let mut low = 0
+    let mut high = TO_UPPER.len() / 4
+    # The last run starting at or before cp.
+    while low < high {
+        let middle = (low + high) / 2
+        if TO_UPPER[middle * 4] <= cp { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return cp }
+    let at = (low - 1) * 4
+    if cp > TO_UPPER[at + 1] || (cp - TO_UPPER[at]) % TO_UPPER[at + 3] != 0 { return cp }
+    return cp + TO_UPPER[at + 2]
+}
+
+func lower_char(cp: i64) -> i64 {
+    if cp < 128 {
+        if cp >= 65 && cp <= 90 { return cp + 32 }
+        return cp
+    }
+    let mut low = 0
+    let mut high = TO_LOWER.len() / 4
+    while low < high {
+        let middle = (low + high) / 2
+        if TO_LOWER[middle * 4] <= cp { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return cp }
+    let at = (low - 1) * 4
+    if cp > TO_LOWER[at + 1] || (cp - TO_LOWER[at]) % TO_LOWER[at + 3] != 0 { return cp }
+    return cp + TO_LOWER[at + 2]
+}
+
+func uppercase(text: str) -> String { return map_case(text, true) }
+func lowercase(text: str) -> String { return map_case(text, false) }
+
+# Every word's first letter in upper case, the rest in lower case.
+func titlecase(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    let mut start_of_word = true
+    let mut i = 0
+    while i < text.len() {
+        let cp = decode_char(text, i)
+        if cp < 0 {
+            out.push_byte(text.byte_at(i))
+            i = i + 1
+            start_of_word = true
+            continue
+        }
+        let letter = is_letter(cp) || (cp < 128 && is_digit(cp)) || cp == 39
+        if letter {
+            if start_of_word { out.push_char(upper_char(cp)) } else { out.push_char(lower_char(cp)) }
+        } else {
+            out.push_char(cp)
+        }
+        start_of_word = !letter && !in_zero_width(cp)
+        i = i + utf8_length_of(cp)
+    }
+    return out
+}
+
+# Equal after mapping both to lower case.
+func equals_ignore_case_unicode(a: str, b: str) -> bool {
+    let left = lowercase(a)
+    let right = lowercase(b)
+    return left.equals(&right)
+}
+
+# The code points of a string (invalid bytes become U+FFFD).
+func code_points(text: str) -> List<i64> {
+    let mut out = List<i64>()
+    let mut i = 0
+    while i < text.len() {
+        let cp = decode_char(text, i)
+        if cp < 0 {
+            out.add(0xFFFD)
+            i = i + 1
+        } else {
+            out.add(cp)
+            i = i + utf8_length_of(cp)
+        }
+    }
+    return out
+}
+
+func from_code_points(values: &List<i64>) -> String {
+    let mut out = String.new()
+    for cp in values {
+        if utf8_length_of(cp) > 0 { out.push_char(cp) } else { out.push_char(0xFFFD) }
+    }
+    return out
+}
+
+# Reversed by code point, keeping combining marks after their base.
+func reverse_text(text: str) -> String {
+    let points = code_points(text)
+    # Group each base character with the zero-width marks that follow it.
+    let mut starts = List<i64>()
+    for k in 0..points.len() {
+        let cp = points.get(k)
+        if k == 0 || !(cp >= 0x300 && in_zero_width(cp)) { starts.add(k) }
+    }
+    let mut out = String.new()
+    let mut g = starts.len() - 1
+    while g >= 0 {
+        let mut end = points.len()
+        if g + 1 < starts.len() { end = starts.get(g + 1) }
+        for k in starts.get(g)..end { out.push_char(points.get(k)) }
+        g = g - 1
+    }
+    return out
+}
+
+func map_case(text: str, upper: bool) -> String {
+    let mut out = String.with_capacity(text.len())
+    let mut i = 0
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        if byte < 128 {
+            if upper && byte >= 97 && byte <= 122 {
+                out.push_byte(byte - 32)
+            } else if !upper && byte >= 65 && byte <= 90 {
+                out.push_byte(byte + 32)
+            } else {
+                out.push_byte(byte)
+            }
+            i = i + 1
+            continue
+        }
+        let cp = decode_char(text, i)
+        if cp < 0 {
+            out.push_byte(byte)
+            i = i + 1
+            continue
+        }
+        if upper { out.push_char(upper_char(cp)) } else { out.push_char(lower_char(cp)) }
+        i = i + utf8_length_of(cp)
+    }
+    return out
+}
+
+func in_zero_width(cp: i64) -> bool {
+    let mut low = 0
+    let mut high = ZERO_WIDTH.len() / 2
+    while low < high {
+        let middle = (low + high) / 2
+        if ZERO_WIDTH[middle * 2 + 1] < cp { low = middle + 1 } else { high = middle }
+    }
+    return low < ZERO_WIDTH.len() / 2 && ZERO_WIDTH[low * 2] <= cp
+}
+
+func in_double_width(cp: i64) -> bool {
+    let mut low = 0
+    let mut high = DOUBLE_WIDTH.len() / 2
+    while low < high {
+        let middle = (low + high) / 2
+        if DOUBLE_WIDTH[middle * 2 + 1] < cp { low = middle + 1 } else { high = middle }
+    }
+    return low < DOUBLE_WIDTH.len() / 2 && DOUBLE_WIDTH[low * 2] <= cp
+}
+
+func in_letters(cp: i64) -> bool {
+    let mut low = 0
+    let mut high = LETTERS.len() / 2
+    while low < high {
+        let middle = (low + high) / 2
+        if LETTERS[middle * 2 + 1] < cp { low = middle + 1 } else { high = middle }
+    }
+    return low < LETTERS.len() / 2 && LETTERS[low * 2] <= cp
+}
