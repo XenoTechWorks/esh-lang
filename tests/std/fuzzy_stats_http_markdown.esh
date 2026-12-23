@@ -1,0 +1,175 @@
+import std.fuzzy.*
+import std.stats.*
+import std.http.*
+import std.markdown.*
+import std.math.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func show(value: f64) {
+    let mut out = String.new()
+    out.push_f64(value, 4)
+    say(move out)
+}
+
+func main() {
+    # fuzzy
+    print(levenshtein("kitten", "sitting"))
+    print(levenshtein("", "abc"))
+    print(levenshtein("café", "cafe"))
+    print(damerau_levenshtein("ca", "ac"))
+    print(levenshtein("ca", "ac"))
+    print(damerau_levenshtein("teh", "the"))
+    print(hamming("karolin", "kathrin"))
+    print(hamming("a", "ab"))
+    print(lcs_length("ABCBDAB", "BDCABA"))
+    show(similarity("night", "nacht"))
+    show(jaro("martha", "marhta"))
+    show(jaro_winkler("martha", "marhta"))
+    show(jaro_winkler("dixon", "dicksonx"))
+    show(jaro("abc", "xyz"))
+    let commands = ["build", "bundle", "test", "format", "check", "clean"]
+    let mut names = List<str>()
+    for c in commands { names.add(c) }
+    print(closest("biuld", &names) ?? "-")
+    print(closest("tset", &names) ?? "-")
+    print(closest("zzzzzz", &names) ?? "-")
+    let mut palette = List<str>()
+    for c in ["Command Palette", "close window", "copy path", "Toggle Comment", "compare files"] { palette.add(c) }
+    let ranked = fuzzy_rank("cp", &palette)
+    say(join(&ranked, " | "))
+    print(fuzzy_score("xyz", "Command Palette"))
+    print(fuzzy_score("", "anything") > 0)
+    say(soundex("Robert"))
+    say(soundex("Rupert"))
+    say(soundex("Ashcraft"))
+    say(soundex("Tymczak"))
+    say(soundex("Pfister"))
+
+    # stats
+    let mut values = List<f64>()
+    for v in [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0] { values.add(v) }
+    let s = Summary.of(&values)
+    say(s.describe(3))
+    show(s.std_dev())
+    show(s.sample_variance())
+    show(s.std_error())
+    let mut first_half = Summary.new()
+    let mut second_half = Summary.new()
+    for i in 0..values.len() {
+        if i < 3 { first_half.add(values.get(i)) } else { second_half.add(values.get(i)) }
+    }
+    let merged = first_half.merge(&second_half)
+    show(merged.mean())
+    show(merged.variance())
+    show(quantile(&values, 0.5))
+    show(quantile(&values, 0.25))
+    show(quantile(&values, 0.9))
+    show(iqr(&values))
+    show(mode(&values))
+    let mut xs = List<f64>()
+    let mut ys = List<f64>()
+    for i in 0..10 {
+        xs.add(i.to_f64())
+        ys.add(2.0 * i.to_f64() + 1.0 + (i % 3).to_f64() * 0.1)
+    }
+    let fit = linear_fit(&xs, &ys)
+    show(fit.slope)
+    show(fit.intercept)
+    show(fit.r_squared)
+    show(fit.predict(20.0))
+    show(correlation(&xs, &ys))
+    show(covariance(&xs, &ys))
+    let mut squares = List<f64>()
+    for x in xs { squares.add(x * x * x) }
+    show(rank_correlation(&xs, &squares))
+    show(correlation(&xs, &squares))
+    let mut tied = List<f64>()
+    for v in [10.0, 20.0, 20.0, 30.0] { tied.add(v) }
+    let tied_ranks = ranks(&tied)
+    let mut rank_text = String.new()
+    for r in tied_ranks {
+        rank_text.push_f64(r, 1)
+        rank_text.push(" ")
+    }
+    say(move rank_text)
+    let z = z_scores(&values)
+    show(z.get(0))
+    let smooth = moving_average(&values, 0.5)
+    show(smooth.get(7))
+    show(erf(0.5))
+    show(normal_cdf(1.96, 0.0, 1.0))
+    show(normal_pdf(0.0, 0.0, 1.0))
+    let histogram = Histogram.of(&values, 4)
+    say(histogram.render(20, 2))
+    print(histogram.total())
+
+    # http
+    let raw = "POST /api/items?id=7&x=1 HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/json\r\nX-Tag: a\r\nx-tag: b\r\nContent-Length: 13\r\n\r\n{\"name\":\"ok\"}EXTRA"
+    print(message_length(raw, false))
+    match parse_request(raw) {
+        Ok(request) => {
+            print(request.method())
+            print(request.path())
+            print(request.query())
+            print(request.version())
+            print(request.header("HOST") ?? "-")
+            print(request.headers.get_all("x-tag").len())
+            print(request.body())
+            print(request.keep_alive())
+        }
+        Err(problem) => { say(move problem) }
+    }
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n7;ext=1\r\n, world\r\n0\r\nTrailer: x\r\n\r\n"
+    print(message_length(chunked, true) == chunked.len())
+    print(message_length(chunked.slice(0, 50), true))
+    match parse_response(chunked) {
+        Ok(response) => {
+            print(response.status())
+            print(response.reason())
+            print(response.body())
+            print(response.is_success())
+            print(response.keep_alive())
+        }
+        Err(problem) => { say(move problem) }
+    }
+    for bad in ["GET / HTTP/1.1\r\nBad Header\r\n\r\n", "GET /\r\n\r\n", "GET / HTTP/2.0\r\n\r\n", "POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nshort", "POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", "GET / HTTP/1.1\r\nHost: x\r\n"] {
+        let is_response = bad.starts_with("HTTP")
+        if is_response {
+            match parse_response(bad) {
+                Ok(response) => { print("parsed?") }
+                Err(problem) => { say(move problem) }
+            }
+        } else {
+            match parse_request(bad) {
+                Ok(request) => { print("parsed?") }
+                Err(problem) => { say(move problem) }
+            }
+        }
+    }
+    let mut response = Response.new(404)
+    response.set_header("Content-Type", "text/plain")
+    response.headers.add("Set-Cookie", "a=1")
+    response.headers.add("Set-Cookie", "b=2")
+    response.set_body("missing")
+    say(response.to_text())
+    let not_modified = Response.new(304)
+    say(not_modified.to_text())
+    let mut request = Request.new("PUT", "/x")
+    request.set_header("Host", "h")
+    request.set_body("data")
+    say(request.to_text())
+    say(encode_chunked("hello, world", 5))
+    let decoded = decode_chunked(encode_chunked("round trip!", 3).as_str()) ?? String.new()
+    say(move decoded)
+    print(reason_phrase(429))
+    let old = parse_request("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n") ?? Request.new("GET", "/")
+    print(old.keep_alive())
+
+    # markdown
+    let doc = "# Release *notes*\n\nESH is **fast** and `safe`.\nSee [the docs](https://example.com/docs \"Docs\").\n\n- tight\n- list\n  1. nested\n  2. items\n\n> Quote with <html> & stuff\n\n```esh\nfunc main() { print(\"hi\") }\n```\n\n***\n\nSetext\n------\n\n![logo](logo.png) <https://esh.dev>  \nend\\\nhere\n"
+    say(to_html(doc))
+    say(to_html("- a\n\n- b\n"))
+    say(to_html("snake_case and *a*b and \\*literal\\* and [x](<a b>)\n"))
+}

@@ -1,0 +1,776 @@
+package std.markdown
+
+import std.text.*
+
+# Markdown to HTML, following CommonMark for the common constructs:
+#
+#   blocks   # headings, Setext headings, paragraphs, > quotes, - * + and 1.
+#            lists (nested, tight or loose), ``` and ~~~ fences with a
+#            language, indented code, --- breaks
+#   inline   *em* _em_ **strong** __strong__ `code` [links](url "title")
+#            ![images](src) <https://autolinks> \escapes, hard breaks
+#
+#     print(to_html("# Hi\n\nSome *text*.\n").as_str())
+#     # <h1>Hi</h1>
+#     # <p>Some <em>text</em>.</p>
+#
+# Raw HTML in the input is escaped, not passed through, so rendering
+# untrusted Markdown cannot inject markup. Reference-style links and
+# tables are not supported.
+
+func to_html(markdown: str) -> String {
+    let mut all = List<str>()
+    for line in lines(markdown) { all.add(without_suffix(line, "\r")) }
+    return blocks(&all, false)
+}
+
+# ----- blocks ---------------------------------------------------------------------
+
+# Renders lines as blocks; in a tight list item, paragraphs lose their <p>.
+func blocks(source: &List<str>, tight: bool) -> String {
+    let mut out = String.new()
+    let count = source.len()
+    let mut i = 0
+    while i < count {
+        let line = source.get(i)
+        if is_blank(line) {
+            i = i + 1
+            continue
+        }
+        let indent = indentation(line)
+        let body = trim_start_view(line)
+        if indent >= 4 {
+            # Indented code: until a non-blank line with less indentation.
+            let mut code = String.new()
+            let mut end = i
+            while end < count && (is_blank(source.get(end)) || indentation(source.get(end)) >= 4) { end = end + 1 }
+            while end > i && is_blank(source.get(end - 1)) { end = end - 1 }
+            for k in i..end {
+                code.push(strip_columns(source.get(k), 4))
+                code.push("\n")
+            }
+            if out.len() > 0 && out.byte_at(out.len() - 1) != 10 { out.push("\n") }
+            out.push("<pre><code>")
+            out.push(escape(code.as_str()).as_str())
+            out.push("</code></pre>\n")
+            i = end
+            continue
+        }
+        let fence = fence_length(body)
+        if fence > 0 {
+            let marker = body.byte_at(0)
+            let info = trim_view(body.slice(fence, body.len()))
+            let mut code = String.new()
+            let mut k = i + 1
+            while k < count {
+                let candidate = source.get(k)
+                let stripped = trim_start_view(candidate)
+                if indentation(candidate) < 4 && fence_length(stripped) >= fence && stripped.byte_at(0) == marker && is_blank(stripped.slice(fence_length(stripped), stripped.len())) {
+                    break
+                }
+                code.push(strip_columns(candidate, indent))
+                code.push("\n")
+                k = k + 1
+            }
+            if out.len() > 0 && out.byte_at(out.len() - 1) != 10 { out.push("\n") }
+            out.push("<pre><code")
+            if info.len() > 0 {
+                let language = before_space(info)
+                out.push(" class=\"language-")
+                out.push(escape(language).as_str())
+                out.push("\"")
+            }
+            out.push(">")
+            out.push(escape(code.as_str()).as_str())
+            out.push("</code></pre>\n")
+            i = k + 1
+            continue
+        }
+        let level = heading_level(body)
+        if level > 0 {
+            if out.len() > 0 && out.byte_at(out.len() - 1) != 10 { out.push("\n") }
+            out.push(heading_html(level, heading_text(body, level)).as_str())
+            i = i + 1
+            continue
+        }
+        if is_thematic_break(body) {
+            if out.len() > 0 && out.byte_at(out.len() - 1) != 10 { out.push("\n") }
+            out.push("<hr />\n")
+            i = i + 1
+            continue
+        }
+        if body.starts_with(">") {
+            let mut inner = List<str>()
+            while i < count {
+                let quoted = trim_start_view(source.get(i))
+                if !quoted.starts_with(">") || indentation(source.get(i)) >= 4 { break }
+                let mut rest = quoted.slice(1, quoted.len())
+                if rest.starts_with(" ") { rest = rest.slice(1, rest.len()) }
+                inner.add(rest)
+                i = i + 1
+            }
+            if out.len() > 0 && out.byte_at(out.len() - 1) != 10 { out.push("\n") }
+            out.push("<blockquote>\n")
+            out.push(blocks(&inner, false).as_str())
+            out.push("</blockquote>\n")
+            continue
+        }
+        let marker = list_marker(body)
+        if marker.len() > 0 {
+            let rendered = list(source, i)
+            if out.len() > 0 && out.byte_at(out.len() - 1) != 10 { out.push("\n") }
+            out.push(rendered.html.as_str())
+            i = rendered.next
+            continue
+        }
+        # A paragraph, or a Setext heading when underlined.
+        let mut text = String.new()
+        let mut k = i
+        let mut setext = 0
+        while k < count {
+            let candidate = source.get(k)
+            if is_blank(candidate) { break }
+            let stripped = trim_start_view(candidate)
+            if k > i && indentation(candidate) < 4 {
+                let underline = setext_level(stripped)
+                if underline > 0 {
+                    setext = underline
+                    k = k + 1
+                    break
+                }
+                if interrupts_paragraph(stripped) { break }
+            }
+            if k > i { text.push("\n") }
+            text.push(stripped)
+            k = k + 1
+        }
+        let content = trim_end_view(text.as_str())
+        if out.len() > 0 && out.byte_at(out.len() - 1) != 10 { out.push("\n") }
+        if setext > 0 {
+            out.push(heading_html(setext, content).as_str())
+        } else if tight {
+            out.push(inline(content).as_str())
+        } else {
+            out.push("<p>")
+            out.push(inline(content).as_str())
+            out.push("</p>\n")
+        }
+        i = k
+    }
+    return out
+}
+
+struct ListResult {
+    html: String
+    next: i64
+}
+
+# A whole list starting at `start`: its items, tight or loose.
+func list(source: &List<str>, start: i64) -> ListResult {
+    let count = source.len()
+    let first_marker = list_marker(trim_start_view(source.get(start)))
+    let ordered = is_digit(first_marker.byte_at(0))
+    let delimiter = first_marker.byte_at(first_marker.len() - 1)
+    let mut items = List<List<str>>()
+    let mut loose = false
+    let mut i = start
+    let mut ended_blank = false
+    while i < count {
+        let line = source.get(i)
+        let base = indentation(line)
+        let body = trim_start_view(line)
+        let marker = list_marker(body)
+        if marker.len() == 0 || base >= 4 { break }
+        if is_digit(marker.byte_at(0)) != ordered || marker.byte_at(marker.len() - 1) != delimiter { break }
+        if is_thematic_break(body) { break }
+        if items.len() > 0 && ended_blank { loose = true }
+        # Content starts after the marker and 1-4 spaces (1 if more).
+        let after = body.slice(marker.len(), body.len())
+        let mut gap = indentation(after)
+        if gap > 4 || is_blank(after) { gap = 1 }
+        let content_indent = base + marker.len() + gap
+        let mut item = List<str>()
+        item.add(strip_columns(after, gap))
+        i = i + 1
+        ended_blank = false
+        let mut saw_blank = false
+        let mut previous_text = !is_blank(after)
+        while i < count {
+            let next = source.get(i)
+            if is_blank(next) {
+                item.add("")
+                saw_blank = true
+                previous_text = false
+                i = i + 1
+                continue
+            }
+            if indentation(next) >= content_indent {
+                item.add(strip_columns(next, content_indent))
+                saw_blank = false
+                previous_text = true
+                i = i + 1
+                continue
+            }
+            # Lazy continuation of a paragraph.
+            let stripped = trim_start_view(next)
+            if !saw_blank && previous_text && !interrupts_paragraph(stripped) && list_marker(stripped).len() == 0 {
+                item.add(stripped)
+                i = i + 1
+                continue
+            }
+            break
+        }
+        # Trailing blank lines belong between items, not inside one.
+        while item.len() > 0 && is_blank(item.last() ?? "x") {
+            let ignored = item.pop()
+            ended_blank = true
+        }
+        if has_inner_blank(&item) { loose = true }
+        items.add(move item)
+    }
+    let mut html = String.new()
+    if ordered {
+        let number = parse_i64_or(first_marker.slice(0, first_marker.len() - 1), 1)
+        if number != 1 {
+            html.push("<ol start=\"")
+            html.push_i64(number)
+            html.push("\">\n")
+        } else {
+            html.push("<ol>\n")
+        }
+    } else {
+        html.push("<ul>\n")
+    }
+    for k in 0..items.len() {
+        html.push("<li>")
+        let inner = blocks(&items[k], !loose)
+        if !loose && starts_with_paragraph(&items[k]) {
+            html.push(inner.as_str())
+        } else if inner.len() > 0 {
+            html.push("\n")
+            html.push(inner.as_str())
+        }
+        html.push("</li>\n")
+    }
+    if ordered { html.push("</ol>\n") } else { html.push("</ul>\n") }
+    return ListResult(html: move html, next: i)
+}
+
+# Whether the first block of an item is a paragraph.
+func starts_with_paragraph(item: &List<str>) -> bool {
+    for line in item {
+        if !is_blank(line) {
+            let body = trim_start_view(line)
+            if indentation(line) >= 4 { return false }
+            if interrupts_paragraph(body) || list_marker(body).len() > 0 { return false }
+            return true
+        }
+    }
+    return false
+}
+
+# A blank line between two non-blank lines of one item makes the list loose.
+func has_inner_blank(item: &List<str>) -> bool {
+    let mut seen_text = false
+    let mut blank_after_text = false
+    for line in item {
+        if is_blank(line) {
+            if seen_text { blank_after_text = true }
+        } else {
+            if blank_after_text { return true }
+            seen_text = true
+        }
+    }
+    return false
+}
+
+# "-", "*", "+", "1." or "1)" when `body` starts a list item, else "".
+func list_marker(body: str) -> str {
+    if body.len() == 0 { return "" }
+    let first = body.byte_at(0)
+    if first == 45 || first == 42 || first == 43 {
+        if body.len() == 1 || body.byte_at(1) == 32 || body.byte_at(1) == 9 { return body.slice(0, 1) }
+        return ""
+    }
+    let mut digits = 0
+    while digits < body.len() && digits < 10 && is_digit(body.byte_at(digits)) { digits = digits + 1 }
+    if digits == 0 || digits > 9 || digits >= body.len() { return "" }
+    let delimiter = body.byte_at(digits)
+    if delimiter != 46 && delimiter != 41 { return "" }
+    if body.len() > digits + 1 && body.byte_at(digits + 1) != 32 && body.byte_at(digits + 1) != 9 { return "" }
+    return body.slice(0, digits + 1)
+}
+
+# Whether a line ends a paragraph (instead of continuing it).
+func interrupts_paragraph(body: str) -> bool {
+    if heading_level(body) > 0 || is_thematic_break(body) || fence_length(body) > 0 || body.starts_with(">") { return true }
+    let marker = list_marker(body)
+    if marker.len() == 0 { return false }
+    # An empty item, or an ordered one not starting at 1, cannot interrupt.
+    if is_blank(body.slice(marker.len(), body.len())) { return false }
+    if is_digit(marker.byte_at(0)) { return marker.slice(0, marker.len() - 1) == "1" }
+    return true
+}
+
+func indentation(line: str) -> i64 {
+    let mut columns = 0
+    for byte in line {
+        if byte == 32 {
+            columns = columns + 1
+        } else if byte == 9 {
+            columns = columns + 4 - columns % 4
+        } else {
+            return columns
+        }
+    }
+    return columns
+}
+
+# `line` without its first `columns` columns of indentation.
+func strip_columns(line: str, columns: i64) -> str {
+    let mut seen = 0
+    let mut i = 0
+    while i < line.len() && seen < columns && (line.byte_at(i) == 32 || line.byte_at(i) == 9) {
+        if line.byte_at(i) == 9 { seen = seen + 4 - seen % 4 } else { seen = seen + 1 }
+        i = i + 1
+    }
+    return line.slice(i, line.len())
+}
+
+# Length of an opening code fence (3+ backticks or tildes), else 0.
+func fence_length(body: str) -> i64 {
+    if body.len() < 3 { return 0 }
+    let marker = body.byte_at(0)
+    if marker != 96 && marker != 126 { return 0 }
+    let mut run = 0
+    while run < body.len() && body.byte_at(run) == marker { run = run + 1 }
+    if run < 3 { return 0 }
+    # A backtick fence's info string cannot contain backticks.
+    if marker == 96 && find(body.slice(run, body.len()), "`") >= 0 { return 0 }
+    return run
+}
+
+func heading_level(body: str) -> i64 {
+    let mut level = 0
+    while level < body.len() && body.byte_at(level) == 35 { level = level + 1 }
+    if level == 0 || level > 6 { return 0 }
+    if level < body.len() && body.byte_at(level) != 32 && body.byte_at(level) != 9 { return 0 }
+    return level
+}
+
+# The heading's text without the #s and any closing #s.
+func heading_text(body: str, level: i64) -> str {
+    let mut text = trim_view(body.slice(level, body.len()))
+    let mut end = text.len()
+    while end > 0 && text.byte_at(end - 1) == 35 { end = end - 1 }
+    if end == 0 { return "" }
+    if end < text.len() && (text.byte_at(end - 1) == 32 || text.byte_at(end - 1) == 9) {
+        text = trim_end_view(text.slice(0, end))
+    }
+    return text
+}
+
+func heading_html(level: i64, text: str) -> String {
+    let mut out = String.from("<h")
+    out.push_i64(level)
+    out.push(">")
+    out.push(inline(text).as_str())
+    out.push("</h")
+    out.push_i64(level)
+    out.push(">\n")
+    return out
+}
+
+# "===" gives 1, "---" gives 2 (a Setext underline), else 0.
+func setext_level(body: str) -> i64 {
+    let text = trim_end_view(body)
+    if text.len() == 0 { return 0 }
+    let marker = text.byte_at(0)
+    if marker != 61 && marker != 45 { return 0 }
+    for byte in text {
+        if byte != marker { return 0 }
+    }
+    if marker == 61 { return 1 }
+    return 2
+}
+
+func is_thematic_break(body: str) -> bool {
+    if body.len() == 0 { return false }
+    let marker = body.byte_at(0)
+    if marker != 45 && marker != 42 && marker != 95 { return false }
+    let mut count = 0
+    for byte in body {
+        if byte == marker {
+            count = count + 1
+        } else if byte != 32 && byte != 9 {
+            return false
+        }
+    }
+    return count >= 3
+}
+
+func before_space(text: str) -> str {
+    for i in 0..text.len() {
+        if text.byte_at(i) == 32 || text.byte_at(i) == 9 { return text.slice(0, i) }
+    }
+    return text
+}
+
+# ----- inline ---------------------------------------------------------------------
+
+func inline(text: str) -> String {
+    let mut out = String.new()
+    let count = text.len()
+    let mut i = 0
+    while i < count {
+        let byte = text.byte_at(i)
+        # Backslash escapes and hard breaks.
+        if byte == 92 && i + 1 < count {
+            let next = text.byte_at(i + 1)
+            if next == 10 {
+                out.push("<br />\n")
+                i = i + 2
+                continue
+            }
+            if is_ascii_punctuation(next) {
+                out.push(escape(text.slice(i + 1, i + 2)).as_str())
+                i = i + 2
+                continue
+            }
+        }
+        if byte == 10 {
+            # Two or more spaces before a line break make a hard break.
+            let mut spaces = 0
+            while out.len() - spaces > 0 && out.byte_at(out.len() - 1 - spaces) == 32 { spaces = spaces + 1 }
+            if spaces > 0 { out.truncate(out.len() - spaces) }
+            if spaces >= 2 { out.push("<br />\n") } else { out.push("\n") }
+            i = i + 1
+            while i < count && text.byte_at(i) == 32 { i = i + 1 }
+            continue
+        }
+        if byte == 96 {
+            let mut run = 0
+            while i + run < count && text.byte_at(i + run) == 96 { run = run + 1 }
+            let close = closing_backticks(text, i + run, run)
+            if close >= 0 {
+                let mut code = String.new()
+                for k in i + run..close {
+                    if text.byte_at(k) == 10 { code.push(" ") } else { code.push_byte(text.byte_at(k)) }
+                }
+                let mut body = code.as_str()
+                if body.len() >= 2 && body.starts_with(" ") && body.ends_with(" ") && !is_blank(body) {
+                    body = body.slice(1, body.len() - 1)
+                }
+                out.push("<code>")
+                out.push(escape(body).as_str())
+                out.push("</code>")
+                i = close + run
+                continue
+            }
+            for k in 0..run { out.push("`") }
+            i = i + run
+            continue
+        }
+        if byte == 33 && i + 1 < count && text.byte_at(i + 1) == 91 {
+            let link = parse_link(text, i + 1)
+            if link.end > 0 {
+                out.push("<img src=\"")
+                out.push(escape(encode_url(link.url.as_str()).as_str()).as_str())
+                out.push("\" alt=\"")
+                out.push(escape(plain_text(link.label.as_str()).as_str()).as_str())
+                out.push("\"")
+                if link.title.len() > 0 {
+                    out.push(" title=\"")
+                    out.push(escape(link.title.as_str()).as_str())
+                    out.push("\"")
+                }
+                out.push(" />")
+                i = link.end
+                continue
+            }
+        }
+        if byte == 91 {
+            let link = parse_link(text, i)
+            if link.end > 0 {
+                out.push("<a href=\"")
+                out.push(escape(encode_url(link.url.as_str()).as_str()).as_str())
+                out.push("\"")
+                if link.title.len() > 0 {
+                    out.push(" title=\"")
+                    out.push(escape(link.title.as_str()).as_str())
+                    out.push("\"")
+                }
+                out.push(">")
+                out.push(inline(link.label.as_str()).as_str())
+                out.push("</a>")
+                i = link.end
+                continue
+            }
+        }
+        if byte == 60 {
+            let close = find_from(text, ">", i)
+            if close > i {
+                let inside = text.slice(i + 1, close)
+                if is_autolink(inside) {
+                    out.push("<a href=\"")
+                    if find(inside, ":") < 0 { out.push("mailto:") }
+                    out.push(escape(inside).as_str())
+                    out.push("\">")
+                    out.push(escape(inside).as_str())
+                    out.push("</a>")
+                    i = close + 1
+                    continue
+                }
+            }
+        }
+        if byte == 42 || byte == 95 {
+            let mut run = 0
+            while i + run < count && text.byte_at(i + run) == byte { run = run + 1 }
+            if run >= 3 && can_open(text, i, 3, byte) {
+                let close_both = find_closer(text, i + 3, byte, 3)
+                if close_both > 0 {
+                    out.push("<em><strong>")
+                    out.push(inline(text.slice(i + 3, close_both)).as_str())
+                    out.push("</strong></em>")
+                    i = close_both + 3
+                    continue
+                }
+            }
+            let strong = run >= 2
+            let size = if_strong(strong)
+            if can_open(text, i, size, byte) {
+                let close = find_closer(text, i + size, byte, size)
+                if close > 0 {
+                    let inner = inline(text.slice(i + size, close))
+                    if strong { out.push("<strong>") } else { out.push("<em>") }
+                    out.push(inner.as_str())
+                    if strong { out.push("</strong>") } else { out.push("</em>") }
+                    i = close + size
+                    continue
+                }
+            }
+            for k in 0..run { out.push_byte(byte) }
+            i = i + run
+            continue
+        }
+        out.push(escape(text.slice(i, i + 1)).as_str())
+        i = i + 1
+    }
+    return out
+}
+
+func if_strong(strong: bool) -> i64 {
+    if strong { return 2 }
+    return 1
+}
+
+# Whether a delimiter run of `size` at `at` can open emphasis: followed by
+# non-space, and for _ not inside a word.
+func can_open(text: str, at: i64, size: i64, marker: i64) -> bool {
+    let after = at + size
+    if after >= text.len() || is_space(text.byte_at(after)) { return false }
+    if marker == 95 && at > 0 && is_alnum(text.byte_at(at - 1)) { return false }
+    return true
+}
+
+# The position of the matching closing run, or -1.
+func find_closer(text: str, from: i64, marker: i64, size: i64) -> i64 {
+    let mut i = from
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        if byte == 92 {
+            i = i + 2
+            continue
+        }
+        if byte == 96 {
+            # Skip code spans.
+            let mut run = 0
+            while i + run < text.len() && text.byte_at(i + run) == 96 { run = run + 1 }
+            let close = closing_backticks(text, i + run, run)
+            if close >= 0 {
+                i = close + run
+                continue
+            }
+            i = i + run
+            continue
+        }
+        if byte == marker {
+            let mut run = 0
+            while i + run < text.len() && text.byte_at(i + run) == marker { run = run + 1 }
+            let before_space = is_space(text.byte_at(i - 1))
+            let after = i + run
+            let word_after = marker == 95 && after < text.len() && is_alnum(text.byte_at(after))
+            if !before_space && !word_after && i > from {
+                if run == size { return i }
+                if run == 3 { return i + run - size }
+                if size == 1 && run > 1 {
+                    # Skip a nested strong run.
+                    i = i + run
+                    continue
+                }
+            }
+            i = i + run
+            continue
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+func closing_backticks(text: str, from: i64, run: i64) -> i64 {
+    let mut i = from
+    while i < text.len() {
+        if text.byte_at(i) == 96 {
+            let mut length = 0
+            while i + length < text.len() && text.byte_at(i + length) == 96 { length = length + 1 }
+            if length == run { return i }
+            i = i + length
+        } else {
+            i = i + 1
+        }
+    }
+    return -1
+}
+
+struct Link {
+    label: String
+    url: String
+    title: String
+    # Index after the link, or 0 when there is no link here.
+    end: i64
+}
+
+# [label](url "title") starting at the "[".
+func parse_link(text: str, open: i64) -> Link {
+    let none = Link(label: String.new(), url: String.new(), title: String.new(), end: 0)
+    let mut depth = 0
+    let mut close = -1
+    let mut i = open
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        if byte == 92 {
+            i = i + 2
+            continue
+        }
+        if byte == 91 { depth = depth + 1 }
+        if byte == 93 {
+            depth = depth - 1
+            if depth == 0 {
+                close = i
+                break
+            }
+        }
+        i = i + 1
+    }
+    if close < 0 || close + 1 >= text.len() || text.byte_at(close + 1) != 40 { return none }
+    let mut at = close + 2
+    while at < text.len() && is_space(text.byte_at(at)) { at = at + 1 }
+    let mut url = String.new()
+    if at < text.len() && text.byte_at(at) == 60 {
+        let end = find_from(text, ">", at)
+        if end < 0 { return none }
+        url.push(text.slice(at + 1, end))
+        at = end + 1
+    } else {
+        let mut parens = 0
+        while at < text.len() {
+            let byte = text.byte_at(at)
+            if is_space(byte) { break }
+            if byte == 40 { parens = parens + 1 }
+            if byte == 41 {
+                if parens == 0 { break }
+                parens = parens - 1
+            }
+            if byte == 92 && at + 1 < text.len() && is_ascii_punctuation(text.byte_at(at + 1)) {
+                url.push_byte(text.byte_at(at + 1))
+                at = at + 2
+                continue
+            }
+            url.push_byte(byte)
+            at = at + 1
+        }
+    }
+    while at < text.len() && is_space(text.byte_at(at)) { at = at + 1 }
+    let mut title = String.new()
+    if at < text.len() && (text.byte_at(at) == 34 || text.byte_at(at) == 39) {
+        let quote = text.byte_at(at)
+        let end = find_from(text, text.slice(at, at + 1), at + 1)
+        if end < 0 { return none }
+        title.push(text.slice(at + 1, end))
+        at = end + 1
+        while at < text.len() && is_space(text.byte_at(at)) { at = at + 1 }
+    }
+    if at >= text.len() || text.byte_at(at) != 41 { return none }
+    return Link(label: String.from(text.slice(open + 1, close)), url: move url, title: move title, end: at + 1)
+}
+
+# <scheme:...> or <user@host>, with no spaces or < inside.
+func is_autolink(inside: str) -> bool {
+    if inside.len() == 0 { return false }
+    for byte in inside {
+        if byte <= 32 || byte == 60 || byte == 62 { return false }
+    }
+    let colon = find(inside, ":")
+    if colon >= 2 && colon <= 32 {
+        if !is_alpha(inside.byte_at(0)) { return false }
+        for k in 0..colon {
+            let byte = inside.byte_at(k)
+            if !is_alnum(byte) && byte != 43 && byte != 45 && byte != 46 { return false }
+        }
+        return true
+    }
+    let at = find(inside, "@")
+    return at > 0 && at < inside.len() - 1 && find(inside.slice(at + 1, inside.len()), ".") > 0
+}
+
+# Text of inline Markdown without the markup (for image alt text).
+func plain_text(text: str) -> String {
+    let mut out = String.new()
+    for byte in text {
+        if byte != 42 && byte != 95 && byte != 96 { out.push_byte(byte) }
+    }
+    return out
+}
+
+func is_ascii_punctuation(byte: i64) -> bool {
+    return (byte >= 33 && byte <= 47) || (byte >= 58 && byte <= 64) || (byte >= 91 && byte <= 96) || (byte >= 123 && byte <= 126)
+}
+
+# Percent-encodes the bytes a URL cannot hold as written (spaces, quotes,
+# brackets, non-ASCII); existing %XX escapes are kept.
+func encode_url(url: str) -> String {
+    let mut out = String.with_capacity(url.len())
+    let mut i = 0
+    while i < url.len() {
+        let byte = url.byte_at(i)
+        let keep_escape = byte == 37 && i + 2 < url.len() && is_hex_digit(url.byte_at(i + 1)) && is_hex_digit(url.byte_at(i + 2))
+        let unsafe_byte = byte <= 32 || byte >= 127 || byte == 34 || byte == 60 || byte == 62 || byte == 92 || byte == 94 || byte == 96 || byte == 123 || byte == 124 || byte == 125
+        if (byte == 37 && !keep_escape) || unsafe_byte {
+            out.push("%")
+            out.push_hex_upper(byte.to_u64(), 2)
+        } else {
+            out.push_byte(byte)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+# HTML-escapes & < > and ".
+func escape(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    for byte in text {
+        if byte == 38 {
+            out.push("&amp;")
+        } else if byte == 60 {
+            out.push("&lt;")
+        } else if byte == 62 {
+            out.push("&gt;")
+        } else if byte == 34 {
+            out.push("&quot;")
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    return out
+}

@@ -1,0 +1,524 @@
+package std.http
+
+import std.text.*
+
+# HTTP/1.1 messages (RFC 9112): parse requests and responses from bytes
+# received on a socket, and build them to send. No networking here; pair
+# it with whatever transport you have.
+#
+#     match parse_request(text) {
+#         Ok(request) => {
+#             print(request.method())                    # GET
+#             print(request.path())                      # /items
+#             print(request.header("host") ?? "")        # case-insensitive
+#         }
+#         Err(problem) => { ... }
+#     }
+#
+#     let mut response = Response.new(200)
+#     response.set_header("Content-Type", "text/plain")
+#     response.set_body("hello")
+#     send(response.to_text().as_str())                  # adds Content-Length
+#
+# message_length() tells a reader whether a buffer holds a whole message
+# yet, so you know when to stop reading.
+
+# Header fields in order; names compare without regard to ASCII case.
+struct Headers {
+    priv names: List<String>
+    priv values: List<String>
+
+    static func new() -> Headers { return Headers(names: List<String>(), values: List<String>()) }
+
+    func len() -> i64 { return self.names.len() }
+
+    # The first value of a field.
+    func get(name: str) -> Option<str> {
+        for i in 0..self.names.len() {
+            if equals_ignore_case(self.names[i].as_str(), name) { return Some(self.values[i].as_str()) }
+        }
+        return None
+    }
+
+    # Every value of a field, in order (Set-Cookie may repeat).
+    func get_all(name: str) -> List<str> {
+        let mut out = List<str>()
+        for i in 0..self.names.len() {
+            if equals_ignore_case(self.names[i].as_str(), name) { out.add(self.values[i].as_str()) }
+        }
+        return out
+    }
+
+    func has(name: str) -> bool { return self.get(name).is_some() }
+
+    func name_at(index: i64) -> str { return self.names[index].as_str() }
+    func value_at(index: i64) -> str { return self.values[index].as_str() }
+
+    # Replaces every field of this name with one value.
+    mut func set(name: str, value: str) {
+        self.remove(name)
+        self.add(name, value)
+    }
+
+    # Adds a field, keeping any existing ones.
+    mut func add(name: str, value: str) {
+        if !is_token(name) { panic("invalid HTTP header name") }
+        for byte in value {
+            if byte == 13 || byte == 10 || byte == 0 { panic("HTTP header values cannot contain CR, LF or NUL") }
+        }
+        self.names.add(String.from(name))
+        self.values.add(String.from(value))
+    }
+
+    mut func remove(name: str) -> bool {
+        let mut removed = false
+        let mut i = 0
+        while i < self.names.len() {
+            if equals_ignore_case(self.names[i].as_str(), name) {
+                self.names.remove(i)
+                self.values.remove(i)
+                removed = true
+            } else {
+                i = i + 1
+            }
+        }
+        return removed
+    }
+
+    func copy() -> Headers {
+        let mut out = Headers.new()
+        for i in 0..self.names.len() {
+            out.names.add(self.names[i].copy())
+            out.values.add(self.values[i].copy())
+        }
+        return out
+    }
+
+    # "Name: value\r\n" for each field.
+    func to_text() -> String {
+        let mut out = String.new()
+        for i in 0..self.names.len() {
+            out.push(self.names[i].as_str())
+            out.push(": ")
+            out.push(self.values[i].as_str())
+            out.push("\r\n")
+        }
+        return out
+    }
+}
+
+struct Request {
+    priv method_text: String
+    priv target_text: String
+    priv version_text: String
+    headers: Headers
+    priv body_text: String
+
+    static func new(method: str, target: str) -> Request {
+        if !is_token(method) { panic("invalid HTTP method") }
+        return Request(method_text: String.from(method), target_text: String.from(target),
+                       version_text: String.from("HTTP/1.1"), headers: Headers.new(), body_text: String.new())
+    }
+
+    # A request from parsed parts.
+    static func from_parts(method: str, target: str, version: str, headers: Headers, body: String) -> Request {
+        return Request(method_text: String.from(method), target_text: String.from(target),
+                       version_text: String.from(version), headers: move headers, body_text: move body)
+    }
+
+    func method() -> str { return self.method_text.as_str() }
+    # The request target as sent ("/search?q=esh").
+    func target() -> str { return self.target_text.as_str() }
+    func version() -> str { return self.version_text.as_str() }
+    func body() -> str { return self.body_text.as_str() }
+
+    # The target without its query.
+    func path() -> str {
+        let target = self.target_text.as_str()
+        let question = find(target, "?")
+        if question < 0 { return target }
+        return target.slice(0, question)
+    }
+
+    # The query without "?", or "".
+    func query() -> str {
+        let target = self.target_text.as_str()
+        let question = find(target, "?")
+        if question < 0 { return "" }
+        return target.slice(question + 1, target.len())
+    }
+
+    func header(name: str) -> Option<str> { return self.headers.get(name) }
+
+    mut func set_header(name: str, value: str) { self.headers.set(name, value) }
+
+    mut func set_body(body: str) { self.body_text = String.from(body) }
+
+    # Whether the connection stays open after this request.
+    func keep_alive() -> bool { return wants_keep_alive(&self.headers, self.version_text.as_str()) }
+
+    # The request as bytes to send; adds Content-Length when there is a body.
+    func to_text() -> String {
+        let mut out = String.from(self.method_text.as_str())
+        out.push(" ")
+        out.push(self.target_text.as_str())
+        out.push(" ")
+        out.push(self.version_text.as_str())
+        out.push("\r\n")
+        let mut headers = self.headers.copy()
+        if self.body_text.len() > 0 && !headers.has("content-length") && !headers.has("transfer-encoding") {
+            let mut length = String.new()
+            length.push_i64(self.body_text.len())
+            headers.set("Content-Length", length.as_str())
+        }
+        out.push(headers.to_text().as_str())
+        out.push("\r\n")
+        out.push(self.body_text.as_str())
+        return out
+    }
+}
+
+struct Response {
+    priv status_code: i64
+    priv reason_text: String
+    priv version_text: String
+    headers: Headers
+    priv body_text: String
+
+    static func new(status: i64) -> Response {
+        if status < 100 || status > 999 { panic("HTTP status codes have three digits") }
+        return Response(status_code: status, reason_text: String.from(reason_phrase(status)),
+                        version_text: String.from("HTTP/1.1"), headers: Headers.new(), body_text: String.new())
+    }
+
+    # A response from parsed parts.
+    static func from_parts(status: i64, reason: str, version: str, headers: Headers, body: String) -> Response {
+        return Response(status_code: status, reason_text: String.from(reason), version_text: String.from(version),
+                        headers: move headers, body_text: move body)
+    }
+
+    func status() -> i64 { return self.status_code }
+    func reason() -> str { return self.reason_text.as_str() }
+    func version() -> str { return self.version_text.as_str() }
+    func body() -> str { return self.body_text.as_str() }
+    func is_success() -> bool { return self.status_code >= 200 && self.status_code < 300 }
+    func is_redirect() -> bool { return self.status_code >= 300 && self.status_code < 400 }
+
+    func header(name: str) -> Option<str> { return self.headers.get(name) }
+
+    mut func set_header(name: str, value: str) { self.headers.set(name, value) }
+
+    mut func set_body(body: str) { self.body_text = String.from(body) }
+
+    func keep_alive() -> bool { return wants_keep_alive(&self.headers, self.version_text.as_str()) }
+
+    # The response as bytes to send; adds Content-Length unless the status
+    # has no body (1xx, 204, 304) or the headers already frame it.
+    func to_text() -> String {
+        let mut out = String.from(self.version_text.as_str())
+        out.push(" ")
+        out.push_i64(self.status_code)
+        out.push(" ")
+        out.push(self.reason_text.as_str())
+        out.push("\r\n")
+        let mut headers = self.headers.copy()
+        let bodiless = self.status_code < 200 || self.status_code == 204 || self.status_code == 304
+        if !bodiless && !headers.has("content-length") && !headers.has("transfer-encoding") {
+            let mut length = String.new()
+            length.push_i64(self.body_text.len())
+            headers.set("Content-Length", length.as_str())
+        }
+        out.push(headers.to_text().as_str())
+        out.push("\r\n")
+        if !bodiless { out.push(self.body_text.as_str()) }
+        return out
+    }
+}
+
+# ----- parsing --------------------------------------------------------------------
+
+# The end of the header block ("\r\n\r\n", or "\n\n" from lenient peers),
+# as the index just after it; -1 if not received yet.
+func header_end(text: str) -> i64 {
+    let crlf = find(text, "\r\n\r\n")
+    let lf = find(text, "\n\n")
+    if crlf >= 0 && (lf < 0 || crlf <= lf) { return crlf + 4 }
+    if lf >= 0 { return lf + 2 }
+    return -1
+}
+
+# How many bytes of `text` make up the first complete message, -1 when more
+# is needed, or -2 when the framing is invalid. `is_response` matters
+# because responses without a length run until the connection closes (-1).
+func message_length(text: str, is_response: bool) -> i64 {
+    let end = header_end(text)
+    if end < 0 { return -1 }
+    let headers = parse_header_lines(text.slice(0, end)) ?? Headers.new()
+    let encoding = headers.get("transfer-encoding") ?? ""
+    if find(lower(encoding).as_str(), "chunked") >= 0 {
+        let body = text.slice(end, text.len())
+        let consumed = chunked_length(body)
+        if consumed < 0 { return consumed }
+        return end + consumed
+    }
+    let length_text = headers.get("content-length") ?? ""
+    if length_text.len() > 0 {
+        if !is_digits(length_text) { return -2 }
+        let length = parse_i64_or(length_text, -1)
+        if end + length > text.len() { return -1 }
+        return end + length
+    }
+    if is_response {
+        let status_line = first_line(text)
+        let code = status_of(status_line)
+        if code < 200 || code == 204 || code == 304 { return end }
+        return -1
+    }
+    return end
+}
+
+func parse_request(text: str) -> Result<Request, String> {
+    let end = header_end(text)
+    if end < 0 { return Err(String.from("incomplete headers")) }
+    let line = first_line(text)
+    let parts = split(line, " ")
+    if parts.len() != 3 { return Err(String.from("malformed request line")) }
+    if !is_token(parts.get(0)) { return Err(String.from("invalid method")) }
+    if parts.get(1).len() == 0 { return Err(String.from("empty request target")) }
+    if !parts.get(2).starts_with("HTTP/1.") { return Err(String.from("unsupported HTTP version")) }
+    let parsed = parse_header_lines(text.slice(0, end))
+    if parsed.is_none() { return Err(String.from("malformed header")) }
+    let headers = parsed ?? Headers.new()
+    let body = read_body(text.slice(end, text.len()), &headers)?
+    return Ok(Request.from_parts(parts.get(0), parts.get(1), parts.get(2), move headers, move body))
+}
+
+func parse_response(text: str) -> Result<Response, String> {
+    let end = header_end(text)
+    if end < 0 { return Err(String.from("incomplete headers")) }
+    let line = first_line(text)
+    if !line.starts_with("HTTP/1.") || line.len() < 12 { return Err(String.from("malformed status line")) }
+    let code = status_of(line)
+    if code < 100 { return Err(String.from("invalid status code")) }
+    let parsed = parse_header_lines(text.slice(0, end))
+    if parsed.is_none() { return Err(String.from("malformed header")) }
+    let headers = parsed ?? Headers.new()
+    let mut body = String.new()
+    if code >= 200 && code != 204 && code != 304 {
+        let rest = text.slice(end, text.len())
+        if headers.has("content-length") || headers.has("transfer-encoding") {
+            body = read_body(rest, &headers)?
+        } else {
+            body = String.from(rest)
+        }
+    }
+    let mut reason = ""
+    if line.len() > 13 { reason = line.slice(13, line.len()) }
+    return Ok(Response.from_parts(code, reason, line.slice(0, 8), move headers, move body))
+}
+
+# Header fields after the first line; None if any line is malformed.
+func parse_header_lines(block: str) -> Option<Headers> {
+    let mut headers = Headers.new()
+    let mut first = true
+    for raw in lines(block) {
+        let line = without_suffix(raw, "\r")
+        if first {
+            first = false
+            continue
+        }
+        if line.len() == 0 { break }
+        # Obsolete line folding is rejected (RFC 9112 section 5.2).
+        if line.starts_with(" ") || line.starts_with("\t") { return None }
+        let colon = find(line, ":")
+        if colon <= 0 { return None }
+        let name = line.slice(0, colon)
+        if !is_token(name) { return None }
+        let value = trim_view(line.slice(colon + 1, line.len()))
+        headers.add(name, value)
+    }
+    return Some(move headers)
+}
+
+# The body as framed by the headers.
+func read_body(rest: str, headers: &Headers) -> Result<String, String> {
+    let encoding = headers.get("transfer-encoding") ?? ""
+    if encoding.len() > 0 {
+        if find(lower(encoding).as_str(), "chunked") < 0 { return Err(String.from("unsupported transfer encoding")) }
+        return decode_chunked(rest)
+    }
+    let length_text = headers.get("content-length") ?? ""
+    if length_text.len() == 0 { return Ok(String.new()) }
+    if !is_digits(length_text) { return Err(String.from("invalid Content-Length")) }
+    let lengths = headers.get_all("content-length")
+    for other in lengths {
+        if other != length_text { return Err(String.from("conflicting Content-Length values")) }
+    }
+    let length = parse_i64_or(length_text, -1)
+    if length > rest.len() { return Err(String.from("body shorter than Content-Length")) }
+    return Ok(String.from(rest.slice(0, length)))
+}
+
+# Decodes a chunked body ("1a\r\n...\r\n0\r\n\r\n"); trailers are skipped.
+func decode_chunked(text: str) -> Result<String, String> {
+    let mut out = String.new()
+    let mut at = 0
+    while true {
+        let line_end = find_from(text, "\r\n", at)
+        if line_end < 0 { return Err(String.from("incomplete chunk size")) }
+        let mut size_text = text.slice(at, line_end)
+        let semicolon = find(size_text, ";")
+        if semicolon >= 0 { size_text = size_text.slice(0, semicolon) }
+        size_text = trim_view(size_text)
+        if size_text.len() == 0 || size_text.len() > 15 { return Err(String.from("invalid chunk size")) }
+        for byte in size_text {
+            if !is_hex_digit(byte) { return Err(String.from("invalid chunk size")) }
+        }
+        let size = parse_hex_or(size_text, 0).to_i64()
+        at = line_end + 2
+        if size == 0 {
+            # Trailer fields, then an empty line.
+            while true {
+                let trailer_end = find_from(text, "\r\n", at)
+                if trailer_end < 0 { return Err(String.from("incomplete trailers")) }
+                let empty = trailer_end == at
+                at = trailer_end + 2
+                if empty { break }
+            }
+            return Ok(move out)
+        }
+        if at + size + 2 > text.len() { return Err(String.from("incomplete chunk")) }
+        out.push(text.slice(at, at + size))
+        if text.slice(at + size, at + size + 2) != "\r\n" { return Err(String.from("chunk not followed by CRLF")) }
+        at = at + size + 2
+    }
+    return Ok(move out)
+}
+
+# How many bytes a complete chunked body takes, -1 if incomplete, -2 if bad.
+func chunked_length(text: str) -> i64 {
+    let mut at = 0
+    while true {
+        let line_end = find_from(text, "\r\n", at)
+        if line_end < 0 { return -1 }
+        let mut size_text = text.slice(at, line_end)
+        let semicolon = find(size_text, ";")
+        if semicolon >= 0 { size_text = size_text.slice(0, semicolon) }
+        size_text = trim_view(size_text)
+        if size_text.len() == 0 || size_text.len() > 15 { return -2 }
+        for byte in size_text {
+            if !is_hex_digit(byte) { return -2 }
+        }
+        let size = parse_hex_or(size_text, 0).to_i64()
+        at = line_end + 2
+        if size == 0 {
+            while true {
+                let trailer_end = find_from(text, "\r\n", at)
+                if trailer_end < 0 { return -1 }
+                let empty = trailer_end == at
+                at = trailer_end + 2
+                if empty { return at }
+            }
+        }
+        if at + size + 2 > text.len() { return -1 }
+        at = at + size + 2
+    }
+    return -1
+}
+
+# A body encoded as chunks of at most `chunk_size` bytes.
+func encode_chunked(body: str, chunk_size: i64) -> String {
+    let mut out = String.new()
+    let mut at = 0
+    while at < body.len() {
+        let size = (body.len() - at).min(chunk_size)
+        out.push_hex(size.to_u64(), 1)
+        out.push("\r\n")
+        out.push(body.slice(at, at + size))
+        out.push("\r\n")
+        at = at + size
+    }
+    out.push("0\r\n\r\n")
+    return out
+}
+
+# ----- helpers --------------------------------------------------------------------
+
+func first_line(text: str) -> str {
+    let end = find(text, "\n")
+    if end < 0 { return without_suffix(text, "\r") }
+    return without_suffix(text.slice(0, end), "\r")
+}
+
+# The status code in "HTTP/1.1 200 OK", or -1.
+func status_of(line: str) -> i64 {
+    if line.len() < 12 || line.byte_at(8) != 32 { return -1 }
+    let code = line.slice(9, 12)
+    if !is_digits(code) { return -1 }
+    if line.len() > 12 && line.byte_at(12) != 32 { return -1 }
+    return parse_i64_or(code, -1)
+}
+
+func is_digits(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for byte in text {
+        if !is_digit(byte) { return false }
+    }
+    return true
+}
+
+# RFC 9110 token characters: letters, digits and !#$%&'*+-.^_`|~
+func is_token(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for byte in text {
+        let symbol = byte == 33 || (byte >= 35 && byte <= 39) || byte == 42 || byte == 43 || byte == 45 || byte == 46
+        let more = byte == 94 || byte == 95 || byte == 96 || byte == 124 || byte == 126
+        if !is_alnum(byte) && !symbol && !more { return false }
+    }
+    return true
+}
+
+func wants_keep_alive(headers: &Headers, version: str) -> bool {
+    let connection = lower(headers.get("connection") ?? "")
+    if find(connection.as_str(), "close") >= 0 { return false }
+    if version == "HTTP/1.0" { return find(connection.as_str(), "keep-alive") >= 0 }
+    return true
+}
+
+# The standard reason phrase for a status code ("" if unknown).
+func reason_phrase(status: i64) -> str {
+    if status == 100 { return "Continue" }
+    if status == 101 { return "Switching Protocols" }
+    if status == 200 { return "OK" }
+    if status == 201 { return "Created" }
+    if status == 202 { return "Accepted" }
+    if status == 204 { return "No Content" }
+    if status == 206 { return "Partial Content" }
+    if status == 301 { return "Moved Permanently" }
+    if status == 302 { return "Found" }
+    if status == 303 { return "See Other" }
+    if status == 304 { return "Not Modified" }
+    if status == 307 { return "Temporary Redirect" }
+    if status == 308 { return "Permanent Redirect" }
+    if status == 400 { return "Bad Request" }
+    if status == 401 { return "Unauthorized" }
+    if status == 403 { return "Forbidden" }
+    if status == 404 { return "Not Found" }
+    if status == 405 { return "Method Not Allowed" }
+    if status == 408 { return "Request Timeout" }
+    if status == 409 { return "Conflict" }
+    if status == 410 { return "Gone" }
+    if status == 411 { return "Length Required" }
+    if status == 413 { return "Content Too Large" }
+    if status == 414 { return "URI Too Long" }
+    if status == 415 { return "Unsupported Media Type" }
+    if status == 418 { return "I'm a teapot" }
+    if status == 422 { return "Unprocessable Content" }
+    if status == 429 { return "Too Many Requests" }
+    if status == 500 { return "Internal Server Error" }
+    if status == 501 { return "Not Implemented" }
+    if status == 502 { return "Bad Gateway" }
+    if status == 503 { return "Service Unavailable" }
+    if status == 504 { return "Gateway Timeout" }
+    return ""
+}

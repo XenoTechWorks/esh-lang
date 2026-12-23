@@ -1,0 +1,140 @@
+3
+3
+1
+1
+2
+1
+3
+-1
+4
+0.6000
+0.9444
+0.9611
+0.8133
+0.0000
+build
+test
+-
+Command Palette | copy path | compare files
+0
+true
+R163
+R163
+A261
+T522
+P236
+n=8 mean=5.000 sd=2.138 min=2.000 max=9.000
+2.0000
+4.5714
+0.7559
+5.0000
+4.0000
+4.5000
+4.0000
+7.6000
+1.5000
+4.0000
+2.0018
+1.0818
+0.9998
+41.1182
+0.9999
+18.3500
+1.0000
+0.9084
+1.0 2.5 2.5 4.0 
+-1.5000
+7.4219
+0.5205
+0.9750
+0.3989
+      2.00 | #### 1
+      3.75 | #################### 5
+      5.50 | #### 1
+      7.25 | #### 1
+
+8
+141
+POST
+/api/items
+id=7&x=1
+HTTP/1.1
+example.com
+2
+{"name":"ok"}
+true
+true
+-1
+200
+OK
+hello, world
+true
+false
+malformed header
+malformed request line
+unsupported HTTP version
+body shorter than Content-Length
+conflicting Content-Length values
+invalid chunk size
+incomplete headers
+HTTP/1.1 404 Not Found
+Content-Type: text/plain
+Set-Cookie: a=1
+Set-Cookie: b=2
+Content-Length: 7
+
+missing
+HTTP/1.1 304 Not Modified
+
+
+PUT /x HTTP/1.1
+Host: h
+Content-Length: 4
+
+data
+5
+hello
+5
+, wor
+2
+ld
+0
+
+
+round trip!
+Too Many Requests
+true
+<h1>Release <em>notes</em></h1>
+<p>ESH is <strong>fast</strong> and <code>safe</code>.
+See <a href="https://example.com/docs" title="Docs">the docs</a>.</p>
+<ul>
+<li>tight</li>
+<li>list
+<ol>
+<li>nested</li>
+<li>items</li>
+</ol>
+</li>
+</ul>
+<blockquote>
+<p>Quote with &lt;html&gt; &amp; stuff</p>
+</blockquote>
+<pre><code class="language-esh">func main() { print(&quot;hi&quot;) }
+</code></pre>
+<hr />
+<h2>Setext</h2>
+<p><img src="logo.png" alt="logo" /> <a href="https://esh.dev">https://esh.dev</a><br />
+end<br />
+here</p>
+
+<ul>
+<li>
+<p>a</p>
+</li>
+<li>
+<p>b</p>
+</li>
+</ul>
+
+<p>snake_case and <em>a</em>b and *literal* and <a href="a%20b">x</a></p>
+

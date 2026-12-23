@@ -98,6 +98,10 @@ The standard library is ordinary ESH source in `std/`:
 | `std.ini` | `Ini`: `parse`, `get`, `get_i64`, `get_f64`, `get_bool`, `set`, `remove`, `section_names`, `to_text` | all |
 | `std.compress` | `deflate`, `inflate`, `gzip`, `gunzip`, `zlib_compress`, `zlib_decompress` (output within a few percent of `gzip -9`; damaged input returns None) | all |
 | `std.toml` | `parse_toml`: TOML 1.0 into a `JsonDoc` (tables, arrays of tables, inline tables, all string and number forms) | all |
+| `std.http` | HTTP/1.1 `parse_request`, `parse_response`, `Request`, `Response`, `Headers` (case-insensitive), `message_length` for socket readers, chunked encoding | all |
+| `std.markdown` | `to_html`: CommonMark headings, lists, quotes, fences, emphasis, links, images; raw HTML is escaped | all |
+| `std.fuzzy` | `levenshtein`, `damerau_levenshtein`, `hamming`, `lcs_length`, `jaro_winkler`, `fuzzy_score`, `fuzzy_rank`, `closest`, `soundex` | all |
+| `std.stats` | `Summary` (one-pass, mergeable), `quantile`, `iqr`, `mode`, `correlation`, `rank_correlation`, `linear_fit`, `Histogram`, `z_scores`, `normal_cdf` | hosted |
 | `std.url` | `Url`: `parse`, parts, `query_value`, `segments`, `resolve` (RFC 3986), `to_string`; `QueryBuilder` | all |
 | `std.diff` | `diff_lists` (Myers), `unified_diff` (applies with `patch`), `distance`, `similarity` | all |
 | `std.matrix` | `Matrix`: arithmetic, `transpose`, `pow`, `determinant`, `inverse`, `solve`, `least_squares`, `rank`; `polyfit` | hosted |

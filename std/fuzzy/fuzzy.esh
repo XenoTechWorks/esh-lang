@@ -1,0 +1,289 @@
+package std.fuzzy
+
+import std.text.*
+
+# Approximate string matching: edit distances, similarity scores, and a
+# fuzzy finder ranking for "did you mean" and command palettes. Distances
+# count Unicode characters, not bytes.
+#
+#     print(levenshtein("kitten", "sitting"))            # 3
+#     print(jaro_winkler("martha", "marhta"))            # 0.961...
+#     let names = ["build", "bundle", "test"]
+#     print(closest("biuld", &names) ?? "")              # build
+#     print(fuzzy_score("cpal", "command palette"))      # > 0: in order
+
+# Code points of a text (invalid bytes count as one character each).
+func chars(text: str) -> List<i64> {
+    let mut out = List<i64>()
+    let mut i = 0
+    while i < text.len() {
+        let code = decode_char(text, i)
+        if code < 0 { out.add(text.byte_at(i)) } else { out.add(code) }
+        i = next_char_index(text, i)
+    }
+    return out
+}
+
+# Insertions, deletions and substitutions to turn a into b.
+func levenshtein(a: str, b: str) -> i64 {
+    let left = chars(a)
+    let right = chars(b)
+    return levenshtein_chars(&left, &right)
+}
+
+func levenshtein_chars(left: &List<i64>, right: &List<i64>) -> i64 {
+    let n = left.len()
+    let m = right.len()
+    if n == 0 { return m }
+    if m == 0 { return n }
+    let mut previous = List<i64>()
+    for j in 0..m + 1 { previous.add(j) }
+    let mut current = List<i64>()
+    for j in 0..m + 1 { current.add(0) }
+    for i in 1..n + 1 {
+        current.set(0, i)
+        for j in 1..m + 1 {
+            let mut cost = 1
+            if left.get(i - 1) == right.get(j - 1) { cost = 0 }
+            let best = (previous.get(j) + 1).min(current.get(j - 1) + 1).min(previous.get(j - 1) + cost)
+            current.set(j, best)
+        }
+        let finished = move current
+        current = move previous
+        previous = move finished
+    }
+    return previous.get(m)
+}
+
+# Like levenshtein, but swapping two neighbours counts as one edit
+# (optimal string alignment).
+func damerau_levenshtein(a: str, b: str) -> i64 {
+    let left = chars(a)
+    let right = chars(b)
+    let n = left.len()
+    let m = right.len()
+    if n == 0 { return m }
+    if m == 0 { return n }
+    let width = m + 1
+    let mut table = List<i64>()
+    for k in 0..(n + 1) * width { table.add(0) }
+    for i in 0..n + 1 { table.set(i * width, i) }
+    for j in 0..m + 1 { table.set(j, j) }
+    for i in 1..n + 1 {
+        for j in 1..m + 1 {
+            let mut cost = 1
+            if left.get(i - 1) == right.get(j - 1) { cost = 0 }
+            let mut best = (table.get((i - 1) * width + j) + 1).min(table.get(i * width + j - 1) + 1)
+            best = best.min(table.get((i - 1) * width + j - 1) + cost)
+            if i > 1 && j > 1 && left.get(i - 1) == right.get(j - 2) && left.get(i - 2) == right.get(j - 1) {
+                best = best.min(table.get((i - 2) * width + j - 2) + 1)
+            }
+            table.set(i * width + j, best)
+        }
+    }
+    return table.get(n * width + m)
+}
+
+# Positions where two equally long texts differ, or -1 when the lengths differ.
+func hamming(a: str, b: str) -> i64 {
+    let left = chars(a)
+    let right = chars(b)
+    if left.len() != right.len() { return -1 }
+    let mut count = 0
+    for i in 0..left.len() {
+        if left.get(i) != right.get(i) { count = count + 1 }
+    }
+    return count
+}
+
+# Length of the longest common subsequence.
+func lcs_length(a: str, b: str) -> i64 {
+    let left = chars(a)
+    let right = chars(b)
+    let m = right.len()
+    let mut previous = List<i64>()
+    for j in 0..m + 1 { previous.add(0) }
+    for i in 0..left.len() {
+        let mut current = List<i64>()
+        current.add(0)
+        for j in 1..m + 1 {
+            if left.get(i) == right.get(j - 1) {
+                current.add(previous.get(j - 1) + 1)
+            } else {
+                current.add(previous.get(j).max(current.get(j - 1)))
+            }
+        }
+        previous = move current
+    }
+    return previous.get(m)
+}
+
+# 1.0 for equal texts down to 0.0: one minus the edit distance over the
+# longer length.
+func similarity(a: str, b: str) -> f64 {
+    let left = chars(a)
+    let right = chars(b)
+    let longest = left.len().max(right.len())
+    if longest == 0 { return 1.0 }
+    return 1.0 - levenshtein_chars(&left, &right).to_f64() / longest.to_f64()
+}
+
+# Jaro similarity (0 to 1), suited to short strings such as names.
+func jaro(a: str, b: str) -> f64 {
+    let left = chars(a)
+    let right = chars(b)
+    let n = left.len()
+    let m = right.len()
+    if n == 0 && m == 0 { return 1.0 }
+    if n == 0 || m == 0 { return 0.0 }
+    let window = (n.max(m) / 2 - 1).max(0)
+    let mut left_matched = List<bool>()
+    for i in 0..n { left_matched.add(false) }
+    let mut right_matched = List<bool>()
+    for j in 0..m { right_matched.add(false) }
+    let mut matches = 0
+    for i in 0..n {
+        let from = (i - window).max(0)
+        let to = (i + window + 1).min(m)
+        for j in from..to {
+            if !right_matched.get(j) && left.get(i) == right.get(j) {
+                left_matched.set(i, true)
+                right_matched.set(j, true)
+                matches = matches + 1
+                break
+            }
+        }
+    }
+    if matches == 0 { return 0.0 }
+    let mut transpositions = 0
+    let mut k = 0
+    for i in 0..n {
+        if left_matched.get(i) {
+            while !right_matched.get(k) { k = k + 1 }
+            if left.get(i) != right.get(k) { transpositions = transpositions + 1 }
+            k = k + 1
+        }
+    }
+    let found = matches.to_f64()
+    return (found / n.to_f64() + found / m.to_f64() + (found - (transpositions / 2).to_f64()) / found) / 3.0
+}
+
+# Jaro-Winkler: Jaro with a bonus for a shared prefix (up to 4 characters).
+func jaro_winkler(a: str, b: str) -> f64 {
+    let base = jaro(a, b)
+    let left = chars(a)
+    let right = chars(b)
+    let mut prefix = 0
+    while prefix < 4 && prefix < left.len() && prefix < right.len() && left.get(prefix) == right.get(prefix) {
+        prefix = prefix + 1
+    }
+    return base + prefix.to_f64() * 0.1 * (1.0 - base)
+}
+
+# How well `query` matches `candidate` as an in-order subsequence, ignoring
+# case: 0 when it does not match at all, higher for consecutive runs,
+# matches at word starts and at the beginning.
+func fuzzy_score(query: str, candidate: str) -> i64 {
+    let q = chars(lower(query).as_str())
+    let c = chars(candidate)
+    if q.len() == 0 { return 1 }
+    let mut score = 0
+    let mut qi = 0
+    let mut previous_match = -2
+    for i in 0..c.len() {
+        if qi >= q.len() { break }
+        let code = c.get(i)
+        let mut folded = code
+        if code >= 65 && code <= 90 { folded = code + 32 }
+        if folded != q.get(qi) { continue }
+        let mut points = 1
+        if previous_match == i - 1 { points = points + 5 }
+        if i == 0 {
+            points = points + 8
+        } else {
+            let before = c.get(i - 1)
+            let boundary = before == 32 || before == 95 || before == 45 || before == 46 || before == 47
+            let camel = code >= 65 && code <= 90 && before >= 97 && before <= 122
+            if boundary || camel { points = points + 6 }
+        }
+        score = score + points
+        previous_match = i
+        qi = qi + 1
+    }
+    if qi < q.len() { return 0 }
+    # Shorter candidates win ties.
+    return (score * 100 - c.len()).max(1)
+}
+
+# The candidates matching `query` as a subsequence, best first.
+func fuzzy_rank(query: str, candidates: &List<str>) -> List<str> {
+    let mut scores = List<i64>()
+    let mut order = List<i64>()
+    for i in 0..candidates.len() {
+        let score = fuzzy_score(query, candidates.get(i))
+        if score > 0 {
+            scores.add(score)
+            order.add(i)
+        }
+    }
+    # Insertion sort by score, keeping input order for ties.
+    for i in 1..order.len() {
+        let mut j = i
+        while j > 0 && scores.get(j - 1) < scores.get(j) {
+            let held_score = scores.get(j)
+            scores.set(j, scores.get(j - 1))
+            scores.set(j - 1, held_score)
+            let held = order.get(j)
+            order.set(j, order.get(j - 1))
+            order.set(j - 1, held)
+            j = j - 1
+        }
+    }
+    let mut out = List<str>()
+    for index in order { out.add(candidates.get(index)) }
+    return out
+}
+
+# The candidate with the smallest edit distance, if it is close enough to
+# be a likely typo (at most a third of the word's length, minimum 1).
+func closest(word: str, candidates: &List<str>) -> Option<str> {
+    let mut best = -1
+    let mut best_distance = 0
+    for i in 0..candidates.len() {
+        let distance = damerau_levenshtein(word, candidates.get(i))
+        if best < 0 || distance < best_distance {
+            best = i
+            best_distance = distance
+        }
+    }
+    if best < 0 { return None }
+    let allowed = (char_count(word) / 3).max(1)
+    if best_distance > allowed { return None }
+    return Some(candidates.get(best))
+}
+
+# American Soundex code ("Robert" -> "R163"), for matching names by sound.
+func soundex(name: str) -> String {
+    let codes = "01230120022455012623010202"
+    let mut out = String.new()
+    let mut last = -1
+    for byte in name {
+        let mut letter = byte
+        if letter >= 97 && letter <= 122 { letter = letter - 32 }
+        if letter < 65 || letter > 90 { continue }
+        let code = codes.byte_at(letter - 65)
+        if out.len() == 0 {
+            out.push_byte(letter)
+            last = code
+            continue
+        }
+        # H and W do not separate equal codes; vowels do.
+        if letter == 72 || letter == 87 { continue }
+        if code != 48 && code != last { out.push_byte(code) }
+        last = code
+        if out.len() == 4 { break }
+    }
+    if out.len() == 0 { return out }
+    while out.len() < 4 { out.push("0") }
+    return out
+}

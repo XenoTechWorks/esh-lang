@@ -87,6 +87,8 @@
   `std.color`; `LruCache` in `std.collections`; `read_bytes` and
   `write_bytes` in `std.fs`; SHA-1, SHA-512, MD5, HMAC and PBKDF2 in
   `std.hash`; `JsonDoc` (a JSON tree) in `std.json`; `std.toml`
+- New packages: `std.http` (HTTP/1.1 messages), `std.markdown` (CommonMark to
+  HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
 - Fixed: `parse_f64_or` (and so JSON, CSV and TOML numbers) is now
   correctly rounded; before, values like 3.14 could come back one bit off
 - `std.collections`: `HashMap` gains `get` (an Option), `remove`, `take`,

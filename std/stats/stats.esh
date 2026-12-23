@@ -1,0 +1,364 @@
+package std.stats
+
+import std.math.*
+import std.text.*
+
+# Statistics over lists of f64: a one-pass Summary (Welford), quantiles,
+# correlation, linear regression, histograms, and normal-distribution
+# functions. For mean, variance, median and percentile of a whole list see
+# also std.math.
+#
+#     let mut s = Summary.new()
+#     for x in samples { s.add(x) }
+#     print(s.mean())
+#     print(s.std_dev())
+#     let fit = linear_fit(&xs, &ys)
+#     print(fit.slope)
+
+# Running count, mean, variance, minimum and maximum, numerically stable,
+# without storing the values.
+struct Summary {
+    priv count: i64
+    priv running_mean: f64
+    priv squares: f64
+    priv low: f64
+    priv high: f64
+    priv total: f64
+
+    static func new() -> Summary {
+        return Summary(count: 0, running_mean: 0.0, squares: 0.0, low: 0.0, high: 0.0, total: 0.0)
+    }
+
+    static func of(values: &List<f64>) -> Summary {
+        let mut out = Summary.new()
+        for value in values { out.add(value) }
+        return out
+    }
+
+    mut func add(value: f64) {
+        self.count = self.count + 1
+        if self.count == 1 {
+            self.low = value
+            self.high = value
+        } else {
+            self.low = self.low.min(value)
+            self.high = self.high.max(value)
+        }
+        self.total = self.total + value
+        let delta = value - self.running_mean
+        self.running_mean = self.running_mean + delta / self.count.to_f64()
+        self.squares = self.squares + delta * (value - self.running_mean)
+    }
+
+    # Combines two summaries as if all values were added to one.
+    func merge(other: &Summary) -> Summary {
+        if self.count == 0 { return other.copy() }
+        if other.count == 0 { return self.copy() }
+        let count = self.count + other.count
+        let delta = other.running_mean - self.running_mean
+        let mean = self.running_mean + delta * other.count.to_f64() / count.to_f64()
+        let squares = self.squares + other.squares + delta * delta * self.count.to_f64() * other.count.to_f64() / count.to_f64()
+        return Summary(count: count, running_mean: mean, squares: squares, low: self.low.min(other.low),
+                       high: self.high.max(other.high), total: self.total + other.total)
+    }
+
+    func copy() -> Summary {
+        return Summary(count: self.count, running_mean: self.running_mean, squares: self.squares, low: self.low,
+                       high: self.high, total: self.total)
+    }
+
+    func len() -> i64 { return self.count }
+    func sum() -> f64 { return self.total }
+    func mean() -> f64 { return self.running_mean }
+    func min() -> f64 { return self.low }
+    func max() -> f64 { return self.high }
+
+    # Population variance (divides by n).
+    func variance() -> f64 {
+        if self.count == 0 { return 0.0 }
+        return self.squares / self.count.to_f64()
+    }
+
+    # Sample variance (divides by n - 1).
+    func sample_variance() -> f64 {
+        if self.count < 2 { return 0.0 }
+        return self.squares / (self.count - 1).to_f64()
+    }
+
+    func std_dev() -> f64 { return sqrt(self.variance()) }
+    func sample_std_dev() -> f64 { return sqrt(self.sample_variance()) }
+
+    # Standard error of the mean.
+    func std_error() -> f64 {
+        if self.count < 2 { return 0.0 }
+        return self.sample_std_dev() / sqrt(self.count.to_f64())
+    }
+
+    # "n=… mean=… sd=… min=… max=…" with `places` decimals.
+    func describe(places: i64) -> String {
+        let mut out = String.from("n=")
+        out.push_i64(self.count)
+        out.push(" mean=")
+        out.push_f64(self.mean(), places)
+        out.push(" sd=")
+        out.push_f64(self.sample_std_dev(), places)
+        out.push(" min=")
+        out.push_f64(self.low, places)
+        out.push(" max=")
+        out.push_f64(self.high, places)
+        return out
+    }
+}
+
+# The q-quantile (0 to 1) with linear interpolation between order
+# statistics (type 7, as in R and NumPy's default).
+func quantile(values: &List<f64>, q: f64) -> f64 {
+    let count = values.len()
+    if count == 0 { return 0.0 }
+    let mut sorted = values.copy()
+    sorted.sort()
+    let position = q.max(0.0).min(1.0) * (count - 1).to_f64()
+    let below = floor(position).to_i64()
+    let above = (below + 1).min(count - 1)
+    let fraction = position - below.to_f64()
+    return sorted.get(below) + (sorted.get(above) - sorted.get(below)) * fraction
+}
+
+# Interquartile range: the spread of the middle half.
+func iqr(values: &List<f64>) -> f64 {
+    return quantile(values, 0.75) - quantile(values, 0.25)
+}
+
+# The most common value (the smallest one on ties); 0 for an empty list.
+func mode(values: &List<f64>) -> f64 {
+    if values.len() == 0 { return 0.0 }
+    let mut sorted = values.copy()
+    sorted.sort()
+    let mut best = sorted.get(0)
+    let mut best_run = 0
+    let mut i = 0
+    while i < sorted.len() {
+        let mut run = 1
+        while i + run < sorted.len() && sorted.get(i + run) == sorted.get(i) { run = run + 1 }
+        if run > best_run {
+            best_run = run
+            best = sorted.get(i)
+        }
+        i = i + run
+    }
+    return best
+}
+
+# Pearson correlation between paired values, from -1 to 1 (0 when either
+# list is constant).
+func correlation(xs: &List<f64>, ys: &List<f64>) -> f64 {
+    let count = paired_length(xs, ys)
+    if count < 2 { return 0.0 }
+    let mx = mean(xs)
+    let my = mean(ys)
+    let mut sxy = 0.0
+    let mut sxx = 0.0
+    let mut syy = 0.0
+    for i in 0..count {
+        let dx = xs.get(i) - mx
+        let dy = ys.get(i) - my
+        sxy = sxy + dx * dy
+        sxx = sxx + dx * dx
+        syy = syy + dy * dy
+    }
+    if sxx == 0.0 || syy == 0.0 { return 0.0 }
+    return sxy / sqrt(sxx * syy)
+}
+
+# Sample covariance.
+func covariance(xs: &List<f64>, ys: &List<f64>) -> f64 {
+    let count = paired_length(xs, ys)
+    if count < 2 { return 0.0 }
+    let mx = mean(xs)
+    let my = mean(ys)
+    let mut total = 0.0
+    for i in 0..count { total = total + (xs.get(i) - mx) * (ys.get(i) - my) }
+    return total / (count - 1).to_f64()
+}
+
+# Spearman rank correlation: Pearson correlation of the ranks (ties share
+# their average rank).
+func rank_correlation(xs: &List<f64>, ys: &List<f64>) -> f64 {
+    let rx = ranks(xs)
+    let ry = ranks(ys)
+    return correlation(&rx, &ry)
+}
+
+# Ranks starting at 1; tied values get the average of their ranks.
+func ranks(values: &List<f64>) -> List<f64> {
+    let count = values.len()
+    let mut order = List<i64>()
+    for i in 0..count { order.add(i) }
+    # Insertion sort of indices by value (stable).
+    for i in 1..count {
+        let mut j = i
+        while j > 0 && values.get(order.get(j - 1)) > values.get(order.get(j)) {
+            let held = order.get(j)
+            order.set(j, order.get(j - 1))
+            order.set(j - 1, held)
+            j = j - 1
+        }
+    }
+    let mut out = List<f64>()
+    for i in 0..count { out.add(0.0) }
+    let mut i = 0
+    while i < count {
+        let mut run = 1
+        while i + run < count && values.get(order.get(i + run)) == values.get(order.get(i)) { run = run + 1 }
+        let average = (i + 1).to_f64() + (run - 1).to_f64() / 2.0
+        for k in i..i + run { out.set(order.get(k), average) }
+        i = i + run
+    }
+    return out
+}
+
+# A least-squares line y = intercept + slope * x.
+struct LinearFit {
+    slope: f64
+    intercept: f64
+    # Coefficient of determination: 1 is a perfect fit.
+    r_squared: f64
+
+    func predict(x: f64) -> f64 { return self.intercept + self.slope * x }
+}
+
+func linear_fit(xs: &List<f64>, ys: &List<f64>) -> LinearFit {
+    let count = paired_length(xs, ys)
+    if count == 0 { return LinearFit(slope: 0.0, intercept: 0.0, r_squared: 0.0) }
+    let mx = mean(xs)
+    let my = mean(ys)
+    let mut sxy = 0.0
+    let mut sxx = 0.0
+    let mut syy = 0.0
+    for i in 0..count {
+        let dx = xs.get(i) - mx
+        let dy = ys.get(i) - my
+        sxy = sxy + dx * dy
+        sxx = sxx + dx * dx
+        syy = syy + dy * dy
+    }
+    if sxx == 0.0 { return LinearFit(slope: 0.0, intercept: my, r_squared: 0.0) }
+    let slope = sxy / sxx
+    let mut r_squared = 1.0
+    if syy > 0.0 { r_squared = sxy * sxy / (sxx * syy) }
+    return LinearFit(slope: slope, intercept: my - slope * mx, r_squared: r_squared)
+}
+
+# Counts per equal-width bin over [low, high); values outside are clamped
+# into the first or last bin.
+struct Histogram {
+    priv low: f64
+    priv high: f64
+    priv counts: List<i64>
+
+    static func new(low: f64, high: f64, bins: i64) -> Histogram {
+        if bins < 1 || !(high > low) { panic("a histogram needs bins >= 1 and high > low") }
+        let mut counts = List<i64>()
+        for i in 0..bins { counts.add(0) }
+        return Histogram(low: low, high: high, counts: move counts)
+    }
+
+    static func of(values: &List<f64>, bins: i64) -> Histogram {
+        let summary = Summary.of(values)
+        let mut high = summary.max()
+        if high <= summary.min() { high = summary.min() + 1.0 }
+        # Widen a little so the maximum falls inside the last bin.
+        let mut out = Histogram.new(summary.min(), high + (high - summary.min()) * 1e-9, bins)
+        for value in values { out.add(value) }
+        return out
+    }
+
+    mut func add(value: f64) {
+        let bins = self.counts.len()
+        let mut bin = floor((value - self.low) / (self.high - self.low) * bins.to_f64()).to_i64()
+        bin = bin.max(0).min(bins - 1)
+        self.counts.set(bin, self.counts.get(bin) + 1)
+    }
+
+    func bins() -> i64 { return self.counts.len() }
+    func count(bin: i64) -> i64 { return self.counts.get(bin) }
+    func bin_start(bin: i64) -> f64 {
+        return self.low + (self.high - self.low) * bin.to_f64() / self.counts.len().to_f64()
+    }
+
+    func total() -> i64 {
+        let mut sum = 0
+        for c in self.counts { sum = sum + c }
+        return sum
+    }
+
+    # One line per bin: start, a bar of up to `width` #s, and the count.
+    func render(width: i64, places: i64) -> String {
+        let mut largest = 1
+        for c in self.counts { largest = largest.max(c) }
+        let mut out = String.new()
+        for bin in 0..self.counts.len() {
+            let mut label = String.new()
+            label.push_f64(self.bin_start(bin), places)
+            out.push_repeated(32, (10 - label.len()).max(0))
+            out.push(label.as_str())
+            out.push(" | ")
+            let bar = self.counts.get(bin) * width / largest
+            out.push_repeated(35, bar)
+            out.push(" ")
+            out.push_i64(self.counts.get(bin))
+            out.push("\n")
+        }
+        return out
+    }
+}
+
+# Values rescaled to mean 0 and standard deviation 1.
+func z_scores(values: &List<f64>) -> List<f64> {
+    let summary = Summary.of(values)
+    let deviation = summary.std_dev()
+    let mut out = List<f64>()
+    for value in values {
+        if deviation == 0.0 { out.add(0.0) } else { out.add((value - summary.mean()) / deviation) }
+    }
+    return out
+}
+
+# Exponential moving average with smoothing factor alpha (0 < alpha <= 1).
+func moving_average(values: &List<f64>, alpha: f64) -> List<f64> {
+    let mut out = List<f64>()
+    let mut level = 0.0
+    for i in 0..values.len() {
+        if i == 0 { level = values.get(0) } else { level = alpha * values.get(i) + (1.0 - alpha) * level }
+        out.add(level)
+    }
+    return out
+}
+
+# The error function, to about 1e-7 (Abramowitz and Stegun 7.1.26).
+func erf(x: f64) -> f64 {
+    let sign = if_negative_one(x)
+    let t = 1.0 / (1.0 + 0.3275911 * x.abs())
+    let poly = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t
+    return sign * (1.0 - poly * exp(-x * x))
+}
+
+func if_negative_one(x: f64) -> f64 {
+    if x < 0.0 { return -1.0 }
+    return 1.0
+}
+
+# Normal distribution density and cumulative probability.
+func normal_pdf(x: f64, mean: f64, deviation: f64) -> f64 {
+    let z = (x - mean) / deviation
+    return exp(-0.5 * z * z) / (deviation * 2.5066282746310002)
+}
+
+func normal_cdf(x: f64, mean: f64, deviation: f64) -> f64 {
+    return 0.5 * (1.0 + erf((x - mean) / (deviation * 1.4142135623730951)))
+}
+
+func paired_length(xs: &List<f64>, ys: &List<f64>) -> i64 {
+    if xs.len() != ys.len() { panic("paired statistics need lists of the same length") }
+    return xs.len()
+}
