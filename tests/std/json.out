@@ -1,0 +1,63 @@
+{"name":"Ada \"the\" Countess\n","born":1815,"ratio":0.1,"big":1e+300,"bad":null,"ok":true,"tags":["math",-3,null,{},[]]}
+true
+true
+{
+  "a": 1,
+  "list": [
+    2,
+    3
+  ],
+  "empty": []
+}
+"tab\there\u0001"
+{
+key id
+number 7 7.0 int 7
+key name
+string café 😀
+key skip
+(skipped)
+key vals
+[
+number 1.5e3 1500.0 not-int
+number -0 0.0 int 0
+true
+false
+null
+]
+key big
+number 12345678901234567890 12345678901234570000.0 not-int
+}
+end
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+expected a value
+6

@@ -55,6 +55,10 @@
 - New list methods: `sort`, `sort_desc`, `is_sorted`, `binary_search`, `min`,
   `max`, `sum`, `contains`, `index_of`, `count`, `dedup`, `reverse`,
   `truncate`, `first`, `last`, `copy`, `extend`, `fill`, `is_empty`
+- Owned variables can be given a new value (`line = String.new()`), also
+  after they were moved; the old value is freed if it is still there
+- `&make()` borrows an owned result (kept until the end of the block)
+- `<`, `<=`, `>`, `>=` compare `str` values byte by byte
 - Structs may have no fields
 - Methods of a generic type are compiled only when called, so `Holder<String>`
   works even if one of its methods would copy a T
@@ -70,6 +74,19 @@
 - `str.as_ptr()` and, inside `unsafe`, `Ptr<u8>.as_str()`
 
 **Standard library**
+- `std.collections`: `HashMap` gains `get` (an Option), `remove`, `take`,
+  `add` (for counting), `keys`, `values`, `clear`, `with_capacity`; new
+  `HashSet`, `Heap` (priority queue), `Deque`, and `BitSet`
+- New packages: `std.random` (xoshiro256**: ranges, floats, gaussian,
+  permutations, weighted choice), `std.hash` (FNV-1a, CRC-32, Adler-32,
+  SHA-256), `std.encoding` (hex, base64, URL encoding), `std.json` (writer and
+  streaming reader), `std.csv` (RFC 4180 reading and writing)
+- `std.text`: `split`, `words`, `lines`, `before`/`after`, `trim_view` and
+  friends return views without copying; `join`, `wrap`, `format_thousands`,
+  `format_bytes`
+- `std.math`: inverse and hyperbolic trigonometry, `log2`, `hypot`, integer
+  number theory (`gcd`, `isqrt`, `mod_pow`, `is_prime`, `binomial`, floor
+  division), and statistics (`mean`, `median`, `percentile`, `std_dev`)
 - `std.time`: the current time through the replaceable `clock` service
   (`SystemClock`, `FixedClock` for tests), monotonic timing and sleeping,
   `Date` and `DateTime` (UTC calendar math, weekdays, adding days and months,

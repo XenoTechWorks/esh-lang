@@ -1,0 +1,24 @@
+import std.text.*
+func consume(s: String) -> i64 { return s.len() }
+func main() {
+    let mut line = String.from("first")
+    let mut lines = List<String>()
+    lines.add(move line)
+    line = String.from("second!")
+    print(line.len())
+    line = String.from("third")        # old value freed
+    print(line.as_str())
+    for i in 0..3 {
+        print(consume(move line))
+        line = String.from_i64(i)      # moved and revived in the loop
+    }
+    print(line.as_str())
+    let mut maybe = String.from("maybe")
+    if lines.len() > 5 { consume(move maybe) }
+    maybe = String.from("fresh")       # guarded drop of the old one
+    print(maybe.as_str())
+    let mut xs = List<i64>()
+    xs.add(1)
+    xs = List<i64>()
+    print(xs.len())
+}

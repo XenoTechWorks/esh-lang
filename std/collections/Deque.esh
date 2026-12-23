@@ -1,0 +1,102 @@
+package std.collections
+
+# A double-ended queue: push and pop at both ends in constant time.
+# Elements must be copyable.
+#
+#     let mut recent = Deque<i64>.new()
+#     recent.push_back(1)
+#     recent.push_front(0)
+#     if recent.len() > 100 { recent.pop_front() }
+struct Deque<T> {
+    priv data: Ptr<T>
+    priv capacity: i64
+    priv head: i64
+    priv count: i64
+
+    static func new() -> Deque<T> {
+        unsafe { return Deque<T>(data: alloc<T>(8), capacity: 8, head: 0, count: 0) }
+    }
+
+    mut func drop() { unsafe { free(self.data) } }
+
+    func len() -> i64 { return self.count }
+    func is_empty() -> bool { return self.count == 0 }
+
+    mut func push_back(value: T) {
+        if self.count == self.capacity { self.grow() }
+        unsafe { self.data[(self.head + self.count) % self.capacity] = value }
+        self.count = self.count + 1
+    }
+
+    mut func push_front(value: T) {
+        if self.count == self.capacity { self.grow() }
+        self.head = (self.head + self.capacity - 1) % self.capacity
+        unsafe { self.data[self.head] = value }
+        self.count = self.count + 1
+    }
+
+    mut func pop_front() -> Option<T> {
+        if self.count == 0 { return None }
+        unsafe {
+            let value = self.data[self.head]
+            self.head = (self.head + 1) % self.capacity
+            self.count = self.count - 1
+            return Some(value)
+        }
+    }
+
+    mut func pop_back() -> Option<T> {
+        if self.count == 0 { return None }
+        self.count = self.count - 1
+        unsafe { return Some(self.data[(self.head + self.count) % self.capacity]) }
+    }
+
+    func front() -> Option<T> {
+        if self.count == 0 { return None }
+        unsafe { return Some(self.data[self.head]) }
+    }
+
+    func back() -> Option<T> {
+        if self.count == 0 { return None }
+        unsafe { return Some(self.data[(self.head + self.count - 1) % self.capacity]) }
+    }
+
+    # The element `index` places from the front (checked).
+    func get(index: i64) -> T {
+        if index < 0 || index >= self.count { panic("deque index out of bounds") }
+        unsafe { return self.data[(self.head + index) % self.capacity] }
+    }
+
+    mut func set(index: i64, value: T) {
+        if index < 0 || index >= self.count { panic("deque index out of bounds") }
+        unsafe { self.data[(self.head + index) % self.capacity] = value }
+    }
+
+    mut func clear() {
+        self.head = 0
+        self.count = 0
+    }
+
+    # Front to back.
+    func to_list() -> List<T> {
+        let mut out = List<T>()
+        for index in 0..self.count {
+            out.add(self.get(index))
+        }
+        return out
+    }
+
+    priv mut func grow() {
+        let old = self.data
+        let old_capacity = self.capacity
+        unsafe {
+            self.data = alloc<T>(old_capacity * 2)
+            for index in 0..self.count {
+                self.data[index] = old[(self.head + index) % old_capacity]
+            }
+            free(old)
+        }
+        self.capacity = old_capacity * 2
+        self.head = 0
+    }
+}

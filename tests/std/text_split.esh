@@ -1,0 +1,59 @@
+import std.text.*
+
+func show(parts: &List<str>) {
+    let mut line = String.from("[")
+    for i in 0..parts.len() {
+        if i > 0 { line.push("|") }
+        line.push(parts.get(i))
+    }
+    line.push("]")
+    print(line.as_str())
+}
+
+func main() {
+    let parts = split("a,b,,c", ",")
+    show(&parts)
+    show(&split("", ","))
+    show(&split("one::two::three", "::"))
+    show(&split_n("k=v=w", "=", 2))
+    show(&words("  to be   or\tnot\n "))
+    show(&lines("one\r\ntwo\n\nfour\n"))
+    show(&lines("no newline"))
+    print(lines("").len())
+    print(before("key=value", "="))
+    print(after("key=value", "="))
+    print(after("novalue", "=").len())
+    print(before_last("a/b/c.txt", "/"))
+    print(after_last("a/b/c.txt", "/"))
+    print(trim_view("  padded  "))
+    print(trim_start_view("  left").len())
+    print(trim_end_view("right  ").len())
+    print(without_prefix("--verbose", "--"))
+    print(without_suffix("file.esh", ".esh"))
+    print(is_blank(" \t\n"))
+    print(is_blank(" x "))
+    print(equals_ignore_case("HeLLo", "hello"))
+    print(starts_with_ignore_case("Content-Type: x", "content-type"))
+    let joined = join(&parts, " + ")
+    print(joined.as_str())
+    let mut nums = List<i64>()
+    for v in [3, 1, 4] { nums.add(v) }
+    let listed = join_i64(&nums, ", ")
+    print(listed.as_str())
+    let wrapped = wrap("the quick brown fox jumps over the lazy dog", 12)
+    for i in 0..wrapped.len() { print(wrapped[i].as_str()) }
+    let big = format_thousands(1234567)
+    print(big.as_str())
+    let neg = format_thousands(-1000)
+    print(neg.as_str())
+    let small = format_thousands(999)
+    print(small.as_str())
+    for n in [512, 1536, 20971520, 3435973837] {
+        let text = format_bytes(n)
+        print(text.as_str())
+    }
+    print("apple" < "banana")
+    print("b" > "abc")
+    print("same" <= "same")
+    print("" < "a")
+}

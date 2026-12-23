@@ -67,21 +67,26 @@ See `examples/packages/` for a two-package program.
 
 ## Standard library (`std`)
 
-The standard library is ordinary ESH source in `std/`. It is small today:
+The standard library is ordinary ESH source in `std/`:
 
 | Package | Contents | Builds |
 |---|---|---|
-| `std.math` | `PI`, `TAU`, `E`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `lerp`, `radians` | hosted |
-| `std.text` | `String` (owned, growable: push, number formatting, find, replace, trim, split, parse); `str` helpers: `find`, `replace`, `field`, `line`, `parse_i64_or`, `parse_f64_or`, UTF-8 `decode_char`/`char_count`; ASCII classification `is_digit`, `is_space`, ... | all (String needs heap hooks when freestanding) |
+| `std.math` | `PI`, `TAU`, `E`; `sqrt`, `pow`, `floor`, `ceil`, `round`, `trunc`, trigonometry and hyperbolics, `exp`, `log`, `log2`, `log10`, `hypot`, `cbrt`, `fmod`, `lerp`, `remap`, `smoothstep`, `approx_eq`, `is_nan`; integers: `gcd`, `lcm`, `isqrt`, `ipow`, `mod_pow`, `is_prime`, `factorial`, `binomial`, `div_floor`, `mod_floor`, `div_ceil`; lists: `mean`, `variance`, `std_dev`, `median`, `percentile` | hosted |
+| `std.text` | `String` (owned, growable: push, number formatting, find, replace, trim, split, parse); views without copying: `split`, `split_n`, `words`, `lines`, `before`, `after`, `trim_view`, `without_prefix`; `join`, `wrap`, `format_thousands`, `format_bytes`, `equals_ignore_case`; `str` helpers: `find`, `replace`, `field`, `line`, `parse_i64_or`, `parse_f64_or`, UTF-8 `decode_char`/`char_count`; ASCII classification `is_digit`, `is_space`, ... | all (String needs heap hooks when freestanding) |
 | `std.mem` | `copy`, `fill`, `zero`, `equal` over `Ptr<u8>` | all |
 | `std.bits` | `count_ones`, `is_power_of_two`, `align_up`, `align_down`, `bit`, `has_flag` | all |
 | `std.io` | `write_out`, `write_line`, `write_i64`, `eprint`, `flush`, `read_line`, `prompt`, `confirm`, `prompt_i64`, buffered `Stdin` reader | hosted |
 | `std.process` | `exit`, `abort`, `run`, `succeeds`, `capture` (stdout + exit code), `output_of`, `shell_quote` | hosted |
-| `std.collections` | `Stack<T>`, `Queue<T>`, `HashMap<K, V>` | all (needs heap hooks when freestanding) |
+| `std.collections` | `Stack<T>`, `Queue<T>`, `Deque<T>`, `HashMap<K, V>` (get, set, add, remove, keys, values), `HashSet<T>` (union, intersection, difference), `Heap<T>` (priority queue), `BitSet` | all (needs heap hooks when freestanding) |
 | `std.fs` | `read_text`, `write_text`, `append_text`, `exists`, `file_size`, `remove`, `rename`, `copy_file`; `InputFile` (buffered lines/bytes) and `OutputFile` (create/append), both close on drop | hosted |
 | `std.env` | `arg_count`, `arg`, `args`, `has_flag`, `option_or` (`--name v` / `--name=v`), `var_or`, `has_var`, `os`, `home_dir`, `temp_dir` | hosted |
 | `std.path` | `join`, `parent`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `component`, `normalize` | all |
 | `std.time` | `now_ms`, `now_seconds`, `monotonic_ns`, `elapsed_ns`, `sleep_ms`, `now_utc`, `today`; `Date`, `DateTime` (UTC calendar, ISO 8601), `parse_date`, `format_duration`; the `clock` service with `SystemClock` and `FixedClock` | hosted |
+| `std.random` | `Random`: seeded or fresh; `int`, `below`, `next_f64`, `float`, `chance`, `coin`, `gaussian`, `normal`, `exponential`, `permutation`, `shuffled`, `sample`, `weighted`, `split` | hosted |
+| `std.hash` | `fnv1a_64`, `mix64`, `combine`, `crc32` and `Crc32`, `adler32`, `sha256` and incremental `Sha256` | all |
+| `std.encoding` | `hex_encode`/`hex_decode`, `base64_encode`/`base64_decode` (standard and URL-safe), `url_encode`, `form_encode`, `url_decode` | all |
+| `std.json` | `JsonWriter` (compact or pretty), `JsonReader` (streaming pull parser, strict RFC 8259), `quote`, `unescape`, `is_valid` | hosted |
+| `std.csv` | `parse`, `parse_with` (any separator), `parse_line`, `format_field`, `format_row`, `CsvWriter` | all |
 | `std.ui` | `Canvas`, `Font`, `Theme`, `Input`, `Ui` immediate-mode widgets | all |
 | `std.ui.window` | `Window` (SDL2): events, present a canvas | hosted, links SDL2 |
 | `std.ui.image` | `save_bmp`, `save_ppm` | hosted |

@@ -83,6 +83,12 @@ impl Compiler {
         self.prelude.push(format!("{} = false;", flag_name(cname)));
     }
 
+    /// A moved local was given a new value: it is live on every path again.
+    pub fn revive(&mut self, cname: &str) {
+        self.moved.remove(cname);
+        self.moves.maybe.remove(cname);
+    }
+
     /// Start a loop: remember which values exist outside it.
     pub fn enter_loop(&mut self) {
         let outer: HashSet<String> = self.scopes.iter().flat_map(|s| s.values().map(|b| b.2.clone())).collect();

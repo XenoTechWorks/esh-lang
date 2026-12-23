@@ -1,6 +1,8 @@
 package std.math
 
-# Floating-point math. Integer helpers (abs, min, max, clamp) are built-in
+# Math: floating-point functions, integer number theory (gcd, isqrt, primes,
+# binomials, floor division), and statistics over lists (mean, median,
+# percentile). Integer helpers (abs, min, max, clamp) are built-in
 # methods on every numeric type: `x.abs()`, `a.min(b)`, `v.clamp(0, 10)`.
 
 const PI: f64 = 3.141592653589793
@@ -37,4 +39,216 @@ func lerp(from: f64, to: f64, t: f64) -> f64 {
 
 func radians(degrees: f64) -> f64 {
     return degrees * PI / 180.0
+}
+
+extern "log2" func c_log2(x: f64) -> f64
+extern "log10" func c_log10(x: f64) -> f64
+extern "asin" func c_asin(x: f64) -> f64
+extern "acos" func c_acos(x: f64) -> f64
+extern "atan" func c_atan(x: f64) -> f64
+extern "sinh" func c_sinh(x: f64) -> f64
+extern "cosh" func c_cosh(x: f64) -> f64
+extern "tanh" func c_tanh(x: f64) -> f64
+extern "hypot" func c_hypot(x: f64, y: f64) -> f64
+extern "cbrt" func c_cbrt(x: f64) -> f64
+extern "fmod" func c_fmod(x: f64, y: f64) -> f64
+extern "trunc" func c_trunc(x: f64) -> f64
+
+func log2(x: f64) -> f64 { unsafe { return c_log2(x) } }
+func log10(x: f64) -> f64 { unsafe { return c_log10(x) } }
+func asin(x: f64) -> f64 { unsafe { return c_asin(x) } }
+func acos(x: f64) -> f64 { unsafe { return c_acos(x) } }
+func atan(x: f64) -> f64 { unsafe { return c_atan(x) } }
+func sinh(x: f64) -> f64 { unsafe { return c_sinh(x) } }
+func cosh(x: f64) -> f64 { unsafe { return c_cosh(x) } }
+func tanh(x: f64) -> f64 { unsafe { return c_tanh(x) } }
+func hypot(x: f64, y: f64) -> f64 { unsafe { return c_hypot(x, y) } }
+func cbrt(x: f64) -> f64 { unsafe { return c_cbrt(x) } }
+# Remainder with the sign of x (C fmod).
+func fmod(x: f64, y: f64) -> f64 { unsafe { return c_fmod(x, y) } }
+func trunc(x: f64) -> f64 { unsafe { return c_trunc(x) } }
+
+func degrees(radians: f64) -> f64 {
+    return radians * 180.0 / PI
+}
+
+func is_nan(x: f64) -> bool { return x != x }
+func is_infinite(x: f64) -> bool { return x == 1.0 / 0.0 || x == -1.0 / 0.0 }
+func is_finite(x: f64) -> bool { return !is_nan(x) && !is_infinite(x) }
+
+# -1.0, 0.0, or 1.0.
+func sign(x: f64) -> f64 {
+    if x > 0.0 { return 1.0 }
+    if x < 0.0 { return -1.0 }
+    return 0.0
+}
+
+# Whether two floats are equal up to a relative tolerance (and an absolute
+# one near zero).
+func approx_eq(a: f64, b: f64, tolerance: f64) -> bool {
+    let difference = (a - b).abs()
+    if difference <= tolerance { return true }
+    return difference <= tolerance * a.abs().max(b.abs())
+}
+
+# Maps `value` from one range onto another: remap(5.0, 0.0, 10.0, 0.0, 100.0) = 50.0.
+func remap(value: f64, from_low: f64, from_high: f64, to_low: f64, to_high: f64) -> f64 {
+    return to_low + (value - from_low) * (to_high - to_low) / (from_high - from_low)
+}
+
+# Smooth Hermite step between edges (0.0 below, 1.0 above).
+func smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+# ----- integers ---------------------------------------------------------------
+
+func gcd(a: i64, b: i64) -> i64 {
+    let mut x = a.abs()
+    let mut y = b.abs()
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    return x
+}
+
+func lcm(a: i64, b: i64) -> i64 {
+    if a == 0 || b == 0 { return 0 }
+    return (a / gcd(a, b) * b).abs()
+}
+
+# Integer square root: the largest r with r * r <= n.
+func isqrt(n: i64) -> i64 {
+    if n < 0 { panic("isqrt of a negative number") }
+    if n < 2 { return n }
+    let mut r = sqrt(n.to_f64()).to_i64()
+    while r * r > n { r = r - 1 }
+    while (r + 1) * (r + 1) <= n { r = r + 1 }
+    return r
+}
+
+# base^exponent, trapping on overflow (exponent >= 0).
+func ipow(base: i64, exponent: i64) -> i64 {
+    if exponent < 0 { panic("ipow needs a non-negative exponent") }
+    let mut result = 1
+    let mut b = base
+    let mut e = exponent
+    while e > 0 {
+        if e & 1 == 1 { result = result * b }
+        e = e >> 1
+        if e > 0 { b = b * b }
+    }
+    return result
+}
+
+# (base^exponent) mod modulus without overflow, for modulus < 2^32.
+func mod_pow(base: i64, exponent: i64, modulus: i64) -> i64 {
+    if modulus <= 0 || modulus > 4294967296 { panic("mod_pow needs 0 < modulus <= 2^32") }
+    if exponent < 0 { panic("mod_pow needs a non-negative exponent") }
+    let mut result = 1 % modulus
+    let mut b = ((base % modulus) + modulus) % modulus
+    let mut e = exponent
+    while e > 0 {
+        if e & 1 == 1 { result = result * b % modulus }
+        b = b * b % modulus
+        e = e >> 1
+    }
+    return result
+}
+
+func is_prime(n: i64) -> bool {
+    if n < 2 { return false }
+    if n < 4 { return true }
+    if n % 2 == 0 || n % 3 == 0 { return false }
+    let mut i = 5
+    while i <= n / i {
+        if n % i == 0 || n % (i + 2) == 0 { return false }
+        i = i + 6
+    }
+    return true
+}
+
+# n! (trapping when it no longer fits in i64, past 20!).
+func factorial(n: i64) -> i64 {
+    if n < 0 { panic("factorial of a negative number") }
+    let mut result = 1
+    for i in 2..n + 1 { result = result * i }
+    return result
+}
+
+# n choose k, exact (trapping on overflow).
+func binomial(n: i64, k: i64) -> i64 {
+    if k < 0 || k > n { return 0 }
+    let mut small = k
+    if n - k < small { small = n - k }
+    let mut result = 1
+    for i in 1..small + 1 {
+        result = result / gcd(result, i) * ((n - small + i) / (i / gcd(result, i)))
+    }
+    return result
+}
+
+# Division rounding down (toward negative infinity) and its remainder,
+# which always has the sign of the divisor.
+func div_floor(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if (a % b != 0) && ((a < 0) != (b < 0)) { return q - 1 }
+    return q
+}
+
+func mod_floor(a: i64, b: i64) -> i64 {
+    return a - div_floor(a, b) * b
+}
+
+# Division rounding up.
+func div_ceil(a: i64, b: i64) -> i64 {
+    return -div_floor(-a, b)
+}
+
+# ----- statistics over lists ---------------------------------------------------
+
+func mean(values: &List<f64>) -> f64 {
+    if values.len() == 0 { return 0.0 }
+    return values.sum() / values.len().to_f64()
+}
+
+# Population variance (divide by n).
+func variance(values: &List<f64>) -> f64 {
+    if values.len() == 0 { return 0.0 }
+    let m = mean(values)
+    let mut total = 0.0
+    for v in values {
+        total = total + (v - m) * (v - m)
+    }
+    return total / values.len().to_f64()
+}
+
+func std_dev(values: &List<f64>) -> f64 {
+    return sqrt(variance(values))
+}
+
+# The middle value (the mean of the middle two for an even count).
+func median(values: &List<f64>) -> f64 {
+    let count = values.len()
+    if count == 0 { return 0.0 }
+    let mut sorted = values.copy()
+    sorted.sort()
+    if count % 2 == 1 { return sorted.get(count / 2) }
+    return (sorted.get(count / 2 - 1) + sorted.get(count / 2)) / 2.0
+}
+
+# Linear interpolation between ranked values: percentile(values, 0.9).
+func percentile(values: &List<f64>, fraction: f64) -> f64 {
+    let count = values.len()
+    if count == 0 { return 0.0 }
+    let mut sorted = values.copy()
+    sorted.sort()
+    let position = fraction.clamp(0.0, 1.0) * (count - 1).to_f64()
+    let low = floor(position).to_i64()
+    let high = ceil(position).to_i64()
+    let weight = position - low.to_f64()
+    return sorted.get(low) * (1.0 - weight) + sorted.get(high) * weight
 }

@@ -1,0 +1,196 @@
+package std.random
+
+import std.math.*
+
+# Pseudo-random numbers (xoshiro256**): fast, good quality, and repeatable
+# from a seed. Not for secrets: use the operating system for keys and tokens.
+#
+#     let mut rng = Random.seeded(42)        # the same numbers every run
+#     let mut rng = Random.new()             # different numbers every run
+#     let roll = rng.int(1, 6)               # 1 to 6, inclusive
+#     let pick = rng.below(names.len())      # an index
+#     let x = rng.next_f64()                 # 0.0 <= x < 1.0
+
+extern "esh_rt_entropy" func rt_entropy() -> u64
+
+struct Random {
+    priv s0: u64
+    priv s1: u64
+    priv s2: u64
+    priv s3: u64
+
+    # A generator that always produces the same numbers for the same seed.
+    static func seeded(seed: u64) -> Random {
+        let mut mix = SplitMix(state: seed)
+        let a = mix.next()
+        let b = mix.next()
+        let c = mix.next()
+        let d = mix.next()
+        return Random(s0: a, s1: b, s2: c, s3: d)
+    }
+
+    # Seeded from the time and the address space: different on every run.
+    static func new() -> Random {
+        unsafe { return Random.seeded(rt_entropy()) }
+    }
+
+    # 64 random bits.
+    mut func next_u64() -> u64 {
+        let result = rotl(self.s1.wrapping_mul(5), 7).wrapping_mul(9)
+        let t = self.s1 << 17
+        self.s2 = self.s2 ^ self.s0
+        self.s3 = self.s3 ^ self.s1
+        self.s1 = self.s1 ^ self.s2
+        self.s0 = self.s0 ^ self.s3
+        self.s2 = self.s2 ^ t
+        self.s3 = rotl(self.s3, 45)
+        return result
+    }
+
+    # A non-negative i64 (63 random bits).
+    mut func next_i64() -> i64 {
+        return (self.next_u64() >> 1).to_i64()
+    }
+
+    # 0 <= result < bound, every value equally likely.
+    mut func below(bound: i64) -> i64 {
+        if bound <= 0 { panic("Random.below needs a positive bound") }
+        let range = bound.to_u64()
+        # Reject the top partial block so no value is favoured.
+        let limit = 18446744073709551615 - 18446744073709551615 % range
+        let mut value = self.next_u64()
+        while value >= limit {
+            value = self.next_u64()
+        }
+        return (value % range).to_i64()
+    }
+
+    # low <= result <= high.
+    mut func int(low: i64, high: i64) -> i64 {
+        if high < low { panic("Random.int needs low <= high") }
+        if low == -9223372036854775807 - 1 && high == 9223372036854775807 {
+            return self.next_u64().as_i64()
+        }
+        return low + self.below(high - low + 1)
+    }
+
+    # 0.0 <= result < 1.0, with 53 random bits.
+    mut func next_f64() -> f64 {
+        return (self.next_u64() >> 11).to_f64() * 0.00000000000000011102230246251565
+    }
+
+    # low <= result < high.
+    mut func float(low: f64, high: f64) -> f64 {
+        return low + (high - low) * self.next_f64()
+    }
+
+    # True with probability `p` (0.0 to 1.0).
+    mut func chance(p: f64) -> bool {
+        return self.next_f64() < p
+    }
+
+    mut func coin() -> bool {
+        return (self.next_u64() >> 63) == 1
+    }
+
+    # A normally distributed value (Box-Muller): mean 0, standard deviation 1.
+    mut func gaussian() -> f64 {
+        let mut u = self.next_f64()
+        while u == 0.0 {
+            u = self.next_f64()
+        }
+        let v = self.next_f64()
+        return sqrt(-2.0 * log(u)) * cos(TAU * v)
+    }
+
+    # Normal with the given mean and standard deviation.
+    mut func normal(mean: f64, deviation: f64) -> f64 {
+        return mean + deviation * self.gaussian()
+    }
+
+    # An exponentially distributed value with the given mean (waiting times).
+    mut func exponential(mean: f64) -> f64 {
+        let mut u = self.next_f64()
+        while u == 0.0 {
+            u = self.next_f64()
+        }
+        return -mean * log(u)
+    }
+
+    # The numbers 0 .. count-1 in random order (Fisher-Yates).
+    mut func permutation(count: i64) -> List<i64> {
+        let mut items = List<i64>()
+        for i in 0..count {
+            items.add(i)
+        }
+        let mut i = count - 1
+        while i > 0 {
+            items.swap(i, self.below(i + 1))
+            i = i - 1
+        }
+        return items
+    }
+
+    # The same list in random order.
+    mut func shuffled(items: List<i64>) -> List<i64> {
+        let mut out = move items
+        let mut i = out.len() - 1
+        while i > 0 {
+            out.swap(i, self.below(i + 1))
+            i = i - 1
+        }
+        return out
+    }
+
+    # `count` distinct indexes below `bound`, in random order.
+    mut func sample(bound: i64, count: i64) -> List<i64> {
+        if count > bound { panic("Random.sample cannot take more than bound") }
+        let mut all = self.permutation(bound)
+        all.truncate(count)
+        return all
+    }
+
+    # An index chosen with probability proportional to its weight.
+    mut func weighted(weights: &List<f64>) -> i64 {
+        let total = weights.sum()
+        if !(total > 0.0) { panic("Random.weighted needs a positive total weight") }
+        let mut target = self.next_f64() * total
+        for i in 0..weights.len() {
+            target = target - weights.get(i)
+            if target < 0.0 { return i }
+        }
+        return weights.len() - 1
+    }
+
+    # A new generator, independent of this one (for a worker or a subsystem).
+    mut func split() -> Random {
+        return Random.seeded(self.next_u64())
+    }
+
+    # Random lowercase letters and digits, e.g. for temporary names.
+    mut func token(length: i64) -> List<i64> {
+        let alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+        let mut bytes = List<i64>()
+        for i in 0..length {
+            bytes.add(alphabet.byte_at(self.below(36)))
+        }
+        return bytes
+    }
+}
+
+# Expands one seed into well-mixed words (used to fill the generator state).
+struct SplitMix {
+    state: u64
+
+    mut func next() -> u64 {
+        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15)
+        let mut z = self.state
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB)
+        return z ^ (z >> 31)
+    }
+}
+
+func rotl(value: u64, bits: u64) -> u64 {
+    return (value << bits) | (value >> (64 - bits))
+}

@@ -1,0 +1,75 @@
+package std.collections
+
+# A priority queue (binary heap) of numbers or str: the smallest comes out
+# first, or the largest with Heap<T>.max_first().
+#
+#     let mut tasks = Heap<i64>.new()
+#     tasks.push(5)
+#     tasks.push(1)
+#     print(tasks.pop() ?? 0)       # 1
+struct Heap<T> {
+    priv items: List<T>
+    priv largest_first: bool
+
+    static func new() -> Heap<T> {
+        return Heap<T>(items: List<T>(), largest_first: false)
+    }
+
+    static func max_first() -> Heap<T> {
+        return Heap<T>(items: List<T>(), largest_first: true)
+    }
+
+    func len() -> i64 { return self.items.len() }
+    func is_empty() -> bool { return self.items.len() == 0 }
+    mut func clear() { self.items.clear() }
+
+    # The next value out, without removing it.
+    func peek() -> Option<T> {
+        return self.items.first()
+    }
+
+    mut func push(value: T) {
+        self.items.add(value)
+        let mut child = self.items.len() - 1
+        while child > 0 {
+            let parent = (child - 1) / 2
+            if !self.before(self.items.get(child), self.items.get(parent)) { break }
+            self.items.swap(child, parent)
+            child = parent
+        }
+    }
+
+    mut func pop() -> Option<T> {
+        let count = self.items.len()
+        if count == 0 { return None }
+        self.items.swap(0, count - 1)
+        let top = self.items.pop()
+        let size = count - 1
+        let mut parent = 0
+        while true {
+            let left = parent * 2 + 1
+            if left >= size { break }
+            let mut best = left
+            let right = left + 1
+            if right < size && self.before(self.items.get(right), self.items.get(left)) { best = right }
+            if !self.before(self.items.get(best), self.items.get(parent)) { break }
+            self.items.swap(best, parent)
+            parent = best
+        }
+        return Some(top)
+    }
+
+    # Everything, in the order it would come out (the heap is left empty).
+    mut func drain() -> List<T> {
+        let mut out = List<T>()
+        while let Some(value) = self.pop() {
+            out.add(value)
+        }
+        return out
+    }
+
+    priv func before(a: T, b: T) -> bool {
+        if self.largest_first { return b < a }
+        return a < b
+    }
+}

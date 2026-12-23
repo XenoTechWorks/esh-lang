@@ -1,0 +1,192 @@
+package std.encoding
+
+import std.text.*
+
+# Text encodings of bytes: hex, base64 (standard and URL-safe), and percent
+# encoding for URLs. Bytes are `List<i64>` values 0-255, as elsewhere in std.
+#
+#     let encoded = base64_encode("hello")              # "aGVsbG8="
+#     let decoded = base64_decode_text(encoded.as_str()) # Some("hello")
+
+# ----- hex --------------------------------------------------------------------
+
+# Lowercase hex, two digits per byte: "hi" -> "6869".
+func hex_encode(text: str) -> String {
+    let mut out = String.with_capacity(text.len() * 2)
+    for byte in text {
+        out.push_hex(byte.to_u64(), 2)
+    }
+    return out
+}
+
+func hex_encode_bytes(bytes: &List<i64>) -> String {
+    let mut out = String.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        out.push_hex(byte.to_u64(), 2)
+    }
+    return out
+}
+
+# The bytes of a hex string (either case); None if malformed.
+func hex_decode(text: str) -> Option<List<i64>> {
+    if text.len() % 2 != 0 { return None }
+    let mut bytes = List<i64>()
+    let mut i = 0
+    while i < text.len() {
+        let high = digit_value(text.byte_at(i))
+        let low = digit_value(text.byte_at(i + 1))
+        if high < 0 || low < 0 || high > 15 || low > 15 { return None }
+        bytes.add(high * 16 + low)
+        i = i + 2
+    }
+    return Some(move bytes)
+}
+
+func hex_decode_text(text: str) -> Option<String> {
+    let bytes = hex_decode(text)?
+    return Some(String.from_bytes(&bytes))
+}
+
+# ----- base64 -------------------------------------------------------------------
+
+const STANDARD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const URL_SAFE: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+# Standard base64 with padding (RFC 4648).
+func base64_encode(text: str) -> String {
+    return encode64(text, STANDARD, true)
+}
+
+func base64_encode_bytes(bytes: &List<i64>) -> String {
+    let text = String.from_bytes(bytes)
+    return encode64(text.as_str(), STANDARD, true)
+}
+
+# URL- and file-name-safe base64 ("-" and "_"), without padding.
+func base64_url_encode(text: str) -> String {
+    return encode64(text, URL_SAFE, false)
+}
+
+# Decodes standard or URL-safe base64, padded or not; None if malformed.
+func base64_decode(text: str) -> Option<List<i64>> {
+    let mut bytes = List<i64>()
+    let mut buffer = 0
+    let mut bits = 0
+    let mut padding = 0
+    for byte in text {
+        if byte == 61 {
+            padding = padding + 1
+            continue
+        }
+        if padding > 0 { return None }
+        let value = base64_value(byte)
+        if value < 0 { return None }
+        buffer = (buffer * 64 + value) % 16777216
+        bits = bits + 6
+        if bits >= 8 {
+            bits = bits - 8
+            bytes.add((buffer >> bits) & 255)
+        }
+    }
+    if padding > 2 { return None }
+    # Leftover bits must be zero padding, and a lone sextet is not a byte.
+    if bits >= 6 { return None }
+    if (buffer & ((1 << bits) - 1)) != 0 { return None }
+    return Some(move bytes)
+}
+
+func base64_decode_text(text: str) -> Option<String> {
+    let bytes = base64_decode(text)?
+    return Some(String.from_bytes(&bytes))
+}
+
+func encode64(text: str, alphabet: str, pad: bool) -> String {
+    let mut out = String.with_capacity((text.len() + 2) / 3 * 4)
+    let mut i = 0
+    let length = text.len()
+    while i + 2 < length {
+        let chunk = text.byte_at(i) * 65536 + text.byte_at(i + 1) * 256 + text.byte_at(i + 2)
+        out.push_byte(alphabet.byte_at(chunk >> 18))
+        out.push_byte(alphabet.byte_at((chunk >> 12) & 63))
+        out.push_byte(alphabet.byte_at((chunk >> 6) & 63))
+        out.push_byte(alphabet.byte_at(chunk & 63))
+        i = i + 3
+    }
+    let left = length - i
+    if left == 1 {
+        let chunk = text.byte_at(i) * 65536
+        out.push_byte(alphabet.byte_at(chunk >> 18))
+        out.push_byte(alphabet.byte_at((chunk >> 12) & 63))
+        if pad { out.push("==") }
+    } else if left == 2 {
+        let chunk = text.byte_at(i) * 65536 + text.byte_at(i + 1) * 256
+        out.push_byte(alphabet.byte_at(chunk >> 18))
+        out.push_byte(alphabet.byte_at((chunk >> 12) & 63))
+        out.push_byte(alphabet.byte_at((chunk >> 6) & 63))
+        if pad { out.push("=") }
+    }
+    return out
+}
+
+func base64_value(byte: i64) -> i64 {
+    if byte >= 65 && byte <= 90 { return byte - 65 }
+    if byte >= 97 && byte <= 122 { return byte - 71 }
+    if byte >= 48 && byte <= 57 { return byte + 4 }
+    if byte == 43 || byte == 45 { return 62 }
+    if byte == 47 || byte == 95 { return 63 }
+    return -1
+}
+
+# ----- percent encoding (URLs) ----------------------------------------------------
+
+# Encodes everything except unreserved characters (A-Z a-z 0-9 - . _ ~).
+func url_encode(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    for byte in text {
+        if is_alnum(byte) || byte == 45 || byte == 46 || byte == 95 || byte == 126 {
+            out.push_byte(byte)
+        } else {
+            out.push("%")
+            out.push_hex_upper(byte.to_u64(), 2)
+        }
+    }
+    return out
+}
+
+# Like url_encode, but spaces become "+" (HTML form fields).
+func form_encode(text: str) -> String {
+    let mut out = String.with_capacity(text.len())
+    for byte in text {
+        if byte == 32 {
+            out.push("+")
+        } else if is_alnum(byte) || byte == 45 || byte == 46 || byte == 95 || byte == 126 {
+            out.push_byte(byte)
+        } else {
+            out.push("%")
+            out.push_hex_upper(byte.to_u64(), 2)
+        }
+    }
+    return out
+}
+
+# Decodes %XX escapes (and "+" as a space when `plus_is_space`); None if an
+# escape is malformed.
+func url_decode(text: str, plus_is_space: bool) -> Option<String> {
+    let mut out = String.with_capacity(text.len())
+    let mut i = 0
+    while i < text.len() {
+        let byte = text.byte_at(i)
+        if byte == 37 {
+            if i + 2 >= text.len() { return None }
+            let high = digit_value(text.byte_at(i + 1))
+            let low = digit_value(text.byte_at(i + 2))
+            if high < 0 || low < 0 || high > 15 || low > 15 { return None }
+            out.push_byte(high * 16 + low)
+            i = i + 3
+        } else {
+            if byte == 43 && plus_is_space { out.push_byte(32) } else { out.push_byte(byte) }
+            i = i + 1
+        }
+    }
+    return Some(move out)
+}

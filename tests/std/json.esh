@@ -1,0 +1,107 @@
+import std.json.*
+import std.text.*
+
+func token_name(token: JsonToken) -> str {
+    match token {
+        JsonToken.ObjectStart => { return "{" }
+        JsonToken.ObjectEnd => { return "}" }
+        JsonToken.ArrayStart => { return "[" }
+        JsonToken.ArrayEnd => { return "]" }
+        JsonToken.Key => { return "key" }
+        JsonToken.String => { return "string" }
+        JsonToken.Number => { return "number" }
+        JsonToken.True => { return "true" }
+        JsonToken.False => { return "false" }
+        JsonToken.Null => { return "null" }
+        JsonToken.End => { return "end" }
+        JsonToken.Error => { return "error" }
+    }
+}
+
+func main() {
+    let mut w = JsonWriter.new()
+    w.begin_object()
+    w.field_string("name", "Ada \"the\" Countess\n")
+    w.field_int("born", 1815)
+    w.field_float("ratio", 0.1)
+    w.field_float("big", 1e300)
+    w.field_float("bad", 0.0 / 0.0)
+    w.field_bool("ok", true)
+    w.key("tags")
+    w.begin_array()
+    w.string("math")
+    w.int(-3)
+    w.null()
+    w.begin_object()
+    w.end_object()
+    w.begin_array()
+    w.end_array()
+    w.end_array()
+    w.end_object()
+    print(w.as_str())
+    print(w.is_complete())
+    print(is_valid(w.as_str()))
+
+    let mut p = JsonWriter.pretty(2)
+    p.begin_object()
+    p.field_int("a", 1)
+    p.key("list")
+    p.begin_array()
+    p.int(2)
+    p.int(3)
+    p.end_array()
+    p.key("empty")
+    p.begin_array()
+    p.end_array()
+    p.end_object()
+    print(p.as_str())
+
+    let control = quote("tab\there\u0001")
+    print(control.as_str())
+
+    let doc = "{\"id\": 7, \"name\": \"caf\\u00e9 \\ud83d\\ude00\", \"skip\": {\"deep\": [1, [2, {}]]}, \"vals\": [1.5e3, -0, true, false, null], \"big\": 12345678901234567890}"
+    let mut r = JsonReader.new(doc)
+    while true {
+        let token = r.next()
+        let mut line = String.from(token_name(token))
+        if token == JsonToken.Key || token == JsonToken.String {
+            line.push(" ")
+            let text = r.text()
+            line.push(text.as_str())
+        }
+        if token == JsonToken.Number {
+            line.push(" ")
+            line.push(r.raw())
+            line.push(" ")
+            line.push_f64(r.number(), 1)
+            match r.int() {
+                Some(v) => {
+                    line.push(" int ")
+                    line.push_i64(v)
+                }
+                None => { line.push(" not-int") }
+            }
+        }
+        print(line.as_str())
+        if token == JsonToken.Key && r.raw_equals("skip") {
+            let start = r.next()
+            r.skip()
+            print("(skipped)")
+        }
+        if token == JsonToken.End || token == JsonToken.Error { break }
+    }
+
+    let good = ["0", "-0.5e+10", "\"\"", "[]", "{}", " [ 1 , { \"a\" : [ ] } ] ", "\"\\u0041\\/\"", "true", "1E5"]
+    for text in good { print(is_valid(text)) }
+    let bad = ["", "[1,]", "{\"a\":1,}", "[1 2]", "01", "1.", ".5", "-", "\"abc", "\"\\x\"", "[", "{\"a\"}", "{1:2}", "tru", "[1]]", "\"a\tb\"", "1e", "{\"a\" 1}", "[,1]", "{,}", "nul"]
+    for text in bad { print(is_valid(text)) }
+    let mut broken = JsonReader.new("[1, 2,, 3]")
+    while true {
+        let token = broken.next()
+        if token == JsonToken.Error {
+            print(broken.error())
+            print(broken.error_at())
+            break
+        }
+    }
+}

@@ -1,0 +1,47 @@
+import std.encoding.*
+import std.hash.*
+import std.text.*
+
+func say(text: String) {
+    print(text.as_str())
+}
+
+func main() {
+    # RFC 4648 test vectors
+    for input in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+        let encoded = base64_encode(input)
+        let back = base64_decode_text(encoded.as_str()) ?? String.from("<bad>")
+        print(encoded.as_str())
+        print(back.equals_str(input))
+    }
+    say(base64_url_encode(">>>?"))
+    say(base64_encode(">>>?"))
+    print(base64_decode("Zm9v!").is_none())
+    print(base64_decode("Zg=x").is_none())
+    print(base64_decode("Zh==").is_none())
+    print(base64_decode("Z").is_none())
+    say(base64_decode_text("Zm9vYmFy") ?? String.new())
+    say(hex_encode("Hi!"))
+    say(hex_decode_text("48692021") ?? String.new())
+    print(hex_decode("4G").is_none())
+    print(hex_decode("123").is_none())
+    say(url_encode("a b&c=d/é~"))
+    say(form_encode("a b+c"))
+    say(url_decode("a%20b%2Bc+d", true) ?? String.new())
+    print(url_decode("bad%2", false).is_none())
+
+    print(fnv1a_64(""))
+    print(fnv1a_64("a"))
+    print(crc32("123456789"))
+    print(crc32("The quick brown fox jumps over the lazy dog"))
+    print(adler32("Wikipedia"))
+    say(sha256(""))
+    say(sha256("abc"))
+    say(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+    let mut hasher = Sha256.new()
+    let thousand = String.repeat("a", 1000)
+    for i in 0..1000 { hasher.update(thousand.as_str()) }
+    say(hasher.finish_hex())
+    print(mix64(1) != mix64(2))
+    print(combine(1, 2) != combine(2, 1))
+}

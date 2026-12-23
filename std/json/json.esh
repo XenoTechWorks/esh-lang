@@ -1,0 +1,572 @@
+package std.json
+
+import std.text.*
+
+extern "esh_rt_f64_shortest" func rt_f64_shortest(value: f64, out: Ptr<u8>) -> i64
+
+# JSON (RFC 8259): a writer that builds text, and a pull reader that walks a
+# document one token at a time without building a tree.
+#
+#     let mut w = JsonWriter.new()
+#     w.begin_object()
+#     w.key("name")
+#     w.string("Ada")
+#     w.key("tags")
+#     w.begin_array()
+#     w.int(1)
+#     w.end_array()
+#     w.end_object()
+#     print(w.as_str())                      # {"name":"Ada","tags":[1]}
+#
+#     let mut r = JsonReader.new(text)
+#     while true {
+#         match r.next() {
+#             JsonToken.Key => { if r.raw_equals("name") { ... } }
+#             JsonToken.End => { break }
+#             JsonToken.Error => { print(r.error()) break }
+#             _ => {}
+#         }
+#     }
+
+# ----- writing -------------------------------------------------------------------
+
+struct JsonWriter {
+    priv out: String
+    # One entry per open container: whether a value was already written in it.
+    priv has_items: List<bool>
+    priv after_key: bool
+    priv indent: i64
+
+    static func new() -> JsonWriter {
+        return JsonWriter(out: String.new(), has_items: List<bool>(), after_key: false, indent: 0)
+    }
+
+    # Pretty output: newlines and `spaces` of indentation per level.
+    static func pretty(spaces: i64) -> JsonWriter {
+        return JsonWriter(out: String.new(), has_items: List<bool>(), after_key: false, indent: spaces)
+    }
+
+    func as_str() -> str { return self.out.as_str() }
+
+    # A copy of the text written so far.
+    func text() -> String { return self.out.copy() }
+
+    # True when every opened object and array is closed.
+    func is_complete() -> bool { return self.has_items.is_empty() && self.out.len() > 0 }
+
+    mut func begin_object() {
+        self.before_value()
+        self.out.push("{")
+        self.has_items.add(false)
+    }
+
+    mut func end_object() {
+        self.close("}")
+    }
+
+    mut func begin_array() {
+        self.before_value()
+        self.out.push("[")
+        self.has_items.add(false)
+    }
+
+    mut func end_array() {
+        self.close("]")
+    }
+
+    # The key of the next value in an object.
+    mut func key(name: str) {
+        if self.after_key { panic("JsonWriter: a key needs a value first") }
+        self.separate()
+        let quoted = quote(name)
+        self.out.push(quoted.as_str())
+        if self.indent > 0 { self.out.push(": ") } else { self.out.push(":") }
+        self.after_key = true
+    }
+
+    mut func string(value: str) {
+        self.before_value()
+        let quoted = quote(value)
+        self.out.push(quoted.as_str())
+    }
+
+    mut func int(value: i64) {
+        self.before_value()
+        self.out.push_i64(value)
+    }
+
+    # Finite numbers in shortest round-trip form; NaN and infinities are
+    # written as null (JSON has no such numbers).
+    mut func float(value: f64) {
+        self.before_value()
+        if value != value || value - value != 0.0 {
+            self.out.push("null")
+        } else {
+            unsafe {
+                let buffer = alloc<u8>(32)
+                let length = rt_f64_shortest(value, buffer)
+                self.out.push(buffer.as_str(length))
+                free(buffer)
+            }
+        }
+    }
+
+    mut func bool(value: bool) {
+        self.before_value()
+        if value { self.out.push("true") } else { self.out.push("false") }
+    }
+
+    mut func null() {
+        self.before_value()
+        self.out.push("null")
+    }
+
+    # Already-encoded JSON, inserted as one value.
+    mut func raw(json: str) {
+        self.before_value()
+        self.out.push(json)
+    }
+
+    # Shortcuts for one object member.
+    mut func field_string(name: str, value: str) {
+        self.key(name)
+        self.string(value)
+    }
+
+    mut func field_int(name: str, value: i64) {
+        self.key(name)
+        self.int(value)
+    }
+
+    mut func field_float(name: str, value: f64) {
+        self.key(name)
+        self.float(value)
+    }
+
+    mut func field_bool(name: str, value: bool) {
+        self.key(name)
+        self.bool(value)
+    }
+
+    priv mut func before_value() {
+        if self.after_key {
+            self.after_key = false
+            return
+        }
+        self.separate()
+    }
+
+    # A comma before every item but the first, and the indentation.
+    priv mut func separate() {
+        let depth = self.has_items.len()
+        if depth == 0 {
+            if self.out.len() > 0 { panic("JsonWriter: only one top-level value") }
+            return
+        }
+        if self.has_items.get(depth - 1) { self.out.push(",") }
+        self.has_items.set(depth - 1, true)
+        self.newline(depth)
+    }
+
+    priv mut func close(bracket: str) {
+        if self.after_key { panic("JsonWriter: a key needs a value first") }
+        let depth = self.has_items.len()
+        if depth == 0 { panic("JsonWriter: nothing to close") }
+        let had_items = self.has_items.pop()
+        if had_items { self.newline(depth - 1) }
+        self.out.push(bracket)
+    }
+
+    priv mut func newline(depth: i64) {
+        if self.indent == 0 { return }
+        self.out.push("\n")
+        self.out.push_repeated(32, depth * self.indent)
+    }
+}
+
+# `value` as a JSON string literal, quotes included.
+func quote(value: str) -> String {
+    let mut out = String.with_capacity(value.len() + 2)
+    out.push("\"")
+    for byte in value {
+        if byte == 34 {
+            out.push("\\\"")
+        } else if byte == 92 {
+            out.push("\\\\")
+        } else if byte == 10 {
+            out.push("\\n")
+        } else if byte == 13 {
+            out.push("\\r")
+        } else if byte == 9 {
+            out.push("\\t")
+        } else if byte == 8 {
+            out.push("\\b")
+        } else if byte == 12 {
+            out.push("\\f")
+        } else if byte < 32 {
+            out.push("\\u00")
+            out.push_hex(byte.to_u64(), 2)
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    out.push("\"")
+    return out
+}
+
+# ----- reading -------------------------------------------------------------------
+
+enum JsonToken {
+    ObjectStart
+    ObjectEnd
+    ArrayStart
+    ArrayEnd
+    Key
+    String
+    Number
+    True
+    False
+    Null
+    # The document ended (after one complete value).
+    End
+    # Malformed input; see error() and error_at().
+    Error
+}
+
+# Walks a JSON document. Keys and strings are available unescaped through
+# text(), numbers through number() and int(); raw() is the token as written.
+struct JsonReader {
+    priv source: str
+    priv position: i64
+    # One entry per open container: true for an object.
+    priv in_object: List<bool>
+    priv need_comma: bool
+    priv have_key: bool
+    priv finished: bool
+    priv failed: bool
+    priv message: str
+    priv token_start: i64
+    priv token_end: i64
+    priv just_opened: bool
+
+    static func new(source: str) -> JsonReader {
+        return JsonReader(source: source, position: 0, in_object: List<bool>(), need_comma: false, have_key: false,
+                          finished: false, failed: false, message: "", token_start: 0, token_end: 0,
+                          just_opened: false)
+    }
+
+    # How deeply nested the reader is (0 at the top level).
+    func depth() -> i64 { return self.in_object.len() }
+
+    func error() -> str { return self.message }
+
+    # Byte offset of the error, or of the current token.
+    func error_at() -> i64 { return self.token_start }
+
+    # The current token exactly as written (strings with their quotes).
+    func raw() -> str {
+        return self.source.slice(self.token_start, self.token_end)
+    }
+
+    # Whether the current key or string is exactly `expected` (no escapes in it).
+    func raw_equals(expected: str) -> bool {
+        let raw = self.raw()
+        return raw.len() == expected.len() + 2 && raw.slice(1, raw.len() - 1) == expected
+    }
+
+    # The current key or string, unescaped.
+    func text() -> String {
+        let raw = self.raw()
+        if raw.len() < 2 || raw.byte_at(0) != 34 { return String.new() }
+        return unescape(raw.slice(1, raw.len() - 1))
+    }
+
+    # The current number as f64.
+    func number() -> f64 {
+        return parse_f64_or(self.raw(), 0.0)
+    }
+
+    # The current number as i64, if it is a whole number that fits.
+    func int() -> Option<i64> {
+        let raw = self.raw()
+        if !is_integer(raw) { return None }
+        let value = parse_i64_or(raw, 0)
+        if value == 0 && raw != "0" && raw != "-0" { return None }
+        return Some(value)
+    }
+
+    # The next token.
+    mut func next() -> JsonToken {
+        if self.failed { return JsonToken.Error }
+        self.skip_space()
+        self.token_start = self.position
+        self.token_end = self.position
+        let depth = self.in_object.len()
+        if depth == 0 && self.finished {
+            if self.position < self.source.len() { return self.fail("unexpected text after the document") }
+            return JsonToken.End
+        }
+        if self.position >= self.source.len() { return self.fail("unexpected end of input") }
+        if depth > 0 {
+            let object = self.in_object.get(depth - 1)
+            let byte = self.peek()
+            if (object && byte == 125) || (!object && byte == 93) {
+                if !self.need_comma && !self.just_opened {
+                    return self.fail("expected a value before the closing bracket")
+                }
+                self.in_object.pop()
+                self.position = self.position + 1
+                self.token_end = self.position
+                self.after_value()
+                if object { return JsonToken.ObjectEnd }
+                return JsonToken.ArrayEnd
+            }
+            if self.need_comma {
+                if byte != 44 { return self.fail("expected ',' between items") }
+                self.position = self.position + 1
+                self.need_comma = false
+                self.skip_space()
+                self.token_start = self.position
+                if self.position >= self.source.len() { return self.fail("unexpected end of input") }
+                let after = self.peek()
+                if after == 125 || after == 93 { return self.fail("trailing comma") }
+            }
+            if object && !self.have_key {
+                self.just_opened = false
+                if self.peek() != 34 { return self.fail("expected a key string") }
+                if !self.scan_string() { return JsonToken.Error }
+                let key_end = self.position
+                self.skip_space()
+                if self.position >= self.source.len() || self.peek() != 58 { return self.fail("expected ':' after a key") }
+                self.position = self.position + 1
+                self.token_end = key_end
+                self.have_key = true
+                return JsonToken.Key
+            }
+        }
+        return self.value()
+    }
+
+    # Skip the value that the last token started (a whole object or array).
+    mut func skip() {
+        let target = self.in_object.len()
+        while self.in_object.len() >= target && target > 0 && !self.failed {
+            let token = self.next()
+            if token == JsonToken.ObjectEnd || token == JsonToken.ArrayEnd {
+                if self.in_object.len() < target { return }
+            }
+        }
+    }
+
+    priv mut func value() -> JsonToken {
+        let byte = self.peek()
+        self.token_start = self.position
+        self.just_opened = byte == 123 || byte == 91
+        if byte == 123 || byte == 91 {
+            self.position = self.position + 1
+            self.token_end = self.position
+            self.in_object.add(byte == 123)
+            self.need_comma = false
+            self.have_key = false
+            if byte == 123 { return JsonToken.ObjectStart }
+            return JsonToken.ArrayStart
+        }
+        if byte == 34 {
+            if !self.scan_string() { return JsonToken.Error }
+            self.token_end = self.position
+            self.after_value()
+            return JsonToken.String
+        }
+        if byte == 45 || is_digit(byte) {
+            if !self.scan_number() { return JsonToken.Error }
+            self.token_end = self.position
+            self.after_value()
+            return JsonToken.Number
+        }
+        if self.word("true") { return JsonToken.True }
+        if self.word("false") { return JsonToken.False }
+        if self.word("null") { return JsonToken.Null }
+        return self.fail("expected a value")
+    }
+
+    priv mut func word(expected: str) -> bool {
+        let end = self.position + expected.len()
+        if end > self.source.len() || self.source.slice(self.position, end) != expected { return false }
+        self.position = end
+        self.token_end = end
+        self.after_value()
+        return true
+    }
+
+    priv mut func after_value() {
+        self.just_opened = false
+        if self.in_object.len() == 0 {
+            self.finished = true
+        } else {
+            self.need_comma = true
+            self.have_key = false
+        }
+    }
+
+    # A string token, with escapes checked; the position ends after the quote.
+    priv mut func scan_string() -> bool {
+        self.position = self.position + 1
+        while self.position < self.source.len() {
+            let byte = self.peek()
+            if byte == 34 {
+                self.position = self.position + 1
+                return true
+            }
+            if byte < 32 {
+                self.fail("control character in a string")
+                return false
+            }
+            if byte == 92 {
+                if self.position + 1 >= self.source.len() { break }
+                let escape = self.source.byte_at(self.position + 1)
+                if escape == 117 {
+                    if self.position + 6 > self.source.len() { break }
+                    for i in 2..6 {
+                        if !is_hex_digit(self.source.byte_at(self.position + i)) {
+                            self.fail("bad \\u escape")
+                            return false
+                        }
+                    }
+                    self.position = self.position + 6
+                    continue
+                }
+                if !is_simple_escape(escape) {
+                    self.fail("bad escape in a string")
+                    return false
+                }
+                self.position = self.position + 2
+                continue
+            }
+            self.position = self.position + 1
+        }
+        self.fail("unterminated string")
+        return false
+    }
+
+    # -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+    priv mut func scan_number() -> bool {
+        if self.peek() == 45 { self.position = self.position + 1 }
+        if self.position >= self.source.len() || !is_digit(self.peek()) {
+            self.fail("bad number")
+            return false
+        }
+        if self.peek() == 48 {
+            self.position = self.position + 1
+        } else {
+            self.digits()
+        }
+        if self.position < self.source.len() && self.peek() == 46 {
+            self.position = self.position + 1
+            if self.position >= self.source.len() || !is_digit(self.peek()) {
+                self.fail("bad number: digits must follow '.'")
+                return false
+            }
+            self.digits()
+        }
+        if self.position < self.source.len() && (self.peek() == 101 || self.peek() == 69) {
+            self.position = self.position + 1
+            if self.position < self.source.len() && (self.peek() == 43 || self.peek() == 45) {
+                self.position = self.position + 1
+            }
+            if self.position >= self.source.len() || !is_digit(self.peek()) {
+                self.fail("bad number: digits must follow the exponent")
+                return false
+            }
+            self.digits()
+        }
+        return true
+    }
+
+    priv mut func digits() {
+        while self.position < self.source.len() && is_digit(self.peek()) {
+            self.position = self.position + 1
+        }
+    }
+
+    priv mut func skip_space() {
+        while self.position < self.source.len() {
+            let byte = self.peek()
+            if byte != 32 && byte != 9 && byte != 10 && byte != 13 { return }
+            self.position = self.position + 1
+        }
+    }
+
+    priv func peek() -> i64 {
+        return self.source.byte_at(self.position)
+    }
+
+    priv mut func fail(message: str) -> JsonToken {
+        self.failed = true
+        self.message = message
+        self.token_start = self.position
+        return JsonToken.Error
+    }
+}
+
+# Decodes the escapes of a JSON string body (between the quotes), including
+# \uXXXX and surrogate pairs, into UTF-8. Invalid escapes are kept as written.
+func unescape(body: str) -> String {
+    let mut out = String.with_capacity(body.len())
+    let mut i = 0
+    while i < body.len() {
+        let byte = body.byte_at(i)
+        if byte != 92 || i + 1 >= body.len() {
+            out.push_byte(byte)
+            i = i + 1
+            continue
+        }
+        let escape = body.byte_at(i + 1)
+        if escape == 117 && i + 6 <= body.len() {
+            let mut code = hex4(body, i + 2)
+            i = i + 6
+            # A high surrogate followed by \uDC00-\uDFFF is one code point.
+            if code >= 55296 && code <= 56319 && i + 6 <= body.len() && body.byte_at(i) == 92 && body.byte_at(i + 1) == 117 {
+                let low = hex4(body, i + 2)
+                if low >= 56320 && low <= 57343 {
+                    code = 65536 + (code - 55296) * 1024 + (low - 56320)
+                    i = i + 6
+                }
+            }
+            if code >= 55296 && code <= 57343 { code = 65533 }
+            out.push_char(code)
+            continue
+        }
+        if escape == 110 { out.push_byte(10) }
+        else if escape == 116 { out.push_byte(9) }
+        else if escape == 114 { out.push_byte(13) }
+        else if escape == 98 { out.push_byte(8) }
+        else if escape == 102 { out.push_byte(12) }
+        else { out.push_byte(escape) }
+        i = i + 2
+    }
+    return out
+}
+
+func hex4(text: str, start: i64) -> i64 {
+    let mut value = 0
+    for i in start..start + 4 {
+        value = value * 16 + digit_value(text.byte_at(i))
+    }
+    return value
+}
+
+# Whether `text` is one well-formed JSON document.
+func is_valid(text: str) -> bool {
+    let mut reader = JsonReader.new(text)
+    while true {
+        let token = reader.next()
+        if token == JsonToken.End { return true }
+        if token == JsonToken.Error { return false }
+    }
+    return false
+}
+
+# The escapes \" \\ \/ \b \f \n \r \t.
+func is_simple_escape(byte: i64) -> bool {
+    return byte == 34 || byte == 92 || byte == 47 || byte == 98 || byte == 102 || byte == 110 || byte == 114 || byte == 116
+}

@@ -1,7 +1,15 @@
 package std.collections
 
-# Open-addressing hash map. Keys must support `==` and `.hash()`:
-# numbers, bool, str, enums. Memory is released by drop() automatically.
+# Open-addressing hash map (linear probing, backward-shift deletion).
+# Keys must support `==` and `.hash()`: numbers, bool, str, enums. Keys and
+# values are copied in and out, so they must be copyable. Memory is released
+# by drop() automatically.
+#
+#     let mut ages = HashMap<str, i64>.new()
+#     ages.set("ada", 36)
+#     print(ages.get("ada") ?? 0)
+#     ages.add("ada", 1)                  # numbers: add to the value (0 if absent)
+#     ages.remove("ada")
 struct HashMap<K, V> {
     priv keys: Ptr<K>
     priv values: Ptr<V>
@@ -10,9 +18,18 @@ struct HashMap<K, V> {
     priv count: i64
 
     static func new() -> HashMap<K, V> {
+        return HashMap<K, V>.with_capacity(16)
+    }
+
+    # Room for `expected` entries before the table grows.
+    static func with_capacity(expected: i64) -> HashMap<K, V> {
+        let mut capacity = 16
+        while capacity * 3 < expected * 4 {
+            capacity = capacity * 2
+        }
         unsafe {
-            return HashMap<K, V>(keys: alloc<K>(16), values: alloc<V>(16), used: alloc<bool>(16),
-                                 capacity: 16, count: 0)
+            return HashMap<K, V>(keys: alloc<K>(capacity), values: alloc<V>(capacity), used: alloc<bool>(capacity),
+                                 capacity: capacity, count: 0)
         }
     }
 
@@ -36,6 +53,7 @@ struct HashMap<K, V> {
         return index
     }
 
+    # Insert or replace.
     mut func set(key: K, value: V) {
         if (self.count + 1) * 4 > self.capacity * 3 { self.grow() }
         let index = self.slot(key)
@@ -49,9 +67,19 @@ struct HashMap<K, V> {
         }
     }
 
-    func contains(key: K) -> bool {
+    # Insert only if the key is absent; true if it was inserted.
+    mut func insert_new(key: K, value: V) -> bool {
+        if self.contains(key) { return false }
+        self.set(key, value)
+        return true
+    }
+
+    func get(key: K) -> Option<V> {
         let index = self.slot(key)
-        unsafe { return self.used[index] }
+        unsafe {
+            if self.used[index] { return Some(self.values[index]) }
+        }
+        return None
     }
 
     func get_or(key: K, fallback: V) -> V {
@@ -62,7 +90,94 @@ struct HashMap<K, V> {
         return fallback
     }
 
+    func contains(key: K) -> bool {
+        let index = self.slot(key)
+        unsafe { return self.used[index] }
+    }
+
+    # For counting and totals: adds `amount` to the value (absent counts as 0).
+    mut func add(key: K, amount: V) {
+        if (self.count + 1) * 4 > self.capacity * 3 { self.grow() }
+        let index = self.slot(key)
+        unsafe {
+            if self.used[index] {
+                self.values[index] = self.values[index] + amount
+            } else {
+                self.used[index] = true
+                self.keys[index] = key
+                self.values[index] = amount
+                self.count = self.count + 1
+            }
+        }
+    }
+
+    # Remove a key; true if it was there.
+    mut func remove(key: K) -> bool {
+        let mask = self.capacity - 1
+        let mut hole = self.slot(key)
+        unsafe {
+            if !self.used[hole] { return false }
+            self.used[hole] = false
+            self.count = self.count - 1
+            # Shift later entries of the same run back, so lookups never stop early.
+            let mut next = (hole + 1) & mask
+            while self.used[next] {
+                let home = (self.keys[next].hash() & mask.to_u64()).to_i64()
+                # Entries whose home is cyclically after the hole (up to next) stay.
+                let stays = in_cyclic_range(home, hole, next)
+                if !stays {
+                    self.keys[hole] = self.keys[next]
+                    self.values[hole] = self.values[next]
+                    self.used[hole] = true
+                    self.used[next] = false
+                    hole = next
+                }
+                next = (next + 1) & mask
+            }
+        }
+        return true
+    }
+
+    # Remove a key and return its value.
+    mut func take(key: K) -> Option<V> {
+        let value = self.get(key)
+        if value.is_some() { self.remove(key) }
+        return value
+    }
+
+    mut func clear() {
+        unsafe {
+            for index in 0..self.capacity {
+                self.used[index] = false
+            }
+        }
+        self.count = 0
+    }
+
     func len() -> i64 { return self.count }
+    func is_empty() -> bool { return self.count == 0 }
+
+    # All keys, in table order (not insertion order).
+    func keys() -> List<K> {
+        let mut out = List<K>()
+        unsafe {
+            for index in 0..self.capacity {
+                if self.used[index] { out.add(self.keys[index]) }
+            }
+        }
+        return out
+    }
+
+    # All values, in the same order as keys().
+    func values() -> List<V> {
+        let mut out = List<V>()
+        unsafe {
+            for index in 0..self.capacity {
+                if self.used[index] { out.add(self.values[index]) }
+            }
+        }
+        return out
+    }
 
     priv mut func grow() {
         let old_keys = self.keys
@@ -83,4 +198,12 @@ struct HashMap<K, V> {
             free(old_used)
         }
     }
+}
+
+# Whether `home` lies in the cyclic range (hole, next].
+func in_cyclic_range(home: i64, hole: i64, next: i64) -> bool {
+    if hole <= next {
+        return home > hole && home <= next
+    }
+    return home > hole || home <= next
 }

@@ -1,0 +1,235 @@
+package std.text
+
+# Splitting and joining without copying: these return `str` views into the
+# text they were given (borrow checked: the views cannot outlive the text).
+#
+#     let parts = split("a,b,,c", ",")          # ["a", "b", "", "c"]
+#     for word in words("  to be  or ") { ... } # ["to", "be", "or"]
+#     let text = join(&parts, " + ")             # "a + b +  + c"
+
+# The pieces between separators; empty pieces are kept.
+func split(text: str, separator: str) -> List<str> {
+    if separator.len() == 0 { panic("separator cannot be empty") }
+    let mut parts = List<str>()
+    let mut start = 0
+    let mut at = find_from(text, separator, 0)
+    while at >= 0 {
+        parts.add(text.slice(start, at))
+        start = at + separator.len()
+        at = find_from(text, separator, start)
+    }
+    parts.add(text.slice(start, text.len()))
+    return parts
+}
+
+# At most `limit` pieces: the last one holds the rest of the text.
+func split_n(text: str, separator: str, limit: i64) -> List<str> {
+    if separator.len() == 0 { panic("separator cannot be empty") }
+    if limit < 1 { panic("split_n needs a limit of at least 1") }
+    let mut parts = List<str>()
+    let mut start = 0
+    while parts.len() < limit - 1 {
+        let at = find_from(text, separator, start)
+        if at < 0 { break }
+        parts.add(text.slice(start, at))
+        start = at + separator.len()
+    }
+    parts.add(text.slice(start, text.len()))
+    return parts
+}
+
+# Pieces separated by runs of ASCII whitespace; none are empty.
+func words(text: str) -> List<str> {
+    let mut parts = List<str>()
+    let length = text.len()
+    let mut position = 0
+    while position < length {
+        while position < length && is_space(text.byte_at(position)) { position = position + 1 }
+        if position >= length { break }
+        let start = position
+        while position < length && !is_space(text.byte_at(position)) { position = position + 1 }
+        parts.add(text.slice(start, position))
+    }
+    return parts
+}
+
+# Lines without their "\n" or "\r\n". A trailing newline does not add an
+# empty last line; "" has no lines.
+func lines(text: str) -> List<str> {
+    let mut parts = List<str>()
+    let length = text.len()
+    let mut start = 0
+    while start < length {
+        let mut end = find_byte(text, 10, start)
+        let next = if_negative(end, length) + 1
+        if end < 0 { end = length }
+        let mut stop = end
+        if stop > start && text.byte_at(stop - 1) == 13 { stop = stop - 1 }
+        parts.add(text.slice(start, stop))
+        start = next
+    }
+    return parts
+}
+
+# The text before the first `separator`, or all of it.
+func before(text: str, separator: str) -> str {
+    let at = find(text, separator)
+    if at < 0 { return text }
+    return text.slice(0, at)
+}
+
+# The text after the first `separator`, or "" when there is none.
+func after(text: str, separator: str) -> str {
+    let at = find(text, separator)
+    if at < 0 { return text.slice(text.len(), text.len()) }
+    return text.slice(at + separator.len(), text.len())
+}
+
+# The text before the last `separator`, or all of it.
+func before_last(text: str, separator: str) -> str {
+    let at = rfind(text, separator)
+    if at < 0 { return text }
+    return text.slice(0, at)
+}
+
+# The text after the last `separator`, or all of it.
+func after_last(text: str, separator: str) -> str {
+    let at = rfind(text, separator)
+    if at < 0 { return text }
+    return text.slice(at + separator.len(), text.len())
+}
+
+# The text without leading and trailing ASCII whitespace (no copy).
+func trim_view(text: str) -> str {
+    return trim_end_view(trim_start_view(text))
+}
+
+func trim_start_view(text: str) -> str {
+    let mut start = 0
+    while start < text.len() && is_space(text.byte_at(start)) { start = start + 1 }
+    return text.slice(start, text.len())
+}
+
+func trim_end_view(text: str) -> str {
+    let mut end = text.len()
+    while end > 0 && is_space(text.byte_at(end - 1)) { end = end - 1 }
+    return text.slice(0, end)
+}
+
+# The text without `prefix`, if it starts with it (no copy).
+func without_prefix(text: str, prefix: str) -> str {
+    if text.starts_with(prefix) { return text.slice(prefix.len(), text.len()) }
+    return text
+}
+
+func without_suffix(text: str, suffix: str) -> str {
+    if text.ends_with(suffix) { return text.slice(0, text.len() - suffix.len()) }
+    return text
+}
+
+# True for "" and text made only of whitespace.
+func is_blank(text: str) -> bool {
+    for byte in text {
+        if !is_space(byte) { return false }
+    }
+    return true
+}
+
+func equals_ignore_case(first: str, second: str) -> bool {
+    if first.len() != second.len() { return false }
+    for i in 0..first.len() {
+        if to_lower(first.byte_at(i)) != to_lower(second.byte_at(i)) { return false }
+    }
+    return true
+}
+
+func starts_with_ignore_case(text: str, prefix: str) -> bool {
+    if prefix.len() > text.len() { return false }
+    return equals_ignore_case(text.slice(0, prefix.len()), prefix)
+}
+
+# The pieces with `separator` between them.
+func join(parts: &List<str>, separator: str) -> String {
+    let mut total = 0
+    for part in parts {
+        total = total + part.len() + separator.len()
+    }
+    let mut out = String.with_capacity(total)
+    for i in 0..parts.len() {
+        if i > 0 { out.push(separator) }
+        out.push(parts.get(i))
+    }
+    return out
+}
+
+# Numbers joined with `separator`: "1, 2, 3".
+func join_i64(values: &List<i64>, separator: str) -> String {
+    let mut out = String.new()
+    for i in 0..values.len() {
+        if i > 0 { out.push(separator) }
+        out.push_i64(values.get(i))
+    }
+    return out
+}
+
+# Words re-flowed into lines of at most `width` bytes (a longer word gets a
+# line of its own).
+func wrap(text: str, width: i64) -> List<String> {
+    let mut out = List<String>()
+    let mut line = String.new()
+    for word in words(text) {
+        if line.len() > 0 && line.len() + 1 + word.len() > width {
+            out.add(move line)
+            line = String.new()
+        }
+        if line.len() > 0 { line.push(" ") }
+        line.push(word)
+    }
+    if line.len() > 0 { out.add(move line) }
+    return out
+}
+
+# 1234567 -> "1,234,567".
+func format_thousands(value: i64) -> String {
+    let digits = String.from_i64(value)
+    let text = digits.as_str()
+    let mut out = String.new()
+    let mut start = 0
+    if value < 0 {
+        out.push("-")
+        start = 1
+    }
+    let count = text.len() - start
+    for i in start..text.len() {
+        let left = text.len() - i
+        if i > start && left % 3 == 0 { out.push(",") }
+        out.push_byte(text.byte_at(i))
+    }
+    return out
+}
+
+# A byte count for people: 512 B, 1.5 KiB, 20.0 MiB, 3.2 GiB.
+func format_bytes(bytes: i64) -> String {
+    let mut out = String.new()
+    if bytes < 1024 {
+        out.push_i64(bytes)
+        out.push(" B")
+        return out
+    }
+    let units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    let mut value = bytes.to_f64() / 1024.0
+    let mut unit = 0
+    while value >= 1024.0 && unit < 5 {
+        value = value / 1024.0
+        unit = unit + 1
+    }
+    out.push_f64(value, 1)
+    out.push(" ")
+    out.push(units[unit])
+    return out
+}
+
+func if_negative(value: i64, fallback: i64) -> i64 {
+    if value < 0 { return fallback }
+    return value
+}

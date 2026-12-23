@@ -1,0 +1,166 @@
+package std.collections
+
+# A set of copyable values with `==` and `.hash()` (numbers, bool, str, enums).
+#
+#     let mut seen = HashSet<str>.new()
+#     if !seen.add(word) { print("repeat") }     # add is false if present
+struct HashSet<T> {
+    priv items: Ptr<T>
+    priv used: Ptr<bool>
+    priv capacity: i64
+    priv count: i64
+
+    static func new() -> HashSet<T> {
+        unsafe { return HashSet<T>(items: alloc<T>(16), used: alloc<bool>(16), capacity: 16, count: 0) }
+    }
+
+    # The distinct values of a list.
+    static func from_list(values: &List<T>) -> HashSet<T> {
+        let mut set = HashSet<T>.new()
+        for i in 0..values.len() {
+            set.add(values.get(i))
+        }
+        return set
+    }
+
+    mut func drop() {
+        unsafe {
+            free(self.items)
+            free(self.used)
+        }
+    }
+
+    priv func slot(value: T) -> i64 {
+        let mask = self.capacity - 1
+        let mut index = (value.hash() & mask.to_u64()).to_i64()
+        unsafe {
+            while self.used[index] && self.items[index] != value {
+                index = (index + 1) & mask
+            }
+        }
+        return index
+    }
+
+    # Add a value; false if it was already there.
+    mut func add(value: T) -> bool {
+        if (self.count + 1) * 4 > self.capacity * 3 { self.grow() }
+        let index = self.slot(value)
+        unsafe {
+            if self.used[index] { return false }
+            self.used[index] = true
+            self.items[index] = value
+        }
+        self.count = self.count + 1
+        return true
+    }
+
+    func contains(value: T) -> bool {
+        let index = self.slot(value)
+        unsafe { return self.used[index] }
+    }
+
+    # Remove a value; false if it was not there.
+    mut func remove(value: T) -> bool {
+        let mask = self.capacity - 1
+        let mut hole = self.slot(value)
+        unsafe {
+            if !self.used[hole] { return false }
+            self.used[hole] = false
+            self.count = self.count - 1
+            let mut next = (hole + 1) & mask
+            while self.used[next] {
+                let home = (self.items[next].hash() & mask.to_u64()).to_i64()
+                if !in_cyclic_range(home, hole, next) {
+                    self.items[hole] = self.items[next]
+                    self.used[hole] = true
+                    self.used[next] = false
+                    hole = next
+                }
+                next = (next + 1) & mask
+            }
+        }
+        return true
+    }
+
+    mut func clear() {
+        unsafe {
+            for index in 0..self.capacity {
+                self.used[index] = false
+            }
+        }
+        self.count = 0
+    }
+
+    func len() -> i64 { return self.count }
+    func is_empty() -> bool { return self.count == 0 }
+
+    # The values, in table order.
+    func items() -> List<T> {
+        let mut out = List<T>()
+        unsafe {
+            for index in 0..self.capacity {
+                if self.used[index] { out.add(self.items[index]) }
+            }
+        }
+        return out
+    }
+
+    # True if every value of this set is in `other`.
+    func is_subset(other: &HashSet<T>) -> bool {
+        unsafe {
+            for index in 0..self.capacity {
+                if self.used[index] && !other.contains(self.items[index]) { return false }
+            }
+        }
+        return true
+    }
+
+    # Values in both sets.
+    func intersection(other: &HashSet<T>) -> HashSet<T> {
+        let mut out = HashSet<T>.new()
+        unsafe {
+            for index in 0..self.capacity {
+                if self.used[index] && other.contains(self.items[index]) { out.add(self.items[index]) }
+            }
+        }
+        return out
+    }
+
+    # Values in either set.
+    func union(other: &HashSet<T>) -> HashSet<T> {
+        let mut out = HashSet<T>.new()
+        let mine = self.items()
+        for value in mine { out.add(value) }
+        let theirs = other.items()
+        for value in theirs { out.add(value) }
+        return out
+    }
+
+    # Values in this set but not in `other`.
+    func difference(other: &HashSet<T>) -> HashSet<T> {
+        let mut out = HashSet<T>.new()
+        unsafe {
+            for index in 0..self.capacity {
+                if self.used[index] && !other.contains(self.items[index]) { out.add(self.items[index]) }
+            }
+        }
+        return out
+    }
+
+    priv mut func grow() {
+        let old_items = self.items
+        let old_used = self.used
+        let old_capacity = self.capacity
+        unsafe {
+            self.capacity = old_capacity * 2
+            self.items = alloc<T>(self.capacity)
+            self.used = alloc<bool>(self.capacity)
+            self.count = 0
+            for index in 0..old_capacity {
+                if old_used[index] { self.add(old_items[index]) }
+            }
+            free(old_items)
+            free(old_used)
+        }
+    }
+}

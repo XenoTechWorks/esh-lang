@@ -1,0 +1,39 @@
+[a|b||c]
+[]
+[one|two|three]
+[k|v=w]
+[to|be|or|not]
+[one|two||four]
+[no newline]
+0
+key
+value
+0
+a/b
+c.txt
+padded
+4
+5
+verbose
+file
+true
+false
+true
+true
+a + b +  + c
+3, 1, 4
+the quick
+brown fox
+jumps over
+the lazy dog
+1,234,567
+-1,000
+999
+512 B
+1.5 KiB
+20.0 MiB
+3.2 GiB
+true
+true
+true
+true

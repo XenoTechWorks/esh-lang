@@ -1,0 +1,234 @@
+package std.hash
+
+import std.text.*
+
+# Hashes and checksums of bytes.
+#
+#   fnv1a_64      fast, for hash tables and fingerprints (not secure)
+#   crc32         the checksum of zip, gzip and PNG
+#   adler32       the checksum of zlib
+#   sha256        cryptographic digest (hex text or raw bytes)
+#
+#     print(sha256("abc").as_str())    # ba7816bf...
+
+const FNV_OFFSET: u64 = 0xCBF29CE484222325
+const FNV_PRIME: u64 = 0x100000001B3
+
+func fnv1a_64(text: str) -> u64 {
+    let mut hash = FNV_OFFSET
+    for byte in text {
+        hash = (hash ^ byte.to_u64()).wrapping_mul(FNV_PRIME)
+    }
+    return hash
+}
+
+# Mixes two hashes into one (order matters), for hashing several fields.
+func combine(seed: u64, value: u64) -> u64 {
+    return mix64(seed ^ value.wrapping_add(0x9E3779B97F4A7C15).wrapping_add(seed << 6).wrapping_add(seed >> 2))
+}
+
+# A strong 64-bit finalizer: spreads every input bit over the output.
+func mix64(value: u64) -> u64 {
+    let mut z = value
+    z = (z ^ (z >> 33)).wrapping_mul(0xFF51AFD7ED558CCD)
+    z = (z ^ (z >> 33)).wrapping_mul(0xC4CEB9FE1A85EC53)
+    return z ^ (z >> 33)
+}
+
+# ----- CRC-32 (IEEE 802.3, reflected, as in zip/gzip/PNG) --------------------
+
+struct Crc32 {
+    priv table: [u64; 256]
+    priv state: u64
+
+    static func new() -> Crc32 {
+        let mut table: [u64; 256] = [0; 256]
+        for n in 0..256 {
+            let mut c = n.to_u64()
+            for k in 0..8 {
+                if c & 1 == 1 {
+                    c = 0xEDB88320 ^ (c >> 1)
+                } else {
+                    c = c >> 1
+                }
+            }
+            table[n] = c
+        }
+        return Crc32(table: table, state: 0xFFFFFFFF)
+    }
+
+    # Feed more bytes (the checksum of everything fed so far is value()).
+    mut func update(text: str) {
+        let mut c = self.state
+        for byte in text {
+            c = self.table[((c ^ byte.to_u64()) & 255).to_i64()] ^ (c >> 8)
+        }
+        self.state = c
+    }
+
+    mut func update_bytes(bytes: &List<i64>) {
+        let mut c = self.state
+        for byte in bytes {
+            c = self.table[((c ^ byte.to_u64()) & 255).to_i64()] ^ (c >> 8)
+        }
+        self.state = c
+    }
+
+    func value() -> u64 {
+        return self.state ^ 0xFFFFFFFF
+    }
+}
+
+func crc32(text: str) -> u64 {
+    let mut crc = Crc32.new()
+    crc.update(text)
+    return crc.value()
+}
+
+# ----- Adler-32 --------------------------------------------------------------
+
+func adler32(text: str) -> u64 {
+    let mut a: u64 = 1
+    let mut b: u64 = 0
+    for byte in text {
+        a = (a + byte.to_u64()) % 65521
+        b = (b + a) % 65521
+    }
+    return (b << 16) | a
+}
+
+# ----- SHA-256 (FIPS 180-4) ----------------------------------------------------
+
+# Incremental SHA-256: update() any number of times, then finish().
+struct Sha256 {
+    priv h: [u64; 8]
+    priv block: [u64; 64]
+    priv filled: i64
+    priv total: u64
+
+    static func new() -> Sha256 {
+        let h: [u64; 8] = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+        return Sha256(h: h, block: [0; 64], filled: 0, total: 0)
+    }
+
+    mut func update(text: str) {
+        for byte in text {
+            self.add_byte(byte)
+        }
+    }
+
+    mut func update_bytes(bytes: &List<i64>) {
+        for byte in bytes {
+            self.add_byte(byte)
+        }
+    }
+
+    # The 32-byte digest. The hasher should not be used afterwards.
+    mut func finish() -> List<i64> {
+        let bit_length = self.total.wrapping_mul(8)
+        self.add_byte(128)
+        while self.filled != 56 {
+            self.add_byte(0)
+        }
+        let mut shift: u64 = 56
+        for i in 0..8 {
+            self.add_byte(((bit_length >> shift) & 255).to_i64())
+            if shift >= 8 { shift = shift - 8 }
+        }
+        let mut digest = List<i64>()
+        for i in 0..8 {
+            let word = self.h[i]
+            digest.add(((word >> 24) & 255).to_i64())
+            digest.add(((word >> 16) & 255).to_i64())
+            digest.add(((word >> 8) & 255).to_i64())
+            digest.add((word & 255).to_i64())
+        }
+        return digest
+    }
+
+    # The digest as 64 lowercase hex digits.
+    mut func finish_hex() -> String {
+        let digest = self.finish()
+        let mut out = String.with_capacity(64)
+        for byte in digest {
+            out.push_hex(byte.to_u64(), 2)
+        }
+        return out
+    }
+
+    priv mut func add_byte(byte: i64) {
+        self.block[self.filled] = byte.to_u64()
+        self.filled = self.filled + 1
+        self.total = self.total + 1
+        if self.filled == 64 {
+            self.compress()
+            self.filled = 0
+        }
+    }
+
+    priv mut func compress() {
+        let k: [u64; 64] = [
+            0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+            0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+            0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+            0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+            0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+            0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+            0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+            0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2
+        ]
+        let mut w: [u64; 64] = [0; 64]
+        for i in 0..16 {
+            w[i] = (self.block[i * 4] << 24) | (self.block[i * 4 + 1] << 16) | (self.block[i * 4 + 2] << 8) | self.block[i * 4 + 3]
+        }
+        for i in 16..64 {
+            let s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3)
+            let s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10)
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xFFFFFFFF
+        }
+        let mut a = self.h[0]
+        let mut b = self.h[1]
+        let mut c = self.h[2]
+        let mut d = self.h[3]
+        let mut e = self.h[4]
+        let mut f = self.h[5]
+        let mut g = self.h[6]
+        let mut h = self.h[7]
+        for i in 0..64 {
+            let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+            let choose = (e & f) ^ ((~e & 0xFFFFFFFF) & g)
+            let t1 = (h + s1 + choose + k[i] + w[i]) & 0xFFFFFFFF
+            let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+            let majority = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = (s0 + majority) & 0xFFFFFFFF
+            h = g
+            g = f
+            f = e
+            e = (d + t1) & 0xFFFFFFFF
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) & 0xFFFFFFFF
+        }
+        self.h[0] = (self.h[0] + a) & 0xFFFFFFFF
+        self.h[1] = (self.h[1] + b) & 0xFFFFFFFF
+        self.h[2] = (self.h[2] + c) & 0xFFFFFFFF
+        self.h[3] = (self.h[3] + d) & 0xFFFFFFFF
+        self.h[4] = (self.h[4] + e) & 0xFFFFFFFF
+        self.h[5] = (self.h[5] + f) & 0xFFFFFFFF
+        self.h[6] = (self.h[6] + g) & 0xFFFFFFFF
+        self.h[7] = (self.h[7] + h) & 0xFFFFFFFF
+    }
+}
+
+# SHA-256 of text, as 64 hex digits.
+func sha256(text: str) -> String {
+    let mut hasher = Sha256.new()
+    hasher.update(text)
+    return hasher.finish_hex()
+}
+
+# Rotate a 32-bit value (held in a u64) right.
+func rotr32(value: u64, bits: u64) -> u64 {
+    return ((value >> bits) | (value << (32 - bits))) & 0xFFFFFFFF
+}

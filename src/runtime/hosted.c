@@ -144,3 +144,12 @@ __attribute__((weak)) uint64_t esh_rt_entropy(void) {
     esh_any_state ^= seed;
     return esh_any_random();
 }
+/* The shortest decimal text that reads back as exactly `value` (std.json).
+   `out` holds at least 32 bytes; returns the length. */
+__attribute__((weak)) int64_t esh_rt_f64_shortest(double value, uint8_t *out) {
+    for (int precision = 1; precision <= 17; precision++) {
+        snprintf((char *)out, 32, "%.*g", precision, value);
+        if (strtod((char *)out, NULL) == value) break;
+    }
+    return (int64_t)strlen((char *)out);
+}

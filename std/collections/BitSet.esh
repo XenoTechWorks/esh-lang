@@ -1,0 +1,127 @@
+package std.collections
+
+# A fixed number of bits, packed 64 to a word: flags, visited sets, sieves.
+#
+#     let mut visited = BitSet.new(1000)
+#     visited.set(42)
+#     print(visited.get(42))
+struct BitSet {
+    priv words: List<u64>
+    priv size: i64
+
+    static func new(size: i64) -> BitSet {
+        if size < 0 { panic("BitSet size must not be negative") }
+        let mut words = List<u64>()
+        for i in 0..(size + 63) / 64 {
+            words.add(0)
+        }
+        return BitSet(words: move words, size: size)
+    }
+
+    func size() -> i64 { return self.size }
+
+    func get(index: i64) -> bool {
+        self.check(index)
+        return (self.words.get(index / 64) >> (index % 64).to_u64()) & 1 == 1
+    }
+
+    mut func set(index: i64) {
+        self.check(index)
+        let word = index / 64
+        self.words.set(word, self.words.get(word) | bit_mask(index))
+    }
+
+    mut func unset(index: i64) {
+        self.check(index)
+        let word = index / 64
+        self.words.set(word, self.words.get(word) & ~bit_mask(index))
+    }
+
+    mut func toggle(index: i64) {
+        self.check(index)
+        let word = index / 64
+        self.words.set(word, self.words.get(word) ^ bit_mask(index))
+    }
+
+    mut func put(index: i64, value: bool) {
+        if value { self.set(index) } else { self.unset(index) }
+    }
+
+    # How many bits are set.
+    func count() -> i64 {
+        let mut total = 0
+        for word in self.words {
+            total = total + count_bits(word)
+        }
+        return total
+    }
+
+    func any() -> bool {
+        for word in self.words {
+            if word != 0 { return true }
+        }
+        return false
+    }
+
+    mut func clear_all() {
+        self.words.fill(0)
+    }
+
+    mut func set_all() {
+        for i in 0..self.size {
+            self.set(i)
+        }
+    }
+
+    # The first set bit at or after `start`.
+    func next_set(start: i64) -> Option<i64> {
+        let mut index = start
+        if index < 0 { index = 0 }
+        while index < self.size {
+            let word = self.words.get(index / 64) >> (index % 64).to_u64()
+            if word == 0 {
+                index = (index / 64 + 1) * 64
+            } else {
+                if word & 1 == 1 { return Some(index) }
+                index = index + 1
+            }
+        }
+        return None
+    }
+
+    # Keep only bits also set in `other` (same size).
+    mut func intersect_with(other: &BitSet) {
+        if other.size != self.size { panic("BitSet sizes differ") }
+        for i in 0..self.words.len() {
+            self.words.set(i, self.words.get(i) & other.words.get(i))
+        }
+    }
+
+    # Add the bits set in `other` (same size).
+    mut func union_with(other: &BitSet) {
+        if other.size != self.size { panic("BitSet sizes differ") }
+        for i in 0..self.words.len() {
+            self.words.set(i, self.words.get(i) | other.words.get(i))
+        }
+    }
+
+    priv func check(index: i64) {
+        if index < 0 || index >= self.size { panic("BitSet index out of bounds") }
+    }
+}
+
+func count_bits(word: u64) -> i64 {
+    let mut value = word
+    let mut total = 0
+    while value != 0 {
+        value = value & (value - 1)
+        total = total + 1
+    }
+    return total
+}
+
+# The bit for `index` within its word.
+func bit_mask(index: i64) -> u64 {
+    let one: u64 = 1
+    return one << (index % 64).to_u64()
+}

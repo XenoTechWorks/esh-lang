@@ -1516,8 +1516,13 @@ impl Compiler {
             }
             Expr::Borrow(token, child) => {
                 let place = match self.try_place(child)? {
+                    Some(place) => Some(place),
+                    // `&make()`: an owned result is kept in a hidden local (see receiver).
+                    None => Some(self.receiver(child)?),
+                };
+                let place = match place {
                     Some(place) if matches!(place.lvalue, LValue::Yes) => place,
-                    _ => return fail(token, "borrow requires a named value, field, array element, or owned list element"),
+                    _ => return fail(token, "borrow requires a named value, field, array element, owned list element, or an owned result"),
                 };
                 let (typ, code) = (place.typ, place.code);
                 if typ.starts_with('&') {
@@ -1719,6 +1724,11 @@ impl Compiler {
                 return fail(token, format!("type {} cannot be compared directly", lt));
             }
             return Ok(("bool".into(), format!("({} {} {})", lc, op, rc)));
+        }
+        if lt == "str" && matches!(op, "<" | ">" | "<=" | ">=") {
+            // Byte order (for UTF-8 this is code point order).
+            self.str_order_helper();
+            return Ok(("bool".into(), format!("(esh_str_order({}, {}) {} 0)", lc, rc, op)));
         }
         if !is_numeric(&lt) {
             self.require(token, &lt, "i64")?;

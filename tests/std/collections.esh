@@ -1,0 +1,153 @@
+import std.collections.*
+import std.random.*
+
+# The model: parallel lists of keys and values.
+func model_find(keys: &List<i64>, key: i64) -> Option<i64> {
+    return keys.index_of(key)
+}
+
+func main() {
+    # HashMap against a list model, with many removals (backward shifting).
+    let mut rng = Random.seeded(7)
+    let mut map = HashMap<i64, i64>.new()
+    let mut keys = List<i64>()
+    let mut values = List<i64>()
+    let mut mismatches = 0
+    for step in 0..20000 {
+        let key = rng.below(300)
+        let action = rng.below(4)
+        if action == 0 || action == 1 {
+            map.set(key, step)
+            match model_find(&keys, key) {
+                Some(at) => { values.set(at, step) }
+                None => {
+                    keys.add(key)
+                    values.add(step)
+                }
+            }
+        } else if action == 2 {
+            let removed = map.remove(key)
+            match model_find(&keys, key) {
+                Some(at) => {
+                    keys.remove(at)
+                    values.remove(at)
+                    if !removed { mismatches = mismatches + 1 }
+                }
+                None => {
+                    if removed { mismatches = mismatches + 1 }
+                }
+            }
+        } else {
+            let got = map.get(key)
+            let want = match_value(&keys, &values, key)
+            if got != want { mismatches = mismatches + 1 }
+        }
+        if map.len() != keys.len() { mismatches = mismatches + 1 }
+    }
+    print(mismatches)
+    let mut all = map.keys()
+    all.sort()
+    keys.sort()
+    print(all.len() == keys.len())
+    let mut same = true
+    for i in 0..all.len() {
+        if all.get(i) != keys.get(i) { same = false }
+    }
+    print(same)
+
+    # Counting words.
+    let mut counts = HashMap<str, i64>.new()
+    for word in ["to", "be", "or", "not", "to", "be"] { counts.add(word, 1) }
+    print(counts.get("to") ?? 0)
+    print(counts.get("not") ?? 0)
+    print(counts.get("maybe").is_none())
+    print(counts.take("be") ?? 0)
+    print(counts.len())
+    counts.clear()
+    print(counts.is_empty())
+    let big = HashMap<i64, bool>.with_capacity(1000)
+    print(big.len())
+
+    # HashSet.
+    let mut evens = HashSet<i64>.new()
+    let mut threes = HashSet<i64>.new()
+    for i in 0..30 {
+        if i % 2 == 0 { evens.add(i) }
+        if i % 3 == 0 { threes.add(i) }
+    }
+    print(evens.add(4))
+    print(evens.len())
+    let both = evens.intersection(&threes)
+    let mut common = both.items()
+    common.sort()
+    for v in common { print(v) }
+    print(evens.union(&threes).len())
+    print(evens.difference(&threes).len())
+    print(both.is_subset(&evens))
+    print(evens.is_subset(&both))
+    print(evens.remove(0))
+    print(evens.remove(0))
+    print(evens.contains(0))
+
+    # Heap: out in sorted order.
+    let mut heap = Heap<i64>.new()
+    let mut check = List<i64>()
+    for i in 0..1000 {
+        let v = rng.int(-500, 500)
+        heap.push(v)
+        check.add(v)
+    }
+    print(heap.peek() == check.min())
+    let drained = heap.drain()
+    check.sort()
+    let mut sorted_ok = drained.len() == 1000
+    for i in 0..drained.len() {
+        if drained.get(i) != check.get(i) { sorted_ok = false }
+    }
+    print(sorted_ok)
+    let mut top = Heap<str>.max_first()
+    top.push("kiwi")
+    top.push("apple")
+    top.push("pear")
+    print(top.pop() ?? "")
+    print(top.pop() ?? "")
+
+    # Deque.
+    let mut dq = Deque<i64>.new()
+    for i in 0..20 {
+        if i % 2 == 0 { dq.push_back(i) } else { dq.push_front(i) }
+    }
+    print(dq.len())
+    print(dq.front() ?? -1)
+    print(dq.back() ?? -1)
+    print(dq.pop_front() ?? -1)
+    print(dq.pop_back() ?? -1)
+    print(dq.get(0))
+    let listed = dq.to_list()
+    print(listed.len())
+
+    # BitSet: a prime sieve.
+    let mut composite = BitSet.new(100)
+    composite.set(0)
+    composite.set(1)
+    for i in 2..10 {
+        if !composite.get(i) {
+            let mut j = i * i
+            while j < 100 {
+                composite.set(j)
+                j = j + i
+            }
+        }
+    }
+    print(100 - composite.count())
+    print(composite.next_set(90) ?? -1)
+    composite.toggle(97)
+    print(composite.get(97))
+    composite.clear_all()
+    print(composite.any())
+}
+
+func match_value(keys: &List<i64>, values: &List<i64>, key: i64) -> Option<i64> {
+    let at = keys.index_of(key)?
+    return Some(values.get(at))
+}

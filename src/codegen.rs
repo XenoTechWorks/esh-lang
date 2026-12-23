@@ -358,12 +358,19 @@ impl Compiler {
             _ => unreachable!(),
         };
         if let Expr::Name(token) = target {
+            if token.text == "self" {
+                return fail(token, "self cannot be replaced; assign its fields instead");
+            }
+            let owned_local = self.lookup_local(&token.text).filter(|(typ, _, _)| self.is_owned(typ) && !typ.starts_with('&'));
+            if let Some((typ, mutable, cname)) = owned_local {
+                if !mutable {
+                    return fail(token, Self::immutable_message(Some(token)));
+                }
+                return self.reassign_owned(target, value, &typ, &cname);
+            }
             let (typ, mutable, cname) = self.variable(token)?;
             if !mutable {
                 return fail(token, Self::immutable_message(Some(token)));
-            }
-            if self.is_owned(&typ) {
-                return fail(token, "owned values cannot be reassigned yet; use list methods");
             }
             if typ.starts_with('&') {
                 return fail(token, "borrowed parameters cannot be reassigned");
@@ -412,6 +419,20 @@ impl Compiler {
         // After compiling the value, so its views are known.
         self.note_change(target, std::slice::from_ref(value), target.token());
         Ok(line)
+    }
+
+    /// `name = value` for an owned local, even one that was moved: compute the
+    /// new value, free the old one if it may still be there, and the name is
+    /// live again.
+    fn reassign_owned(&mut self, target: &Expr, value: &Expr, typ: &str, cname: &str) -> CResult<String> {
+        let (_, code) = self.expect(value, typ)?;
+        self.counter += 1;
+        let fresh = format!("esh_t{}", self.counter);
+        let ctype = self.c_type(typ);
+        let drop = self.guarded_drop(typ, cname).unwrap_or_default();
+        self.revive(cname);
+        self.note_change(target, std::slice::from_ref(value), target.token());
+        Ok(format!("{{ {ct} {f} = {v}; {d} {c} = {f}; {flag} = true; }}", ct = ctype, f = fresh, v = code, d = drop, c = cname, flag = crate::moves::flag_name(cname)))
     }
 
     fn for_loop(&mut self, node: &Stmt, result: &str) -> CResult<String> {

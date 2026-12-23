@@ -1,3 +1,4 @@
 package std.collections
 
-# Generic containers: Stack<T>, Queue<T>, and HashMap<K, V>.
+# Generic containers: Stack<T>, Queue<T>, Deque<T>, HashMap<K, V>, HashSet<T>,
+# Heap<T> (priority queue), and BitSet.

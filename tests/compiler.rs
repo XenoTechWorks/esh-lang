@@ -135,7 +135,6 @@ const REJECTIONS: &[(&str, &str)] = &[
     ("func main() { let values = List<i64>(); print(values.slice_eq(0, 1)) }", "slice_eq expects 3"),
     ("func main() { let values = List<bool>(); print(values.slice_eq(0, 1, \"x\")) }", "has no method"),
     ("func main() { let first = List<i64>(); let second = first }", "owned values cannot be copied"),
-    ("func main() { let mut values = List<i64>(); values = List<i64>() }", "cannot be reassigned"),
     ("func take(values: List<i64>) {} func main() { let values = List<i64>(); take(values) }", "use move"),
     ("func main() { let values = List<i64>(); let moved = move values; print(values.len()) }", "already moved"),
     ("func main() { let value = 1; let other = move value }", "does not own resources"),
@@ -1199,4 +1198,19 @@ fn list_method_errors() {
         }
     }
     assert!(failures.is_empty(), "{} case(s) failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Reassigning owned locals: allowed after a move, checked against views.
+#[test]
+fn owned_reassignment_errors() {
+    let cases = [
+        ("import std.text.*\nfunc main() {\nlet mut s = String.from(\"a\")\nlet v = s.as_str()\ns = String.from(\"b\")\nprint(v)\n}", "cannot change 's' while it is borrowed"),
+        ("import std.text.*\nfunc main() {\nlet s = String.from(\"a\")\ns = String.from(\"b\")\n}", "is immutable"),
+        ("struct W {\n    items: List<i64>\n    mut func reset() { self = W(items: List<i64>()) }\n}\nfunc main() {}", "self cannot be replaced"),
+        ("import std.text.*\nfunc eat(s: String) {}\nfunc main() {\nlet mut s = String.from(\"a\")\nfor i in 0..2 {\neat(move s)\nif i == 0 { s = String.from(\"b\") }\n}\n}", "is moved inside a loop"),
+    ];
+    for (source, message) in cases {
+        let error = compile_source(source, false, &[]).expect_err(source).to_string();
+        assert!(error.contains(message), "{}\n  expected {:?}, got {:?}", source, message, error);
+    }
 }

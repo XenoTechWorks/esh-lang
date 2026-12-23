@@ -1,0 +1,117 @@
+import std.csv.*
+import std.math.*
+import std.random.*
+import std.text.*
+
+func main() {
+    let doc = "name,age,note\r\n\"Lovelace, Ada\",36,\"said \"\"hi\"\"\"\nBabbage,79,\"two\nlines\"\n,,\n"
+    let rows = parse(doc) ?? List<List<String>>()
+    print(rows.len())
+    for r in 0..rows.len() {
+        let mut line = String.new()
+        for f in 0..rows[r].len() {
+            if f > 0 { line.push("|") }
+            line.push(rows[r][f].as_str())
+        }
+        print(line.as_str())
+    }
+    print(parse("\"open").is_none())
+    print(parse("\"a\"b").is_none())
+    let tabbed = parse_with("a\tb\n", 9) ?? List<List<String>>()
+    print(tabbed[0].len())
+    let one = parse_line("x,\"y,z\"") ?? List<String>()
+    print(one[1].as_str())
+    let mut fields = List<str>()
+    fields.add("plain")
+    fields.add("has,comma")
+    fields.add("has \"quote\"")
+    let row = format_row(&fields, 44)
+    print(row.as_str())
+    let mut w = CsvWriter.new()
+    w.field("id")
+    w.field("score")
+    w.end_row()
+    w.field_i64(1)
+    w.field_f64(9.5, 1)
+    w.end_row()
+    print(w.as_str())
+    let round = parse(w.as_str()) ?? List<List<String>>()
+    print(round[1][1].as_str())
+
+    print(gcd(84, -36))
+    print(lcm(4, 6))
+    print(isqrt(99))
+    print(isqrt(1000000000000))
+    print(ipow(3, 13))
+    print(mod_pow(2, 100, 1000000007))
+    print(is_prime(97))
+    print(is_prime(1000000007))
+    print(is_prime(561))
+    print(factorial(20))
+    print(binomial(52, 5))
+    print(binomial(60, 30))
+    print(div_floor(-7, 2))
+    print(mod_floor(-7, 3))
+    print(div_ceil(7, 2))
+    print(approx_eq(0.1 + 0.2, 0.3, 0.000000001))
+    print(remap(5.0, 0.0, 10.0, 0.0, 100.0))
+    print(smoothstep(0.0, 1.0, 0.5))
+    print(hypot(3.0, 4.0))
+    print(round(degrees(PI)))
+    print(is_nan(0.0 / 0.0))
+    print(is_finite(1.0 / 0.0))
+    let mut data = List<f64>()
+    for v in [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0] { data.add(v) }
+    print(mean(&data))
+    print(variance(&data))
+    print(std_dev(&data))
+    print(median(&data))
+    print(percentile(&data, 0.5))
+    print(percentile(&data, 1.0))
+
+    let mut rng = Random.seeded(2026)
+    let mut in_range = true
+    let mut counts = [0, 0, 0, 0, 0, 0]
+    for i in 0..60000 {
+        let roll = rng.int(1, 6)
+        if roll < 1 || roll > 6 { in_range = false }
+        counts[roll - 1] = counts[roll - 1] + 1
+    }
+    print(in_range)
+    let mut fair = true
+    for c in counts {
+        if c < 9500 || c > 10500 { fair = false }
+    }
+    print(fair)
+    let mut floats_ok = true
+    let mut total = 0.0
+    for i in 0..10000 {
+        let x = rng.next_f64()
+        if x < 0.0 || x >= 1.0 { floats_ok = false }
+        total = total + rng.gaussian()
+    }
+    print(floats_ok)
+    print((total / 10000.0).abs() < 0.05)
+    let mut perm = rng.permutation(50)
+    perm.sort()
+    let mut is_perm = true
+    for i in 0..50 {
+        if perm.get(i) != i { is_perm = false }
+    }
+    print(is_perm)
+    let picked = rng.sample(10, 4)
+    print(picked.len())
+    let mut weights = List<f64>()
+    weights.add(0.0)
+    weights.add(1.0)
+    weights.add(0.0)
+    print(rng.weighted(&weights))
+    let mut a = Random.seeded(5)
+    let mut b = Random.seeded(5)
+    print(a.next_u64() == b.next_u64())
+    let mut child = a.split()
+    print(child.next_u64() != a.next_u64())
+    let mut fresh1 = Random.new()
+    let mut fresh2 = Random.new()
+    print(fresh1.next_u64() != fresh2.next_u64())
+}
