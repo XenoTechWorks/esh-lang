@@ -1,0 +1,82 @@
+import std.text.String
+struct Named { name: String; score: i64 }
+func make(name: str, score: i64) -> Named {
+    return Named(name: String.from(name), score: score)
+}
+func total(rows: &List<List<i64>>) -> i64 {
+    let mut sum = 0
+    for i in 0..rows.len() {
+        for j in 0..rows[i].len() { sum = sum + rows[i].get(j) }
+    }
+    return sum
+}
+func row_len(row: &List<i64>) -> i64 { return row.len() }
+func longest(names: &List<String>) -> Option<i64> {
+    if names.len() == 0 { return None }
+    let mut best = 0
+    for i in 1..names.len() {
+        if names[i].len() > names[best].len() { best = i }
+    }
+    return Some(best)
+}
+func main() {
+    let mut names = List<String>()
+    names.add(String.from("ada"))
+    names.add(String.from("grace"))
+    let mut s = String.from("linus")
+    s.push("!")
+    names.add(move s)
+    names[0].push(" lovelace")
+    print(names[0].as_str())
+    print(names.len())
+    print(longest(&names).unwrap())
+    names[1] = String.from("hopper")
+    print(names[1].as_str())
+    let last = names.pop()
+    print(last.as_str())
+    names.insert(0, String.from("first"))
+    names.swap(0, 1)
+    print(names[0].as_str())
+    let taken = names.remove(1)
+    print(taken.as_str())
+    names.pop()
+    print(names.len())
+    names.add(String.from("x"))
+    names.add(String.from("y"))
+    names.clear()
+    names.add(String.from("z"))
+
+    let mut grid = List<List<i64>>()
+    for i in 0..3 {
+        let mut row = List<i64>()
+        for j in 0..i + 1 { row.add(j) }
+        grid.add(move row)
+    }
+    grid[2].add(10)
+    print(total(&grid))
+    print(row_len(&grid[2]))
+
+    let mut people = List<Named>()
+    people.add(make("a", 1))
+    people.add(make("bb", 2))
+    people[1].name.push("b")
+    print(people[1].name.as_str())
+    print(people[0].score + people[1].score)
+
+    let mut maybe = List<Option<String>>()
+    maybe.add(Some(String.from("here")))
+    maybe.add(None)
+    print(maybe[0].is_some())
+    print(maybe[1].is_none())
+
+    let mut nested = List<List<String>>()
+    let mut inner = List<String>()
+    inner.add(String.from("deep"))
+    nested.add(move inner)
+    print(nested[0][0].as_str())
+    let mut ints = List<i64>()
+    ints.add(1)
+    ints.add(3)
+    ints.insert(1, 2)
+    print(ints.remove(0) + ints.get(0) * 10 + ints.get(1) * 100)
+}

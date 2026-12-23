@@ -17,6 +17,13 @@
 - `install.sh` adds `esh` to PATH for Bash, Zsh, Fish and POSIX shells
 
 **Language**
+- Lists of owned values (`List<String>`, `List<List<i64>>`, lists of owning
+  structs): elements are used in place (`names[0].push("x")`), replaced with
+  `names[i] = value` (the old one is freed), taken out with `pop`/`remove`,
+  and freed with the list; views into an element are borrow checked
+- New list methods for every list: `remove(i)`, `insert(i, value)`, `swap(i, j)`
+- Owned struct fields can be replaced (`self.items = List<i64>()`); the old
+  value is freed
 - `Option<T>` and `Result<T, E>`: `Some`, `None`, `Ok`, `Err`; `match` arms that
   bind the payload; `unwrap`, `expect`, `unwrap_or`, `is_some` and friends; and
   `?` for early return. Owned payloads are freed and moved correctly

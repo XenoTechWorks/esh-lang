@@ -213,7 +213,7 @@ impl Compiler {
                     return Origins::default();
                 }
                 // Built-in getters copy an element out; they do not point into the container.
-                if (is_list(plain) && matches!(token.text.as_str(), "get" | "pop"))
+                if (is_list(plain) && matches!(token.text.as_str(), "get" | "pop" | "remove"))
                     || (is_box(plain) && token.text == "get")
                     || crate::sums::is_sum(plain)
                 {

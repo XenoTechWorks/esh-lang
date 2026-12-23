@@ -672,7 +672,7 @@ impl Compiler {
         }
         if is_list(typ) {
             let element = list_element(typ).to_string();
-            if !self.is_copyable(&element) {
+            if element.starts_with('&') || !(self.is_copyable(&element) || self.is_owned(&element)) {
                 return fail(token, format!("unsupported list element type {}", repr(&element)));
             }
             self.check_type(token, &element, false)?;
@@ -794,61 +794,101 @@ impl Compiler {
         name
     }
 
-    pub fn list_typedef(&mut self, element: &str) -> String {
+    /// The list's C type: a forward typedef and its body, so lists of lists
+    /// can name each other in any order.
+    pub fn list_typedef(&mut self, element: &str) -> (String, String) {
         if element == "i64" {
-            return String::new();
+            return (String::new(), String::new());
         }
         let list_type = self.c_type(&format!("List<{}>", element));
-        format!("typedef struct {{ {} *data; int64_t length; int64_t capacity; }} {};", self.c_type(element), list_type)
+        (
+            format!("typedef struct {} {};", list_type, list_type),
+            format!("struct {} {{ {} *data; int64_t length; int64_t capacity; }};", list_type, self.c_type(element)),
+        )
     }
 
-    pub fn list_runtime(&mut self, element: &str) -> String {
-        if element == "i64" {
-            return String::new();
-        }
+    /// The list's functions as (prototypes, definitions). Lists of owned
+    /// elements drop each element in `drop`, `clear` and `set`.
+    pub fn list_runtime(&mut self, element: &str) -> (String, String) {
         let suffix = self.type_suffix(element);
-        let ctype = self.c_type(element);
-        let list_type = self.c_type(&format!("List<{}>", element));
-        format!(
-            r#"static {lt} esh_list_{s}_new(void) {{
-    return ({lt}){{ .data = NULL, .length = 0, .capacity = 0 }};
-}}
-static void esh_list_{s}_drop({lt} *list) {{
-    esh_heap_free(list->data);
-    list->data = NULL;
-    list->length = 0;
-    list->capacity = 0;
-}}
-static void esh_list_{s}_grow({lt} *list) {{
-    int64_t capacity = list->capacity == 0 ? 4 : esh_mul(list->capacity, 2);
-    if ((uint64_t)capacity > SIZE_MAX / sizeof({ct})) esh_fail("list capacity overflow");
-    {ct} *data = esh_heap_realloc(list->data, (size_t)capacity * sizeof({ct}));
-    if (!data) esh_fail("list allocation failed");
-    list->data = data;
-    list->capacity = capacity;
-}}
-static void esh_list_{s}_add({lt} *list, {ct} value) {{
-    if (list->length == list->capacity) esh_list_{s}_grow(list);
-    list->data[list->length++] = value;
-}}
-static {ct} esh_list_{s}_get(const {lt} *list, int64_t index) {{
-    if (index < 0 || index >= list->length) esh_fail("list index out of bounds");
-    return list->data[index];
-}}
-static void esh_list_{s}_set({lt} *list, int64_t index, {ct} value) {{
-    if (index < 0 || index >= list->length) esh_fail("list index out of bounds");
-    list->data[index] = value;
-}}
-static {ct} esh_list_{s}_pop({lt} *list) {{
-    if (list->length == 0) esh_fail("cannot pop an empty list");
-    return list->data[--list->length];
-}}
-static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
-"#,
-            lt = list_type,
-            s = suffix,
-            ct = ctype
-        )
+        let ct = self.c_type(element);
+        let lt = self.c_type(&format!("List<{}>", element));
+        let s = &suffix;
+        let mut functions: Vec<(String, String)> = Vec::new();
+        let drop_one = |compiler: &mut Self, place: &str| compiler.drop_code(element, place).unwrap_or_default();
+        if element != "i64" {
+            let each_drop = drop_one(self, "list->data[index]");
+            let drop_all = if each_drop.is_empty() {
+                String::new()
+            } else {
+                format!("for (int64_t index = 0; index < list->length; index++) {{ {} }}\n    ", each_drop)
+            };
+            let old_drop = drop_one(self, "list->data[index]");
+            functions.push((format!("static {lt} esh_list_{s}_new(void)"), format!("return ({lt}){{ .data = NULL, .length = 0, .capacity = 0 }};")));
+            functions.push((
+                format!("static void esh_list_{s}_drop({lt} *list)"),
+                format!("{drop_all}esh_heap_free(list->data);\n    list->data = NULL;\n    list->length = 0;\n    list->capacity = 0;"),
+            ));
+            functions.push((
+                format!("static void esh_list_{s}_grow({lt} *list)"),
+                format!(
+                    "int64_t capacity = list->capacity == 0 ? 4 : esh_mul(list->capacity, 2);\n    \
+                     if ((uint64_t)capacity > SIZE_MAX / sizeof({ct})) esh_fail(\"list capacity overflow\");\n    \
+                     {ct} *data = esh_heap_realloc(list->data, (size_t)capacity * sizeof({ct}));\n    \
+                     if (!data) esh_fail(\"list allocation failed\");\n    list->data = data;\n    list->capacity = capacity;"
+                ),
+            ));
+            functions.push((
+                format!("static void esh_list_{s}_add({lt} *list, {ct} value)"),
+                format!("if (list->length == list->capacity) esh_list_{s}_grow(list);\n    list->data[list->length++] = value;"),
+            ));
+            functions.push((
+                format!("static {ct} esh_list_{s}_get(const {lt} *list, int64_t index)"),
+                "if (index < 0 || index >= list->length) esh_fail(\"list index out of bounds\");\n    return list->data[index];".to_string(),
+            ));
+            functions.push((
+                format!("static void esh_list_{s}_set({lt} *list, int64_t index, {ct} value)"),
+                format!("if (index < 0 || index >= list->length) esh_fail(\"list index out of bounds\");\n    {old_drop}\n    list->data[index] = value;"),
+            ));
+            functions.push((
+                format!("static {ct} esh_list_{s}_pop({lt} *list)"),
+                "if (list->length == 0) esh_fail(\"cannot pop an empty list\");\n    return list->data[--list->length];".to_string(),
+            ));
+            functions.push((format!("static void esh_list_{s}_clear({lt} *list)"), format!("{drop_all}list->length = 0;")));
+        }
+        functions.push((
+            format!("static {ct} *esh_list_{s}_at(const {lt} *list, int64_t index)"),
+            "if (index < 0 || index >= list->length) esh_fail(\"list index out of bounds\");\n    return &list->data[index];".to_string(),
+        ));
+        functions.push((
+            format!("static {ct} esh_list_{s}_remove({lt} *list, int64_t index)"),
+            format!(
+                "if (index < 0 || index >= list->length) esh_fail(\"list index out of bounds\");\n    \
+                 {ct} value = list->data[index];\n    \
+                 for (int64_t at = index; at + 1 < list->length; at++) list->data[at] = list->data[at + 1];\n    \
+                 list->length--;\n    return value;"
+            ),
+        ));
+        functions.push((
+            format!("static void esh_list_{s}_insert({lt} *list, int64_t index, {ct} value)"),
+            format!(
+                "if (index < 0 || index > list->length) esh_fail(\"list index out of bounds\");\n    \
+                 if (list->length == list->capacity) esh_list_{s}_grow(list);\n    \
+                 for (int64_t at = list->length; at > index; at--) list->data[at] = list->data[at - 1];\n    \
+                 list->data[index] = value;\n    list->length++;"
+            ),
+        ));
+        functions.push((
+            format!("static void esh_list_{s}_swap({lt} *list, int64_t a, int64_t b)"),
+            format!(
+                "if (a < 0 || a >= list->length || b < 0 || b >= list->length) esh_fail(\"list index out of bounds\");\n    \
+                 {ct} value = list->data[a];\n    list->data[a] = list->data[b];\n    list->data[b] = value;"
+            ),
+        ));
+        let prototypes: Vec<String> = functions.iter().map(|(signature, _)| format!("{};", signature)).collect();
+        let definitions: Vec<String> =
+            functions.iter().map(|(signature, body)| format!("{} {{\n    {}\n}}", signature, body)).collect();
+        (prototypes.join("\n"), definitions.join("\n"))
     }
 
     // ----- generated numeric helpers ---------------------------------------
@@ -1236,6 +1276,12 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
             let element = list_element(if borrowed { &typ[1..] } else { &typ }).to_string();
             let index = self.index_code(index_node)?;
             let pointer = if borrowed { code.clone() } else { format!("&{}", code) };
+            // Copyable elements are read by value; owned ones are used in place,
+            // through a pointer to the element (a true lvalue).
+            if !self.is_copyable(&element) {
+                let at = format!("(*{}({}, {}))", self.list_function(&element, "at"), pointer, index);
+                return Ok(Place { typ: element, code: at, mutable: mutable && !borrowed, root, lvalue: LValue::Yes });
+            }
             let getter = format!("{}({}, {})", self.list_function(&element, "get"), pointer, index);
             return Ok(Place {
                 typ: element.clone(),
@@ -1422,7 +1468,7 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
             Expr::Borrow(token, child) => {
                 let place = match self.try_place(child)? {
                     Some(place) if matches!(place.lvalue, LValue::Yes) => place,
-                    _ => return fail(token, "borrow requires a named value, field, or array element"),
+                    _ => return fail(token, "borrow requires a named value, field, array element, or owned list element"),
                 };
                 let (typ, code) = (place.typ, place.code);
                 if typ.starts_with('&') {
@@ -1483,6 +1529,12 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                     }
                 };
                 if self.is_owned(&place.typ) {
+                    if matches!(node, Expr::Index(..)) {
+                        return fail(
+                            token,
+                            "owned list elements cannot be copied out; use them in place (list[i].method()), or take them out with pop() or remove(i)",
+                        );
+                    }
                     return fail(token, "owned fields cannot be copied out; call methods on them instead");
                 }
                 Ok((place.typ, place.code))
@@ -2208,21 +2260,32 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
             let element = list_element(&list_type).to_string();
             let count = match name {
                 "len" | "pop" | "clear" => 0,
-                "add" | "get" => 1,
-                "set" => 2,
+                "add" | "get" | "remove" => 1,
+                "set" | "insert" | "swap" => 2,
                 "slice_eq" if element == "i64" => 3,
                 _ => return fail(token, format!("type {} has no method {}", typ, repr(name))),
             };
             if arguments.len() != count {
                 return fail(token, format!("{} expects {} arguments, found {}", name, count, arguments.len()));
             }
-            if matches!(name, "add" | "set" | "pop" | "clear") && (borrowed || !mutable) {
+            if name == "get" && !self.is_copyable(&element) {
+                return fail(
+                    token,
+                    format!(
+                        "get would copy an owned {}; use it in place with list[i], or take it out with pop() or remove(i)",
+                        element
+                    ),
+                );
+            }
+            let changes = matches!(name, "add" | "set" | "pop" | "clear" | "remove" | "insert" | "swap");
+            if changes && (borrowed || !mutable) {
                 return fail(token, format!("{} requires a mutable list", name));
             }
             let expected: Vec<String> = match name {
                 "add" => vec![element.clone()],
-                "get" => vec!["i64".into()],
-                "set" => vec!["i64".into(), element.clone()],
+                "get" | "remove" => vec!["i64".into()],
+                "set" | "insert" => vec!["i64".into(), element.clone()],
+                "swap" => vec!["i64".into(), "i64".into()],
                 "slice_eq" => vec!["i64".into(), "i64".into(), "str".into()],
                 _ => vec![],
             };
@@ -2230,10 +2293,10 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
             for (argument, wanted) in arguments.iter().zip(expected.iter()) {
                 compiled.push(self.expect(argument, wanted)?.1);
             }
-            if matches!(name, "add" | "set" | "pop" | "clear") {
+            if changes {
                 let stored: &[Expr] = match name {
                     "add" => &arguments[..],
-                    "set" => &arguments[1..],
+                    "set" | "insert" => &arguments[1..],
                     _ => &[],
                 };
                 self.note_change(receiver, stored, token);
@@ -2246,7 +2309,7 @@ static void esh_list_{s}_clear({lt} *list) {{ list->length = 0; }}
                 return Ok(("bool".into(), format!("esh_list_i64_slice_eq({}, {})", pointer, compiled.join(", "))));
             }
             let result = match name {
-                "get" | "pop" => element.clone(),
+                "get" | "pop" | "remove" => element.clone(),
                 _ => "void".to_string(),
             };
             let function = self.list_function(&element, name);

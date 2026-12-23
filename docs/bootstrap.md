@@ -273,6 +273,29 @@ for i in 0..10 {
 }
 ```
 
+**Lists of owned values.** A list can hold owned values: `List<String>`,
+`List<List<i64>>`, `List<Box<T>>`, structs that own memory, `Option<String>`.
+The list owns its elements and frees each one when it is dropped or cleared,
+or when an element is replaced. Elements are used in place and never copied
+out:
+
+```esh
+let mut names = List<String>()
+names.add(String.from("ada"))         # add takes ownership (move a variable in)
+names[0].push(" lovelace")            # call methods on an element in place
+print(names[0].as_str())
+names[0] = String.from("grace")       # the old element is freed
+let last = names.pop()                # take one out: now you own it
+let first = names.remove(0)           # also insert(i, value) and swap(i, j)
+```
+
+`list.get(i)` works only for copyable elements, and `move list[i]` is an error.
+To take an element out, use `pop()` or `remove(i)`; on their own as a
+statement, they free the element. A view into an element (`names[0].as_str()`)
+borrows the whole list: adding, removing, replacing, or clearing while the view
+is still used is an error. Owned struct fields can be replaced the same way
+(`self.items = List<i64>()`), and the old value is freed.
+
 **Owning structs and `drop()`.** A struct that contains a `List`, `Box`, or
 another owning struct is itself owning: it moves instead of copying and its
 fields are freed when it goes away. A struct can also define a destructor:

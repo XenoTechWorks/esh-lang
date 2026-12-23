@@ -99,7 +99,6 @@ const REJECTIONS: &[(&str, &str)] = &[
     ("struct R { x: i64; func drop() {} } func main() {}", "mut func drop"),
     ("struct R { v: List<i64> } func main() { let r = R(v: List<i64>()); let v = r.v }", "cannot be copied out"),
     ("struct R { v: List<i64> } func make() -> R { return R(v: List<i64>()) } func main() { print(make().v.len()) }", "must be stored"),
-    ("struct R { x: i64; mut func drop() {} } func main() { let r = R(x: 1); let l = List<R>() }", "unsupported list element"),
     ("func main() { panic(1) }", "expected str"),
     // Packages.
     ("import std.math.missing\nfunc main() {}", "has no declaration"),
@@ -126,7 +125,7 @@ const REJECTIONS: &[(&str, &str)] = &[
     ("func main() { let bytes = File.read_bytes(1) }", "expected str"),
     ("func main() { let bytes = File.missing(\"x\") }", "File has no method"),
     ("func main() { let File = 1 }", "reserved name"),
-    ("func main() { let values = List<List<i64>>() }", "unsupported list element"),
+    ("func main() { let values = List<&List<i64>>() }", "unsupported list element"),
     ("func main() { let values = List<void>() }", "unsupported list element"),
     ("func main() { let values = List<Missing>() }", "unsupported list element"),
     ("func main() { let values = List<i64>(); print(values.add(1)) }", "requires a mutable list"),
@@ -1057,4 +1056,60 @@ fn option_unwrap_traps() {
     expect_trap("func main() { let x: Option<i64> = None\nprint(x.unwrap()) }", "called unwrap on None");
     expect_trap("func main() { let r: Result<i64, str> = Err(\"no\")\nprint(r.expect(\"needed a value\")) }", "needed a value");
     expect_trap("func main() { let r: Result<i64, str> = Ok(1)\nprint(r.unwrap_err()) }", "called unwrap_err on an Ok value");
+}
+
+/// Lists of owned values: elements are used in place and never copied or
+/// moved out, and views into an element end when the list changes.
+const OWNED_LIST_ERRORS: &[(&str, &str)] = &[
+    ("let v = names[0].as_str()\nnames.add(String.from(\"x\"))\nprint(v)", "cannot change 'names' while it is borrowed"),
+    ("let v = names[0].as_str()\nnames[0] = String.from(\"q\")\nprint(v)", "cannot change 'names' while it is borrowed"),
+    ("let v = names[1].as_str()\nnames.clear()\nprint(v)", "cannot change 'names' while it is borrowed"),
+    ("let v = names[1].as_str()\nlet r = names.remove(0)\nprint(v)", "cannot change 'names' while it is borrowed"),
+    ("let v = names[1].as_str()\nnames.swap(0, 1)\nprint(v)", "cannot change 'names' while it is borrowed"),
+    ("let v = names[1].as_str()\nnames.pop()\nprint(v)", "cannot change 'names' while it is borrowed"),
+    ("names[0].push(names[0].as_str())", "an argument of this call borrows it"),
+    ("let s = names[0]", "owned list elements cannot be copied out"),
+    ("let s = names.get(0)", "get would copy an owned"),
+    ("let s = move names[0]", "move requires a named owned value"),
+    ("let v = names[0].as_str()\nlet other = move names\nprint(v)", "cannot move 'names' while it is borrowed"),
+    ("let mut h = Holder(name: String.from(\"a\"))\nlet v = h.name.as_str()\nh.name = String.from(\"b\")\nprint(v)", "cannot change 'h.name'"),
+    ("let s = String.from(\"z\")\nnames.add(s)", "use move to transfer ownership"),
+    ("let s = String.from(\"z\")\nnames.add(move s)\nprint(s.as_str())", "already moved"),
+    ("let fixed = fill()\nfixed[0].push(\"x\")", "requires a mutable receiver"),
+    ("let fixed = fill()\nfixed[0] = String.from(\"x\")", "is immutable"),
+];
+
+const OWNED_LIST_HEADER: &str = "import std.text.String
+struct Holder {
+    name: String
+}
+func fill() -> List<String> {
+    let mut names = List<String>()
+    names.add(String.from(\"ab\"))
+    return names
+}
+func main() {
+let mut names = fill()
+";
+
+#[test]
+fn owned_list_errors() {
+    let mut failures = Vec::new();
+    for (body, message) in OWNED_LIST_ERRORS {
+        let source = format!("{}{}\n}}\n", OWNED_LIST_HEADER, body);
+        match compile_source(&source, false, &[]) {
+            Ok(_) => failures.push(format!("accepted:\n{}", body)),
+            Err(error) if !error.to_string().contains(message) => {
+                failures.push(format!("{}\n  expected {:?}, got {:?}", body, message, error.to_string()))
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(failures.is_empty(), "{} case(s) failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn owned_list_traps() {
+    expect_trap("func main() { let mut l = List<List<i64>>()\nl[0].add(1) }", "list index out of bounds");
+    expect_trap("func main() { let mut l = List<i64>()\nl.insert(1, 5) }", "list index out of bounds");
 }

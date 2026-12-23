@@ -310,9 +310,18 @@ impl Compiler {
                         return fail(token, "a borrow must be passed directly to a function");
                     }
                     if self.is_owned(&expr_type) {
-                        return fail(token, "an owned result must be stored, returned, or moved");
+                        // list.pop() and list.remove(i) on their own drop the element.
+                        let removed = matches!(expr, Expr::Method(member, _, _) if matches!(member.text.as_str(), "pop" | "remove"));
+                        if !removed {
+                            return fail(token, "an owned result must be stored, returned, or moved");
+                        }
+                        self.counter += 1;
+                        let temp = format!("esh_t{}", self.counter);
+                        let drop = self.drop_code(&expr_type, &temp).unwrap_or_default();
+                        lines.push(format!("{{ {} {} = {}; {} }}", self.c_type(&expr_type), temp, code, drop));
+                    } else {
+                        lines.push(format!("{};", code));
                     }
-                    lines.push(format!("{};", code));
                 }
             }
             let prelude = std::mem::take(&mut self.prelude);
@@ -362,10 +371,17 @@ impl Compiler {
         if !place.mutable {
             return fail(target.token(), Self::immutable_message(place.root.as_ref()));
         }
-        if self.is_owned(&place.typ) {
-            return fail(target.token(), "owned values cannot be reassigned yet; use their methods");
-        }
         let line = match &place.lvalue {
+            // Replacing an owned field or list element: compute the new value,
+            // then drop the old one in place and store through one pointer.
+            LValue::Yes if self.is_owned(&place.typ) => {
+                let (_, value_code) = self.expect(value, &place.typ)?;
+                self.counter += 1;
+                let (fresh, slot) = (format!("esh_t{}", self.counter), format!("esh_s{}", self.counter));
+                let ctype = self.c_type(&place.typ);
+                let drop = self.drop_code(&place.typ, &format!("(*{})", slot)).unwrap_or_default();
+                format!("{{ {ct} {f} = {v}; {ct} *{s} = &({p}); {d} *{s} = {f}; }}", ct = ctype, f = fresh, v = value_code, s = slot, p = place.code, d = drop)
+            }
             LValue::List { element, pointer, index } => {
                 let (_, value_code) = self.expect(value, element)?;
                 let setter = self.list_function(element, "set");
@@ -929,10 +945,25 @@ impl Compiler {
                 _ => None,
             })
             .collect();
+        // List functions first: lists of owned elements register the drop
+        // functions they call. Their bodies go after all declarations.
+        let elements: Vec<String> = self.list_elements.iter().cloned().collect();
+        let mut list_definitions = Vec::new();
+        let mut late_lists = Vec::new();
+        for element in &elements {
+            let (prototypes, definitions) = self.list_runtime(element);
+            if self.is_copyable(element) {
+                list_definitions.push(definitions);
+            } else {
+                list_definitions.push(prototypes);
+                late_lists.push(definitions);
+            }
+        }
         let drops: Vec<(String, String)> = self.drop_functions.values().filter_map(|entry| entry.clone()).collect();
         declarations.extend(drops.iter().map(|(declaration, _)| declaration.clone()));
 
         let mut thunks: Vec<String> = drops.iter().map(|(_, definition)| definition.clone()).collect();
+        thunks.extend(late_lists);
         for info in &all_structs {
             let (implements, struct_cname, struct_name) = {
                 let i = info.borrow();
@@ -987,10 +1018,8 @@ impl Compiler {
         }
 
         let elements: Vec<String> = self.list_elements.iter().cloned().collect();
-        let list_typedefs: Vec<String> = elements.iter().map(|e| self.list_typedef(e)).collect();
+        let list_typedefs: Vec<(String, String)> = elements.iter().map(|e| self.list_typedef(e)).collect();
         let type_definitions = self.type_definitions(&all_structs, list_typedefs)?;
-        let elements: Vec<String> = self.list_elements.iter().cloned().collect();
-        let list_definitions: Vec<String> = elements.iter().map(|e| self.list_runtime(e)).collect();
         let mut interface_definitions = Vec::new();
         for info in &interfaces {
             let name = info.borrow().name.clone();
@@ -1104,7 +1133,7 @@ impl Compiler {
         Ok((format!("{};", signature), format!("{} {{\n{}\n}}", signature, code)))
     }
 
-    fn type_definitions(&mut self, structs: &[SRef], list_typedefs: Vec<String>) -> CResult<Vec<String>> {
+    fn type_definitions(&mut self, structs: &[SRef], list_typedefs: Vec<(String, String)>) -> CResult<Vec<String>> {
         let mut forward = Vec::new();
         for info in structs {
             let name = info.borrow().name.clone();
@@ -1127,7 +1156,12 @@ impl Compiler {
             self.visit_type(&array, &Token::eof(), &tokens, &mut state, &mut bodies)?;
         }
         let mut all = forward;
-        all.extend(list_typedefs);
+        for (forward_list, _) in &list_typedefs {
+            all.push(forward_list.clone());
+        }
+        for (_, body) in list_typedefs {
+            all.push(body);
+        }
         all.extend(bodies);
         Ok(all)
     }

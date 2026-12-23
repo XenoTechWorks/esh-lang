@@ -1,0 +1,39 @@
+import std.text.String
+struct Loud {
+    id: i64
+    label: String
+    mut func drop() { print(f"drop {self.id}") }
+}
+struct Team {
+    members: List<Loud>
+    tags: List<List<String>>
+    mut func reset() { self.members = List<Loud>() }
+}
+func loud(id: i64) -> Loud { return Loud(id: id, label: String.from("x")) }
+func main() {
+    let mut team = Team(members: List<Loud>(), tags: List<List<String>>())
+    team.members.add(loud(1))
+    team.members.add(loud(2))
+    team.members.add(loud(3))
+    let mut tag = List<String>()
+    tag.add(String.from("a"))
+    team.tags.add(move tag)
+    team.tags[0].add(String.from("b"))
+    print(team.tags[0][1].as_str())
+    team.members[1] = loud(20)
+    print("replaced")
+    team.members.remove(0)
+    print("removed")
+    team.reset()
+    print("reset")
+    team.members.add(loud(4))
+    let maybe: Option<List<Loud>> = Some(List<Loud>())
+    let mut names = List<String>()
+    names.add(String.from("ab"))
+    let v = names[0].as_str()
+    print(v)
+    names.add(String.from("x"))
+    names[1] = String.from("y")
+    print(names[1].as_str())
+    print("end")
+}
