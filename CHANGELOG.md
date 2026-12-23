@@ -89,6 +89,8 @@
   `std.hash`; `JsonDoc` (a JSON tree) in `std.json`; `std.toml`
 - New packages: `std.http` (HTTP/1.1 messages), `std.markdown` (CommonMark to
   HTML), `std.fuzzy` (edit distances, fuzzy finding), `std.stats`
+- `std.glob` (file globs and fnmatch); BLAKE2b, SHA-3 and SHAKE in `std.hash`;
+  base32, base32hex, base58 and Z85 in `std.encoding`
 - Fixed: `parse_f64_or` (and so JSON, CSV and TOML numbers) is now
   correctly rounded; before, values like 3.14 could come back one bit off
 - `std.collections`: `HashMap` gains `get` (an Option), `remove`, `take`,

@@ -1,0 +1,205 @@
+package std.encoding
+
+import std.text.*
+
+# More binary-to-text encodings:
+#
+#   base32      RFC 4648 (A-Z 2-7, padded with =), as in TOTP secrets
+#   base32hex   RFC 4648 extended-hex alphabet (0-9 A-V), sorts like the data
+#   base58      Bitcoin alphabet: no 0 O I l, no padding, leading zero bytes
+#               become "1"
+#   z85         ZeroMQ Z85 (input length a multiple of 4), denser than base64
+#
+# Each has *_encode_bytes(&List<i64>) -> String and *_decode(str) ->
+# Option<List<i64>>; base32 and base58 also take text directly.
+
+const BASE32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+const BASE32_HEX: str = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+const BASE58: str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+const Z85: str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+
+func base32_encode(text: str) -> String {
+    let bytes = bytes_from(text)
+    return encode32(&bytes, BASE32)
+}
+
+func base32_encode_bytes(bytes: &List<i64>) -> String { return encode32(bytes, BASE32) }
+
+func base32hex_encode_bytes(bytes: &List<i64>) -> String { return encode32(bytes, BASE32_HEX) }
+
+# Accepts upper or lower case, with or without padding.
+func base32_decode(text: str) -> Option<List<i64>> { return decode32(text, BASE32) }
+
+func base32hex_decode(text: str) -> Option<List<i64>> { return decode32(text, BASE32_HEX) }
+
+func encode32(bytes: &List<i64>, alphabet: str) -> String {
+    let mut out = String.with_capacity((bytes.len() + 4) / 5 * 8)
+    let mut buffer = 0
+    let mut bits = 0
+    for byte in bytes {
+        buffer = (buffer << 8) | (byte & 255)
+        bits = bits + 8
+        while bits >= 5 {
+            bits = bits - 5
+            out.push_byte(alphabet.byte_at((buffer >> bits) & 31))
+        }
+        buffer = buffer & ((1 << bits) - 1)
+    }
+    if bits > 0 { out.push_byte(alphabet.byte_at((buffer << (5 - bits)) & 31)) }
+    while out.len() % 8 != 0 { out.push("=") }
+    return out
+}
+
+func decode32(text: str, alphabet: str) -> Option<List<i64>> {
+    let mut out = List<i64>()
+    let mut buffer = 0
+    let mut bits = 0
+    let mut end = text.len()
+    while end > 0 && text.byte_at(end - 1) == 61 { end = end - 1 }
+    # Valid unpadded lengths leave 0, 2, 4, 5 or 7 symbols in the last group.
+    let tail = end % 8
+    if tail == 1 || tail == 3 || tail == 6 { return None }
+    if end < text.len() && text.len() % 8 != 0 { return None }
+    for i in 0..end {
+        let mut byte = text.byte_at(i)
+        if byte >= 97 && byte <= 122 { byte = byte - 32 }
+        let value = index_in(alphabet, byte)
+        if value < 0 { return None }
+        buffer = (buffer << 5) | value
+        bits = bits + 5
+        if bits >= 8 {
+            bits = bits - 8
+            out.add((buffer >> bits) & 255)
+            buffer = buffer & ((1 << bits) - 1)
+        }
+    }
+    # Leftover bits must be zero (canonical encoding).
+    if buffer != 0 { return None }
+    return Some(move out)
+}
+
+func base58_encode(text: str) -> String {
+    let bytes = bytes_from(text)
+    return base58_encode_bytes(&bytes)
+}
+
+func base58_encode_bytes(bytes: &List<i64>) -> String {
+    let mut zeros = 0
+    while zeros < bytes.len() && bytes.get(zeros) == 0 { zeros = zeros + 1 }
+    # Repeated division of the big-endian number by 58, digits collected
+    # least significant first.
+    let mut number = List<i64>()
+    for i in zeros..bytes.len() { number.add(bytes.get(i)) }
+    let mut digits = List<i64>()
+    while number.len() > 0 {
+        let mut quotient = List<i64>()
+        let mut remainder = 0
+        for byte in number {
+            let accumulated = remainder * 256 + byte
+            let digit = accumulated / 58
+            remainder = accumulated % 58
+            if quotient.len() > 0 || digit > 0 { quotient.add(digit) }
+        }
+        digits.add(remainder)
+        number = move quotient
+    }
+    let mut out = String.new()
+    for i in 0..zeros { out.push("1") }
+    let mut k = digits.len() - 1
+    while k >= 0 {
+        out.push_byte(BASE58.byte_at(digits.get(k)))
+        k = k - 1
+    }
+    return out
+}
+
+func base58_decode(text: str) -> Option<List<i64>> {
+    let mut ones = 0
+    while ones < text.len() && text.byte_at(ones) == 49 { ones = ones + 1 }
+    # The number in base 256, most significant byte first.
+    let mut number = List<i64>()
+    for i in ones..text.len() {
+        let value = index_in(BASE58, text.byte_at(i))
+        if value < 0 { return None }
+        let mut carry = value
+        let mut k = number.len() - 1
+        while k >= 0 {
+            let accumulated = number.get(k) * 58 + carry
+            number.set(k, accumulated & 255)
+            carry = accumulated >> 8
+            k = k - 1
+        }
+        let mut front = List<i64>()
+        while carry > 0 {
+            front.add(carry & 255)
+            carry = carry >> 8
+        }
+        if front.len() > 0 {
+            let mut joined = List<i64>()
+            let mut f = front.len() - 1
+            while f >= 0 {
+                joined.add(front.get(f))
+                f = f - 1
+            }
+            joined.extend(&number)
+            number = move joined
+        }
+    }
+    let mut out = List<i64>()
+    for i in 0..ones { out.add(0) }
+    out.extend(&number)
+    return Some(move out)
+}
+
+# Z85: every 4 bytes become 5 characters. None when the length is not a
+# multiple of 4.
+func z85_encode_bytes(bytes: &List<i64>) -> Option<String> {
+    if bytes.len() % 4 != 0 { return None }
+    let mut out = String.with_capacity(bytes.len() / 4 * 5)
+    let mut i = 0
+    while i < bytes.len() {
+        let mut value = 0
+        for k in 0..4 { value = value * 256 + (bytes.get(i + k) & 255) }
+        let mut divisor = 52200625
+        for k in 0..5 {
+            out.push_byte(Z85.byte_at((value / divisor) % 85))
+            divisor = divisor / 85
+        }
+        i = i + 4
+    }
+    return Some(move out)
+}
+
+func z85_decode(text: str) -> Option<List<i64>> {
+    if text.len() % 5 != 0 { return None }
+    let mut out = List<i64>()
+    let mut i = 0
+    while i < text.len() {
+        let mut value = 0
+        for k in 0..5 {
+            let digit = index_in(Z85, text.byte_at(i + k))
+            if digit < 0 { return None }
+            value = value * 85 + digit
+        }
+        if value > 4294967295 { return None }
+        out.add((value >> 24) & 255)
+        out.add((value >> 16) & 255)
+        out.add((value >> 8) & 255)
+        out.add(value & 255)
+        i = i + 5
+    }
+    return Some(move out)
+}
+
+func index_in(alphabet: str, byte: i64) -> i64 {
+    for i in 0..alphabet.len() {
+        if alphabet.byte_at(i) == byte { return i }
+    }
+    return -1
+}
+
+func bytes_from(text: str) -> List<i64> {
+    let mut out = List<i64>()
+    for byte in text { out.add(byte) }
+    return out
+}

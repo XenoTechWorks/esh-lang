@@ -1,0 +1,289 @@
+package std.hash
+
+import std.text.*
+
+# Modern cryptographic hashes:
+#
+#   Blake2b   RFC 7693; fast on 64-bit machines, digest 1-64 bytes, optional
+#             key (a MAC without HMAC)
+#   Sha3      FIPS 202 SHA3-224/256/384/512, and the SHAKE128/256
+#             extendable-output functions
+#
+#     print(blake2b("abc").as_str())          # same as b2sum
+#     print(sha3_256("abc").as_str())
+#     let mut mac = Blake2b.keyed(&key_bytes, 32)
+#     mac.update("message")
+#     let tag = mac.finish()
+
+# ----- BLAKE2b (RFC 7693) ---------------------------------------------------------
+
+struct Blake2b {
+    priv h: [u64; 8]
+    priv block: [u64; 128]
+    priv filled: i64
+    priv counter: u64
+    priv size: i64
+
+    # An unkeyed hasher with a digest of `size` bytes (1-64).
+    static func new(size: i64) -> Blake2b {
+        let none = List<i64>()
+        return Blake2b.keyed(&none, size)
+    }
+
+    # A keyed hasher (key of 0-64 bytes): a MAC.
+    static func keyed(key: &List<i64>, size: i64) -> Blake2b {
+        if size < 1 || size > 64 { panic("BLAKE2b digests are 1 to 64 bytes") }
+        if key.len() > 64 { panic("BLAKE2b keys are at most 64 bytes") }
+        let mut h = blake2b_iv()
+        h[0] = h[0] ^ 0x01010000 ^ (key.len().to_u64() << 8) ^ size.to_u64()
+        let mut out = Blake2b(h: h, block: [0; 128], filled: 0, counter: 0, size: size)
+        if key.len() > 0 {
+            for byte in key { out.add_byte(byte) }
+            while out.filled < 128 {
+                out.block[out.filled] = 0
+                out.filled = out.filled + 1
+            }
+        }
+        return out
+    }
+
+    mut func update(text: str) {
+        for byte in text { self.add_byte(byte) }
+    }
+
+    mut func update_bytes(bytes: &List<i64>) {
+        for byte in bytes { self.add_byte(byte) }
+    }
+
+    mut func finish() -> List<i64> {
+        self.counter = self.counter + self.filled.to_u64()
+        while self.filled < 128 {
+            self.block[self.filled] = 0
+            self.filled = self.filled + 1
+        }
+        self.compress(true)
+        let mut out = List<i64>()
+        for i in 0..self.size {
+            out.add(((self.h[i / 8] >> ((i % 8) * 8).to_u64()) & 255).to_i64())
+        }
+        return out
+    }
+
+    mut func finish_hex() -> String {
+        let digest = self.finish()
+        return hex_of(&digest)
+    }
+
+    # The last block is compressed only at finish(), so a full block waits
+    # until more input arrives.
+    priv mut func add_byte(byte: i64) {
+        if self.filled == 128 {
+            self.counter = self.counter + 128
+            self.compress(false)
+            self.filled = 0
+        }
+        self.block[self.filled] = byte.to_u64()
+        self.filled = self.filled + 1
+    }
+
+    priv mut func compress(last: bool) {
+        let sigma: [i64; 192] = [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+            14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+            11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+            7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+            9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+            2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+            12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+            13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+            6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+            10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+            14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3
+        ]
+        let mut m: [u64; 16] = [0; 16]
+        for i in 0..16 {
+            let mut word: u64 = 0
+            for b in 0..8 { word = word | (self.block[i * 8 + b] << (b * 8).to_u64()) }
+            m[i] = word
+        }
+        let iv = blake2b_iv()
+        let mut v: [u64; 16] = [0; 16]
+        for i in 0..8 {
+            v[i] = self.h[i]
+            v[i + 8] = iv[i]
+        }
+        v[12] = v[12] ^ self.counter
+        if last { v[14] = ~v[14] }
+        for round in 0..12 {
+            let s = round * 16
+            v = mix(v, 0, 4, 8, 12, m[sigma[s]], m[sigma[s + 1]])
+            v = mix(v, 1, 5, 9, 13, m[sigma[s + 2]], m[sigma[s + 3]])
+            v = mix(v, 2, 6, 10, 14, m[sigma[s + 4]], m[sigma[s + 5]])
+            v = mix(v, 3, 7, 11, 15, m[sigma[s + 6]], m[sigma[s + 7]])
+            v = mix(v, 0, 5, 10, 15, m[sigma[s + 8]], m[sigma[s + 9]])
+            v = mix(v, 1, 6, 11, 12, m[sigma[s + 10]], m[sigma[s + 11]])
+            v = mix(v, 2, 7, 8, 13, m[sigma[s + 12]], m[sigma[s + 13]])
+            v = mix(v, 3, 4, 9, 14, m[sigma[s + 14]], m[sigma[s + 15]])
+        }
+        for i in 0..8 { self.h[i] = self.h[i] ^ v[i] ^ v[i + 8] }
+    }
+}
+
+func blake2b_iv() -> [u64; 8] {
+    return [0x6A09E667F3BCC908, 0xBB67AE8584CAA73B, 0x3C6EF372FE94F82B, 0xA54FF53A5F1D36F1,
+            0x510E527FADE682D1, 0x9B05688C2B3E6C1F, 0x1F83D9ABFB41BD6B, 0x5BE0CD19137E2179]
+}
+
+# The BLAKE2b G function on four words of the state.
+func mix(state: [u64; 16], a: i64, b: i64, c: i64, d: i64, x: u64, y: u64) -> [u64; 16] {
+    let mut v = state
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(x)
+    v[d] = (v[d] ^ v[a]).rotate_right(32)
+    v[c] = v[c].wrapping_add(v[d])
+    v[b] = (v[b] ^ v[c]).rotate_right(24)
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(y)
+    v[d] = (v[d] ^ v[a]).rotate_right(16)
+    v[c] = v[c].wrapping_add(v[d])
+    v[b] = (v[b] ^ v[c]).rotate_right(63)
+    return v
+}
+
+# BLAKE2b-512 of a text as hex (what b2sum prints).
+func blake2b(text: str) -> String {
+    let mut hasher = Blake2b.new(64)
+    hasher.update(text)
+    return hasher.finish_hex()
+}
+
+# BLAKE2b with a 32-byte digest.
+func blake2b_256(text: str) -> String {
+    let mut hasher = Blake2b.new(32)
+    hasher.update(text)
+    return hasher.finish_hex()
+}
+
+# ----- SHA-3 and SHAKE (FIPS 202) -------------------------------------------------
+
+struct Sha3 {
+    priv state: [u64; 25]
+    priv rate: i64
+    priv filled: i64
+    priv output: i64
+    # 0x06 for SHA-3, 0x1F for SHAKE.
+    priv padding: u64
+
+    # SHA3 with a 224, 256, 384 or 512-bit digest.
+    static func new(bits: i64) -> Sha3 {
+        if bits != 224 && bits != 256 && bits != 384 && bits != 512 { panic("SHA3 digests are 224, 256, 384 or 512 bits") }
+        return Sha3(state: [0; 25], rate: 200 - 2 * (bits / 8), filled: 0, output: bits / 8, padding: 6)
+    }
+
+    # SHAKE128 or SHAKE256 producing `length` bytes.
+    static func shake(security: i64, length: i64) -> Sha3 {
+        if security != 128 && security != 256 { panic("SHAKE is SHAKE128 or SHAKE256") }
+        return Sha3(state: [0; 25], rate: 200 - 2 * (security / 8), filled: 0, output: length, padding: 31)
+    }
+
+    mut func update(text: str) {
+        for byte in text { self.absorb(byte) }
+    }
+
+    mut func update_bytes(bytes: &List<i64>) {
+        for byte in bytes { self.absorb(byte) }
+    }
+
+    priv mut func absorb(byte: i64) {
+        self.xor_byte(self.filled, byte.to_u64())
+        self.filled = self.filled + 1
+        if self.filled == self.rate {
+            self.state = keccak(self.state)
+            self.filled = 0
+        }
+    }
+
+    priv mut func xor_byte(position: i64, value: u64) {
+        let lane = position / 8
+        self.state[lane] = self.state[lane] ^ (value << ((position % 8) * 8).to_u64())
+    }
+
+    mut func finish() -> List<i64> {
+        self.xor_byte(self.filled, self.padding)
+        self.xor_byte(self.rate - 1, 128)
+        self.state = keccak(self.state)
+        let mut out = List<i64>()
+        let mut position = 0
+        while out.len() < self.output {
+            if position == self.rate {
+                self.state = keccak(self.state)
+                position = 0
+            }
+            out.add(((self.state[position / 8] >> ((position % 8) * 8).to_u64()) & 255).to_i64())
+            position = position + 1
+        }
+        return out
+    }
+
+    mut func finish_hex() -> String {
+        let digest = self.finish()
+        return hex_of(&digest)
+    }
+}
+
+# The Keccak-f[1600] permutation.
+func keccak(input: [u64; 25]) -> [u64; 25] {
+    let round_constants: [u64; 24] = [
+        0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
+        0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+        0x000000000000008A, 0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
+        0x000000008000808B, 0x800000000000008B, 0x8000000000008089, 0x8000000000008003,
+        0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
+        0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008
+    ]
+    let rotations: [i64; 25] = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14]
+    let mut a = input
+    for round in 0..24 {
+        # theta
+        let mut c: [u64; 5] = [0; 5]
+        for x in 0..5 { c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20] }
+        for x in 0..5 {
+            let d = c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1)
+            for y in 0..5 { a[x + 5 * y] = a[x + 5 * y] ^ d }
+        }
+        # rho and pi
+        let mut b: [u64; 25] = [0; 25]
+        for x in 0..5 {
+            for y in 0..5 {
+                b[y + 5 * ((2 * x + 3 * y) % 5)] = a[x + 5 * y].rotate_left(rotations[x + 5 * y])
+            }
+        }
+        # chi
+        for x in 0..5 {
+            for y in 0..5 {
+                a[x + 5 * y] = b[x + 5 * y] ^ (~b[(x + 1) % 5 + 5 * y] & b[(x + 2) % 5 + 5 * y])
+            }
+        }
+        # iota
+        a[0] = a[0] ^ round_constants[round]
+    }
+    return a
+}
+
+func sha3_256(text: str) -> String {
+    let mut hasher = Sha3.new(256)
+    hasher.update(text)
+    return hasher.finish_hex()
+}
+
+func sha3_512(text: str) -> String {
+    let mut hasher = Sha3.new(512)
+    hasher.update(text)
+    return hasher.finish_hex()
+}
+
+# SHAKE256 output of `length` bytes as hex.
+func shake256(text: str, length: i64) -> String {
+    let mut hasher = Sha3.shake(256, length)
+    hasher.update(text)
+    return hasher.finish_hex()
+}

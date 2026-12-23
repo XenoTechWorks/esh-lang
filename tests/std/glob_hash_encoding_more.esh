@@ -1,0 +1,83 @@
+import std.glob.*
+import std.hash.*
+import std.encoding.*
+import std.text.*
+
+func say(text: String) { print(text.as_str()) }
+
+func show_bytes(bytes: &List<i64>) -> String {
+    let mut out = String.new()
+    for byte in bytes { out.push_byte(byte) }
+    return out
+}
+
+func main() {
+    # glob
+    print(glob_match("src/**/*.esh", "src/std/text/split.esh"))
+    print(glob_match("src/**/*.esh", "src/main.esh"))
+    print(glob_match("src/*.esh", "src/std/main.esh"))
+    print(glob_match("**", "any/thing/at/all"))
+    print(glob_match("a/**/b", "a/b"))
+    print(glob_match("a/**/b", "a/x/y/b"))
+    print(glob_match("a/**/b", "a/x/y/c"))
+    print(glob_match("*.[ch]", "main.c"))
+    print(glob_match("*.[!ch]", "main.c"))
+    print(glob_match("file?.txt", "file1.txt"))
+    print(glob_match("file?.txt", "file/.txt"))
+    print(glob_match("[a-c]x", "bx"))
+    print(glob_match("\\*literal", "*literal"))
+    print(glob_match("[", "["))
+    print(fnmatch("*", "dir/file"))
+    print(fnmatch("a*b*c", "aXXbYYbZZc"))
+    print(fnmatch("a*b*c", "aXXbYYbZZ"))
+    print(has_wildcards("src/main.esh"))
+    print(literal_prefix("src/std/**/*.esh"))
+    print(literal_prefix("*.txt").len())
+    let mut paths = List<str>()
+    for p in ["docs/a.md", "src/a.esh", "src/b/c.esh", "README.md"] { paths.add(p) }
+    let matched = filter_paths("**/*.md", &paths)
+    say(join(&matched, ","))
+
+    # hashes (FIPS 202 and RFC 7693 vectors)
+    say(blake2b("abc"))
+    say(blake2b_256(""))
+    say(sha3_256("abc"))
+    say(sha3_512(""))
+    say(shake256("", 32))
+    let mut incremental = Sha3.new(256)
+    incremental.update("a")
+    incremental.update("bc")
+    say(incremental.finish_hex())
+    let mut key = List<i64>()
+    for i in 0..64 { key.add(i) }
+    let mut mac = Blake2b.keyed(&key, 64)
+    say(mac.finish_hex())
+    let mut sha224 = Sha3.new(224)
+    sha224.update("abc")
+    say(sha224.finish_hex())
+
+    # encodings (RFC 4648 section 10 vectors, Bitcoin and ZeroMQ examples)
+    for text in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+        let mut line = base32_encode(text)
+        line.push(" ")
+        let bytes = bytes_from(text)
+        line.push(base32hex_encode_bytes(&bytes).as_str())
+        say(move line)
+    }
+    say(show_bytes(&(base32_decode("mzxw6ytboi") ?? List<i64>())))
+    print(base32_decode("MZXW6YTB0I").is_none())
+    print(base32_decode("A").is_none())
+    say(base58_encode("Hello World!"))
+    let mut leading = List<i64>()
+    for b in [0, 0, 1, 2, 3] { leading.add(b) }
+    say(base58_encode_bytes(&leading))
+    let decoded = base58_decode("11Ldp") ?? List<i64>()
+    print(decoded.len())
+    print(base58_decode("0OIl").is_none())
+    let mut zero_mq = List<i64>()
+    for b in [0x86, 0x4F, 0xD2, 0x6F, 0xB5, 0x59, 0xF7, 0x5B] { zero_mq.add(b) }
+    say(z85_encode_bytes(&zero_mq) ?? String.new())
+    let z_back = z85_decode("HelloWorld") ?? List<i64>()
+    print(z_back.len())
+    print(z85_encode_bytes(&leading).is_none())
+}
